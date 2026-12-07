@@ -1,0 +1,22 @@
+{
+  "prompts": [
+    {
+      "id": "wired",
+      "category": "Prose",
+      "mode": "complete",
+      "text": "The Wired is not merely a network of computers; it is a second layer of reality where"
+    },
+    {
+      "id": "memory",
+      "category": "Technical",
+      "mode": "complete",
+      "text": "In computer architecture, a cache is a small amount of fast memory that holds"
+    },
+    {
+      "id": "navi_chat",
+      "category": "Chat",
+      "mode": "chat",
+      "text": "<|sys|>You are Lain.<|end|>\n<|user|>are you still awake?<|end|>\n<|lain|>"
+    }
+  ]
+}

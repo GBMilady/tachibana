@@ -1,0 +1,72 @@
+{
+  "schema": "lain-eval/latent-store/v1",
+  "tool": "lain-eval-tui 0.1.0",
+  "model_id": "tiny-l1",
+  "model_sha256": "feedc0de",
+  "quant": {
+    "emb": false,
+    "attn": false,
+    "ffn": false,
+    "anchor_shared": false,
+    "router": false,
+    "act_bf8": false,
+    "kv_int8": false
+  },
+  "quant_label": "FP32",
+  "exact": true,
+  "top_k": null,
+  "dim": 64,
+  "vocab_size": 512,
+  "rows": 3,
+  "docs": 3,
+  "sites": [
+    {
+      "site": "embed",
+      "dim": 64,
+      "file": "embed.f32",
+      "rows": 3,
+      "covariance": "embed.cov.f64",
+      "stats": "embed.stats.json"
+    },
+    {
+      "site": "resid_post.1",
+      "dim": 64,
+      "file": "resid_post.1.f32",
+      "rows": 3,
+      "covariance": "resid_post.1.cov.f64",
+      "stats": "resid_post.1.stats.json"
+    },
+    {
+      "site": "ffn_hidden.0",
+      "dim": 192,
+      "file": "ffn_hidden.0.f32",
+      "rows": 3,
+      "covariance": null,
+      "stats": "ffn_hidden.0.stats.json"
+    }
+  ],
+  "spec": {
+    "sites": [
+      "embed",
+      "resid_post.1",
+      "ffn_hidden.0"
+    ],
+    "positions": "last",
+    "seed": 0,
+    "quant": {
+      "emb": false,
+      "attn": false,
+      "ffn": false,
+      "anchor_shared": false,
+      "router": false,
+      "act_bf8": false,
+      "kv_int8": false
+    },
+    "top_k": null,
+    "ctx_cap": null,
+    "long_docs": "windows",
+    "threads": 0,
+    "covariance": true,
+    "covariance_max_dim": 64
+  }
+}

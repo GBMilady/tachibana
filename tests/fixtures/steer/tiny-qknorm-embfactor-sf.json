@@ -1,0 +1,111 @@
+{
+ "model": "tiny-qknorm-embfactor-sf",
+ "is_moe": false,
+ "cases": [
+  {
+   "name": "ablate",
+   "interventions": [
+    {
+     "kind": "ablate",
+     "layer": 1,
+     "indices": [
+      141,
+      192,
+      131
+     ]
+    }
+   ]
+  },
+  {
+   "name": "boost",
+   "interventions": [
+    {
+     "kind": "boost",
+     "layer": 1,
+     "indices": [
+      141,
+      192
+     ],
+     "factor": 3.0
+    }
+   ]
+  },
+  {
+   "name": "clamp",
+   "interventions": [
+    {
+     "kind": "clamp",
+     "layer": 1,
+     "indices": [
+      141,
+      192
+     ],
+     "value": 0.75
+    }
+   ]
+  },
+  {
+   "name": "multi",
+   "interventions": [
+    {
+     "kind": "ablate",
+     "layer": 0,
+     "indices": [
+      174,
+      116,
+      225,
+      245
+     ]
+    },
+    {
+     "kind": "boost",
+     "layer": 4,
+     "indices": [
+      18,
+      245
+     ],
+     "factor": 0.25
+    },
+    {
+     "kind": "clamp",
+     "layer": 1,
+     "indices": [
+      131
+     ],
+     "value": 2.0
+    }
+   ]
+  },
+  {
+   "name": "anchor",
+   "interventions": [
+    {
+     "kind": "ablate",
+     "layer": 1,
+     "target": "anchor",
+     "indices": [
+      51,
+      31
+     ]
+    },
+    {
+     "kind": "clamp",
+     "layer": 4,
+     "target": "anchor",
+     "indices": [
+      51
+     ],
+     "value": 1.5
+    }
+   ]
+  },
+  {
+   "name": "resid",
+   "interventions": [],
+   "resid": {
+    "layer": 1,
+    "scale": 0.5
+   }
+  }
+ ]
+}

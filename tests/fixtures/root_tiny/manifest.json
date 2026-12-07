@@ -1,0 +1,30 @@
+{
+  "models": [
+    {
+      "id": "tiny-dense",
+      "display_name": "Tiny dense (fixture)",
+      "family": "Dense",
+      "stage": "fixture_random_init",
+      "path": "models/tiny-dense",
+      "n64_tps": 30.0,
+      "rdram_mb": 0.5,
+      "val_ce": 6.2,
+      "is_moe": false,
+      "n_experts": 0,
+      "n_experts_active": 0
+    },
+    {
+      "id": "tiny-moe",
+      "display_name": "Tiny MoE (fixture)",
+      "family": "Mixture-of-Experts",
+      "stage": "fixture_random_init",
+      "path": "models/tiny-moe",
+      "n64_tps": 40.0,
+      "rdram_mb": 0.6,
+      "val_ce": 6.2,
+      "is_moe": true,
+      "n_experts": 4,
+      "n_experts_active": 2
+    }
+  ]
+}

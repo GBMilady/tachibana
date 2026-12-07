@@ -1,0 +1,120 @@
+{
+ "model": "tiny-moe-logitbias-sf-bf8",
+ "is_moe": true,
+ "cases": [
+  {
+   "name": "ablate",
+   "interventions": [
+    {
+     "kind": "ablate",
+     "layer": 1,
+     "expert": 0,
+     "indices": [
+      25,
+      21,
+      46
+     ]
+    }
+   ]
+  },
+  {
+   "name": "boost",
+   "interventions": [
+    {
+     "kind": "boost",
+     "layer": 1,
+     "expert": 0,
+     "indices": [
+      25,
+      21
+     ],
+     "factor": 3.0
+    }
+   ]
+  },
+  {
+   "name": "clamp",
+   "interventions": [
+    {
+     "kind": "clamp",
+     "layer": 1,
+     "expert": 0,
+     "indices": [
+      25,
+      21
+     ],
+     "value": 0.75
+    }
+   ]
+  },
+  {
+   "name": "force",
+   "interventions": [
+    {
+     "kind": "force_experts",
+     "layer": 1,
+     "experts": [
+      1,
+      2,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "name": "force_one",
+   "interventions": [
+    {
+     "kind": "force_experts",
+     "layer": 0,
+     "experts": [
+      5
+     ]
+    }
+   ]
+  },
+  {
+   "name": "ban",
+   "interventions": [
+    {
+     "kind": "ban_experts",
+     "layer": 1,
+     "experts": [
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "name": "ban_two",
+   "interventions": [
+    {
+     "kind": "ban_experts",
+     "layer": 0,
+     "experts": [
+      0,
+      1
+     ]
+    },
+    {
+     "kind": "ablate",
+     "layer": 3,
+     "expert": 0,
+     "indices": [
+      0,
+      1,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "name": "resid",
+   "interventions": [],
+   "resid": {
+    "layer": 1,
+    "scale": 0.5
+   }
+  }
+ ]
+}

@@ -1,0 +1,88 @@
+{
+ "model": "tiny-l3",
+ "is_moe": false,
+ "cases": [
+  {
+   "name": "ablate",
+   "interventions": [
+    {
+     "kind": "ablate",
+     "layer": 1,
+     "indices": [
+      156,
+      167,
+      247
+     ]
+    }
+   ]
+  },
+  {
+   "name": "boost",
+   "interventions": [
+    {
+     "kind": "boost",
+     "layer": 1,
+     "indices": [
+      156,
+      167
+     ],
+     "factor": 3.0
+    }
+   ]
+  },
+  {
+   "name": "clamp",
+   "interventions": [
+    {
+     "kind": "clamp",
+     "layer": 1,
+     "indices": [
+      156,
+      167
+     ],
+     "value": 0.75
+    }
+   ]
+  },
+  {
+   "name": "multi",
+   "interventions": [
+    {
+     "kind": "ablate",
+     "layer": 0,
+     "indices": [
+      200,
+      109,
+      231,
+      254
+     ]
+    },
+    {
+     "kind": "boost",
+     "layer": 3,
+     "indices": [
+      190,
+      38
+     ],
+     "factor": 0.25
+    },
+    {
+     "kind": "clamp",
+     "layer": 1,
+     "indices": [
+      247
+     ],
+     "value": 2.0
+    }
+   ]
+  },
+  {
+   "name": "resid",
+   "interventions": [],
+   "resid": {
+    "layer": 1,
+    "scale": 0.5
+   }
+  }
+ ]
+}

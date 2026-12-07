@@ -1,0 +1,297 @@
+{
+ "banks": [
+  "fx_wired",
+  "fx_tech",
+  "fx_comfort",
+  "fx_love",
+  "fx_cast_a",
+  "fx_cast_b"
+ ],
+ "queries": [
+  {
+   "aff": 0,
+   "wired": 0,
+   "prompt": "tell me about the Wired protocol",
+   "best": 0,
+   "best_score": 20,
+   "scores": [
+    20,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 10,
+   "wired": 60,
+   "prompt": "tell me about the Wired protocol",
+   "best": 0,
+   "best_score": 25,
+   "scores": [
+    25,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 55,
+   "wired": 10,
+   "prompt": "want some spicy ramen tonight?",
+   "best": 1,
+   "best_score": 10,
+   "scores": [
+    0,
+    10,
+    6,
+    6,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 0,
+   "wired": 0,
+   "prompt": "im so sleepy",
+   "best": -1,
+   "best_score": 0,
+   "scores": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 30,
+   "wired": 10,
+   "prompt": "i am so tired and sad tonight",
+   "best": 2,
+   "best_score": 26,
+   "scores": [
+    0,
+    0,
+    26,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 60,
+   "wired": 10,
+   "prompt": "you are cute, i miss you",
+   "best": 3,
+   "best_score": 26,
+   "scores": [
+    0,
+    10,
+    6,
+    26,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 60,
+   "wired": 10,
+   "prompt": "hello again",
+   "best": 2,
+   "best_score": 6,
+   "scores": [
+    0,
+    0,
+    6,
+    6,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 0,
+   "wired": 0,
+   "prompt": "my heart",
+   "best": 3,
+   "best_score": 10,
+   "scores": [
+    0,
+    0,
+    0,
+    10,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 60,
+   "wired": 0,
+   "prompt": "the art of code",
+   "best": 1,
+   "best_score": 20,
+   "scores": [
+    0,
+    20,
+    6,
+    6,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 0,
+   "wired": 0,
+   "prompt": "what is C good for?",
+   "best": 1,
+   "best_score": 10,
+   "scores": [
+    0,
+    10,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 0,
+   "wired": 0,
+   "prompt": "abc",
+   "best": -1,
+   "best_score": 0,
+   "scores": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 0,
+   "wired": 0,
+   "prompt": "Cry, CRY, cry-baby",
+   "best": 1,
+   "best_score": 10,
+   "scores": [
+    0,
+    10,
+    10,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 25,
+   "wired": 45,
+   "prompt": "",
+   "best": 2,
+   "best_score": 6,
+   "scores": [
+    5,
+    0,
+    6,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 100,
+   "wired": 100,
+   "prompt": "knights of the eastern calculus, layer 07, MIPS cpu ram n64",
+   "best": 1,
+   "best_score": 50,
+   "scores": [
+    25,
+    50,
+    6,
+    6,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": -100,
+   "wired": 0,
+   "prompt": "i missyou",
+   "best": -1,
+   "best_score": 0,
+   "scores": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 50,
+   "wired": 0,
+   "prompt": "I MISS YOU so much",
+   "best": 3,
+   "best_score": 16,
+   "scores": [
+    0,
+    0,
+    6,
+    16,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 24,
+   "wired": 44,
+   "prompt": "rewired wire WIRED!",
+   "best": 0,
+   "best_score": 10,
+   "scores": [
+    10,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 0,
+   "wired": 0,
+   "prompt": "n64n64 x n64",
+   "best": 1,
+   "best_score": 10,
+   "scores": [
+    0,
+    10,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "aff": 0,
+   "wired": 0,
+   "prompt": "scared?sad...tired",
+   "best": 2,
+   "best_score": 30,
+   "scores": [
+    0,
+    0,
+    30,
+    0,
+    0,
+    0
+   ]
+  }
+ ]
+}

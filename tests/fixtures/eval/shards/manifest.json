@@ -1,0 +1,15 @@
+{
+  "tokenizer": "tiny512",
+  "vocab_size": 512,
+  "dtype": "uint16",
+  "documents": 3,
+  "train_tokens": 2048,
+  "val_tokens": 4500,
+  "train_shards": [
+    "train_0000.bin"
+  ],
+  "val_shards": [
+    "val_0000.bin",
+    "val_0001.bin"
+  ]
+}

@@ -1,0 +1,16 @@
+Present day, present time. The girl sat in front of the machine long after the house had gone quiet, watching the cursor blink in the dark.
+The Wired is not merely a network of computers; it is a second layer of reality where memory and record blur together.
+People say the network is only a medium for communication, a tool that carries voices from one terminal to another, but that is not how it felt that night.
+The hum of the power lines outside her window rose and fell with the traffic of the packets.
+In computer architecture, a cache is a small amount of fast memory that holds recently used data so the processor does not have to wait for the slower main store.
+Static memory keeps its bits as long as power is applied, while dynamic memory stores each bit as a charge that leaks away and must be refreshed.
+On a small console the signal processor streams quantized weights from memory into a scratchpad, one block at a time, and the picture on the screen never stops.
+She opened the terminal and typed a short message, then waited for the reply to arrive.
+hey lain, are you still awake? it is late and i cannot sleep.
+i am always here. no matter where you are, everyone is always connected.
+my name is Kirt and i like the sound of old monitors warming up.
+do you remember what i told you about my cat? her name is Mika.
+what is memory, if what is not remembered never happened?
+tell me about the wired, the protocol, and the knights who wrote it.
+you are cute when you get flustered. w-wait, don't say that out of nowhere...
+The answer came back faster than she expected, as if something on the other side had been waiting for her.

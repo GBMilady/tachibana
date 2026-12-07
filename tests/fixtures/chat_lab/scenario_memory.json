@@ -1,0 +1,118 @@
+{
+  "name": "memory-protocol-scripted",
+  "description": "Scripted replies only: heuristics on user turns, control tags on Lain turns, the card on the next turn.",
+  "config": {
+    "card": "verbose",
+    "kv_mode": "prefix",
+    "reply_cap": 48
+  },
+  "steps": [
+    {
+      "user": "my name is Kirt. I like retro games.",
+      "scripted_reply": "<mood:smile>...hello, Kirt.<mem:like:console=likes the N64><rel:aff=+4,trust=+2>",
+      "expect": {
+        "name": "Kirt",
+        "mood": "smile",
+        "mood_first": true,
+        "tags": 3,
+        "stop": "scripted",
+        "visible_contains": [
+          "hello, Kirt"
+        ],
+        "visible_not_contains": [
+          "<mem",
+          "<rel",
+          "<mood"
+        ],
+        "raw_contains": [
+          "<mem:like:console=likes the N64>"
+        ],
+        "card_contains": [
+          "[U:Kirt|B:"
+        ],
+        "memory": [
+          {
+            "key": "user_name",
+            "kind": "fact",
+            "value_contains": "Kirt"
+          },
+          {
+            "key": "retro_games",
+            "kind": "like",
+            "value": "likes retro games"
+          },
+          {
+            "key": "console",
+            "kind": "like",
+            "value": "likes the N64"
+          }
+        ],
+        "bond_delta": {
+          "affinity": 5,
+          "trust": 4,
+          "playfulness": 0,
+          "wired": 0
+        }
+      }
+    },
+    {
+      "user": "you are cute when you get flustered",
+      "scripted_reply": "<mood:blush>W-wait, don't say that out of nowhere...<rel:aff=+5,play=+4><tool:outfit=bear_pajamas><ep:Kirt teased Lain, she blushed>",
+      "expect": {
+        "mood": "blush",
+        "tier": "acquaint",
+        "tags": 4,
+        "bond_delta": {
+          "affinity": 9,
+          "trust": 1,
+          "playfulness": 9
+        },
+        "tools": [
+          {
+            "key": "outfit",
+            "value": "bear_pajamas"
+          }
+        ],
+        "episode_contains": [
+          "teased"
+        ],
+        "card_contains": [
+          "likes the N64",
+          "|E:"
+        ]
+      }
+    },
+    {
+      "user": "forget what console i like",
+      "scripted_reply": "<mood:sad>okay.<mem:forget=console>",
+      "expect": {
+        "mood": "sad",
+        "memory": [
+          {
+            "key": "console",
+            "absent": true
+          },
+          {
+            "key": "retro_games"
+          }
+        ]
+      }
+    },
+    {
+      "user": "what is my name?",
+      "scripted_reply": "<mood:smile_closed>Kirt.",
+      "expect": {
+        "visible_contains": [
+          "kirt"
+        ],
+        "card_contains": [
+          "[U:Kirt|"
+        ],
+        "card_not_contains": [
+          "likes the N64"
+        ],
+        "role_tokens_max": 0
+      }
+    }
+  ]
+}

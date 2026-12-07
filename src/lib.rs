@@ -1,0 +1,33 @@
+//! lain-eval: a native evaluation engine for the Lain64 N64 language models.
+//!
+//! `reference/lain_model.py` in the models root is the ground truth; `model` ports its
+//! forward pass, `quant` its fake-quantization, `tok` the LNKT v1 tokenizer.
+
+pub mod agent;
+pub mod blas;
+pub mod bulk;
+pub mod chat;
+pub mod config;
+pub mod corpus;
+pub mod eval;
+pub mod flag;
+pub mod gen;
+pub mod golden;
+pub mod hash;
+pub mod latent;
+pub mod lora;
+pub mod mcp;
+pub mod model;
+pub mod modeldiff;
+pub mod ops;
+pub mod precision;
+pub mod quant;
+pub mod registry;
+pub mod resources;
+pub mod rl;
+pub mod sample;
+pub mod steer;
+pub mod tok;
+pub mod trace;
+pub mod variant;
+pub mod watch;

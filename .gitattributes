@@ -1,0 +1,5 @@
+*.safetensors binary
+*.bin binary
+*.lnlr binary
+*.lnst binary
+*.tok binary

@@ -1,0 +1,5 @@
+{"messages": [{"role": "system", "content": "[U:Kirt|B:close(a+52,t+38,p+28,w68)|M:likes N64]"}, {"role": "user", "content": "hi"}, {"role": "lain", "content": "<mood:smile>hello."}]}
+{"messages": [{"role": "sys", "content": "[U:?|B:stranger(a+0,t+0,p+0,w0)]"}, {"role": "User", "content": "who are you?"}, {"role": "assistant", "content": "<mood:idle>...Lain."}]}
+{"messages": [{"role": "user", "content": "line one\nline two"}, {"role": "tool", "content": "skipped: not a known role"}, {"role": "LAIN", "content": "<mood:blush>w-wait...<rel:aff=+2><mem:name=Kirt>"}, {"role": "user", "content": "again"}, {"role": "lain", "content": "<mood:smirk>fine."}]}
+{"text": "<|sys|>[U:Al|B:friend(a+30,t+20,p+10,w5)]<|end|>\n<|user|>hey<|end|>\n<|lain|><mood:smile>hey.<|end|>"}
+{"messages": []}

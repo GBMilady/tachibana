@@ -1,0 +1,10 @@
+{"id": "raw-wired", "prompt": "The Wired is not merely a network of computers; it is"}
+{"id": "raw-text", "text": "Late at night, the hum of the power lines grew louder. She opened the terminal and typed"}
+"In computer architecture, a cache is"
+{"id": "msg-open", "messages": [{"role": "system", "content": "[U:Kirt|B:friend(a+30,t+20,p+10,w40)|M:likes N64]"}, {"role": "user", "content": "hey lain, are you there?"}]}
+{"id": "msg-reference", "messages": [{"role": "system", "content": "[U:?|B:stranger(a+0,t+0,p+0,w0)]"}, {"role": "user", "content": "hi"}, {"role": "lain", "content": "<mood:smile>...hello."}]}
+{"id": "msg-multi", "messages": [{"role": "system", "content": "[U:Kirt|B:close(a+52,t+38,p+28,w68)|M:likes N64; loves synthwave]"}, {"role": "user", "content": "what are you doing?"}, {"role": "assistant", "content": "<mood:thinking>Watching packets go by."}, {"role": "user", "content": "anything interesting?"}]}
+{"id": "chat-memory", "chat": {"memory": {"user_name": "Kirt", "affinity": 45, "trust": 30, "playfulness": 25, "wired_sync": 60, "entries": [{"kind": "like", "key": "n64", "text": "likes N64", "importance": 7, "valence": 2}]}, "history": [{"user": "hello", "lain": "<mood:smile>hi."}], "user": "what do i like?"}}
+{"id": "chat-minimal", "chat": {"user": "my name is Alice. are you awake?"}}
+{"prompt": "Protocol 7 is"}
+{"id": "raw-last", "prompt": "Present day, present time. The girl sat in front of the machine and"}

@@ -1,0 +1,7 @@
+[
+ "<|sys|>[U:Kirt|B:close(a+52,t+38,p+28,w68)|M:likes N64]<|end|>\n<|user|>hi<|end|>\n<|lain|><mood:smile>hello.<|end|>",
+ "<|sys|>[U:?|B:stranger(a+0,t+0,p+0,w0)]<|end|>\n<|user|>who are you?<|end|>\n<|lain|><mood:idle>...Lain.<|end|>",
+ "<|user|>line one\nline two<|end|>\n<|lain|><mood:blush>w-wait...<rel:aff=+2><mem:name=Kirt><|end|>\n<|user|>again<|end|>\n<|lain|><mood:smirk>fine.<|end|>",
+ "<|sys|>[U:Al|B:friend(a+30,t+20,p+10,w5)]<|end|>\n<|user|>hey<|end|>\n<|lain|><mood:smile>hey.<|end|>",
+ ""
+]

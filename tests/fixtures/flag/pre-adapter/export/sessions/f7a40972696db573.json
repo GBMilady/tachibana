@@ -1,0 +1,1939 @@
+{
+  "schema": "lain-eval/chat-session/v1",
+  "tool": "lain-eval-tui 0.1.0",
+  "saved_utc": "2026-12-07T20:24:51Z",
+  "note": "",
+  "config": {
+    "system": "",
+    "card": "verbose",
+    "episodes": true,
+    "heuristics": true,
+    "exec_tags": true,
+    "sim_tools": true,
+    "auto_episode": true,
+    "kv_mode": "prefix",
+    "ctx_cap": 128,
+    "reply_cap": 10,
+    "history": "fit",
+    "stop": "eos+end",
+    "prefill": ""
+  },
+  "memory": {
+    "user_name": "",
+    "user_nick": "",
+    "affinity": 2,
+    "trust": 2,
+    "playfulness": 0,
+    "wired_sync": 12,
+    "current_boot": 1,
+    "entries": [],
+    "episodes": [
+      {
+        "summary": "u:tell me about th;l:> stollHvvoch# f",
+        "turn_id": 1,
+        "boot": 1,
+        "valence": 0,
+        "flags": 1
+      },
+      {
+        "summary": "u:and the navi?;l:int,cessordS isi",
+        "turn_id": 2,
+        "boot": 1,
+        "valence": 0,
+        "flags": 1
+      },
+      {
+        "summary": "u:hello;l:hi.",
+        "turn_id": 3,
+        "boot": 1,
+        "valence": 0,
+        "flags": 1
+      },
+      {
+        "summary": "u:who are you?;l:<rel: qu gheIuni",
+        "turn_id": 4,
+        "boot": 1,
+        "valence": 0,
+        "flags": 1
+      },
+      {
+        "summary": "u:are you there?;l:wayW qu asig E:<",
+        "turn_id": 5,
+        "boot": 1,
+        "valence": 0,
+        "flags": 1
+      }
+    ],
+    "ep_turn_seq": 5,
+    "sim_tools": true,
+    "tools": []
+  },
+  "mood": "smile",
+  "turns": [
+    {
+      "user": "tell me about the wired",
+      "raw": ">� sto�ll�H�vvoch# foror\u0015voices<mem:name=\r�voicres\u0013 fastdower]�mory�xpe pJ",
+      "visible": ">� sto�ll�H�vvoch# foror\u0015voices<mem:name=\r�voicres\u0013 fastdower]�mory�xpe pJ",
+      "has_ep": false,
+      "tags": 0,
+      "role_tokens": 0,
+      "mood_first": false,
+      "stop": "max_tokens",
+      "stats": {
+        "prompt_tokens": 40,
+        "reused": 0,
+        "fed": 40,
+        "generated": 32,
+        "shifts": 0,
+        "ctx_used": 72,
+        "ctx_cap": 128,
+        "prime_seconds": 0.0007285,
+        "gen_seconds": 0.001310418,
+        "sum_logprob": -161.69545579,
+        "sum_entropy": 183.471122742,
+        "seed": 3
+      },
+      "card": "[U:?|B:stranger(a+1,t+1,p+0,w6)]",
+      "turns_in_context": 0,
+      "turns_dropped": 0,
+      "card_dropped": false,
+      "capture": {
+        "prompt_ids": [
+          0,
+          2,
+          6,
+          95,
+          7,
+          343,
+          146,
+          437,
+          135,
+          300,
+          72,
+          129,
+          75,
+          81,
+          76,
+          148,
+          75,
+          81,
+          76,
+          144,
+          75,
+          80,
+          76,
+          151,
+          86,
+          73,
+          9,
+          5,
+          42,
+          3,
+          396,
+          368,
+          308,
+          473,
+          294,
+          298,
+          421,
+          5,
+          42,
+          4
+        ],
+        "tokens": [
+          {
+            "id": 94,
+            "piece": ">",
+            "logprob": -4.50645,
+            "entropy": 5.778412,
+            "rank": 2
+          },
+          {
+            "id": 240,
+            "piece": "�",
+            "logprob": -5.505679,
+            "entropy": 5.6864443,
+            "rank": 48
+          },
+          {
+            "id": 375,
+            "piece": " sto",
+            "logprob": -5.949636,
+            "entropy": 5.631091,
+            "rank": 107
+          },
+          {
+            "id": 245,
+            "piece": "�",
+            "logprob": -5.977096,
+            "entropy": 5.7340217,
+            "rank": 119
+          },
+          {
+            "id": 368,
+            "piece": "ll",
+            "logprob": -5.3854036,
+            "entropy": 5.681361,
+            "rank": 49
+          },
+          {
+            "id": 228,
+            "piece": "�",
+            "logprob": -4.060486,
+            "entropy": 5.7185483,
+            "rank": 2
+          },
+          {
+            "id": 104,
+            "piece": "H",
+            "logprob": -4.685464,
+            "entropy": 5.8571415,
+            "rank": 6
+          },
+          {
+            "id": 271,
+            "piece": "�",
+            "logprob": -5.411891,
+            "entropy": 5.7131953,
+            "rank": 50
+          },
+          {
+            "id": 150,
+            "piece": "v",
+            "logprob": -5.262795,
+            "entropy": 5.697978,
+            "rank": 33
+          },
+          {
+            "id": 496,
+            "piece": "vo",
+            "logprob": -3.8240654,
+            "entropy": 5.788467,
+            "rank": 0
+          },
+          {
+            "id": 339,
+            "piece": "ch",
+            "logprob": -5.4073305,
+            "entropy": 5.791117,
+            "rank": 52
+          },
+          {
+            "id": 67,
+            "piece": "#",
+            "logprob": -4.806438,
+            "entropy": 5.8753557,
+            "rank": 9
+          },
+          {
+            "id": 358,
+            "piece": " for",
+            "logprob": -4.902065,
+            "entropy": 5.752809,
+            "rank": 16
+          },
+          {
+            "id": 295,
+            "piece": "or",
+            "logprob": -5.0301056,
+            "entropy": 5.742162,
+            "rank": 25
+          },
+          {
+            "id": 53,
+            "piece": "\u0015",
+            "logprob": -3.560017,
+            "entropy": 5.711713,
+            "rank": 0
+          },
+          {
+            "id": 498,
+            "piece": "voices",
+            "logprob": -5.3274527,
+            "entropy": 5.815598,
+            "rank": 38
+          },
+          {
+            "id": 16,
+            "piece": "<mem:name=",
+            "logprob": -3.9792333,
+            "entropy": 5.6553297,
+            "rank": 3
+          },
+          {
+            "id": 45,
+            "piece": "\r",
+            "logprob": -5.788324,
+            "entropy": 5.7350855,
+            "rank": 88
+          },
+          {
+            "id": 234,
+            "piece": "�",
+            "logprob": -5.732197,
+            "entropy": 5.714256,
+            "rank": 83
+          },
+          {
+            "id": 497,
+            "piece": "voic",
+            "logprob": -5.1966662,
+            "entropy": 5.6097713,
+            "rank": 29
+          },
+          {
+            "id": 399,
+            "piece": "res",
+            "logprob": -4.972659,
+            "entropy": 5.767789,
+            "rank": 20
+          },
+          {
+            "id": 51,
+            "piece": "\u0013",
+            "logprob": -4.4250164,
+            "entropy": 5.6112604,
+            "rank": 4
+          },
+          {
+            "id": 465,
+            "piece": " fast",
+            "logprob": -4.4531837,
+            "entropy": 5.786795,
+            "rank": 4
+          },
+          {
+            "id": 132,
+            "piece": "d",
+            "logprob": -3.814293,
+            "entropy": 5.777811,
+            "rank": 1
+          },
+          {
+            "id": 366,
+            "piece": "ower",
+            "logprob": -6.039055,
+            "entropy": 5.7292166,
+            "rank": 114
+          },
+          {
+            "id": 125,
+            "piece": "]",
+            "logprob": -5.3500166,
+            "entropy": 5.7430525,
+            "rank": 43
+          },
+          {
+            "id": 167,
+            "piece": "�",
+            "logprob": -6.4655423,
+            "entropy": 5.7614665,
+            "rank": 208
+          },
+          {
+            "id": 329,
+            "piece": "mory",
+            "logprob": -5.5874376,
+            "entropy": 5.730237,
+            "rank": 62
+          },
+          {
+            "id": 186,
+            "piece": "�",
+            "logprob": -4.301034,
+            "entropy": 5.6470313,
+            "rank": 3
+          },
+          {
+            "id": 484,
+            "piece": "xpe",
+            "logprob": -4.885556,
+            "entropy": 5.800635,
+            "rank": 13
+          },
+          {
+            "id": 316,
+            "piece": " p",
+            "logprob": -6.3352323,
+            "entropy": 5.7166047,
+            "rank": 180
+          },
+          {
+            "id": 106,
+            "piece": "J",
+            "logprob": -4.767635,
+            "entropy": 5.7093663,
+            "rank": 18
+          }
+        ],
+        "run": {
+          "model_id": "tiny-dense",
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab",
+          "tokenizer_sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e",
+          "quant": "N64-QAT",
+          "temperature": 0.7,
+          "top_p": 0.9,
+          "max_new": 32
+        },
+        "config": {
+          "system": "",
+          "card": "verbose",
+          "episodes": true,
+          "heuristics": true,
+          "exec_tags": true,
+          "sim_tools": true,
+          "auto_episode": true,
+          "kv_mode": "prefix",
+          "ctx_cap": 128,
+          "reply_cap": 10,
+          "history": "fit",
+          "stop": "eos+end",
+          "prefill": ""
+        },
+        "memory_before": {
+          "user_name": "",
+          "user_nick": "",
+          "affinity": 0,
+          "trust": 0,
+          "playfulness": 0,
+          "wired_sync": 0,
+          "current_boot": 1,
+          "entries": [],
+          "episodes": [],
+          "ep_turn_seq": 0,
+          "sim_tools": false,
+          "tools": []
+        },
+        "memory_after": {
+          "user_name": "",
+          "user_nick": "",
+          "affinity": 1,
+          "trust": 1,
+          "playfulness": 0,
+          "wired_sync": 6,
+          "current_boot": 1,
+          "entries": [],
+          "episodes": [
+            {
+              "summary": "u:tell me about th;l:> stollHvvoch# f",
+              "turn_id": 1,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            }
+          ],
+          "ep_turn_seq": 1,
+          "sim_tools": true,
+          "tools": []
+        },
+        "mood_before": "idle",
+        "mood_after": "idle",
+        "events": [
+          "#1 user: rel aff+1 trust+1 wired+6",
+          "#1 episode: u:tell me about th;l:> stollHvvoch# f"
+        ]
+      }
+    },
+    {
+      "user": "and the navi?",
+      "raw": "�]int,cessordS isic� timectvo� itvquhe�unication,vway forntYresunication,[unicatomD",
+      "visible": "�]int,cessordS isic� timectvo� itvquhe�unication,vway forntYresunication,[unicatomD",
+      "has_ep": false,
+      "tags": 0,
+      "role_tokens": 0,
+      "mood_first": false,
+      "stop": "max_tokens",
+      "stats": {
+        "prompt_tokens": 64,
+        "reused": 13,
+        "fed": 51,
+        "generated": 32,
+        "shifts": 0,
+        "ctx_used": 96,
+        "ctx_cap": 128,
+        "prime_seconds": 0.000915167,
+        "gen_seconds": 0.001377959,
+        "sum_logprob": -159.120091915,
+        "sum_entropy": 182.460299492,
+        "seed": 3
+      },
+      "card": "[U:?|B:stranger(a+2,t+2,p+0,w12)|E:u:tell me about th;l:> stollHvvoch# f]",
+      "turns_in_context": 0,
+      "turns_dropped": 1,
+      "card_dropped": false,
+      "capture": {
+        "prompt_ids": [
+          0,
+          2,
+          6,
+          95,
+          7,
+          343,
+          146,
+          437,
+          135,
+          300,
+          72,
+          129,
+          75,
+          82,
+          76,
+          148,
+          75,
+          82,
+          76,
+          144,
+          75,
+          80,
+          76,
+          151,
+          81,
+          82,
+          73,
+          23,
+          149,
+          90,
+          396,
+          368,
+          308,
+          473,
+          290,
+          136,
+          91,
+          140,
+          90,
+          22,
+          340,
+          346,
+          140,
+          104,
+          150,
+          496,
+          339,
+          67,
+          304,
+          9,
+          5,
+          42,
+          3,
+          129,
+          306,
+          294,
+          311,
+          129,
+          150,
+          137,
+          95,
+          5,
+          42,
+          4
+        ],
+        "tokens": [
+          {
+            "id": 232,
+            "piece": "�",
+            "logprob": -3.5993447,
+            "entropy": 5.742713,
+            "rank": 0
+          },
+          {
+            "id": 125,
+            "piece": "]",
+            "logprob": -5.5544167,
+            "entropy": 5.7673726,
+            "rank": 61
+          },
+          {
+            "id": 137,
+            "piece": "i",
+            "logprob": -6.067921,
+            "entropy": 5.709683,
+            "rank": 121
+          },
+          {
+            "id": 320,
+            "piece": "nt",
+            "logprob": -6.019624,
+            "entropy": 5.729642,
+            "rank": 118
+          },
+          {
+            "id": 76,
+            "piece": ",",
+            "logprob": -5.269347,
+            "entropy": 5.6426497,
+            "rank": 42
+          },
+          {
+            "id": 433,
+            "piece": "cessor",
+            "logprob": -4.0872116,
+            "entropy": 5.8198037,
+            "rank": 2
+          },
+          {
+            "id": 132,
+            "piece": "d",
+            "logprob": -4.465668,
+            "entropy": 5.7367845,
+            "rank": 5
+          },
+          {
+            "id": 115,
+            "piece": "S",
+            "logprob": -5.142245,
+            "entropy": 5.5677724,
+            "rank": 33
+          },
+          {
+            "id": 303,
+            "piece": " is",
+            "logprob": -5.431625,
+            "entropy": 5.7912464,
+            "rank": 44
+          },
+          {
+            "id": 330,
+            "piece": "ic",
+            "logprob": -3.7768116,
+            "entropy": 5.787262,
+            "rank": 0
+          },
+          {
+            "id": 259,
+            "piece": "�",
+            "logprob": -5.3790183,
+            "entropy": 5.7256117,
+            "rank": 40
+          },
+          {
+            "id": 444,
+            "piece": " time",
+            "logprob": -4.2296185,
+            "entropy": 5.6936655,
+            "rank": 4
+          },
+          {
+            "id": 371,
+            "piece": "ct",
+            "logprob": -5.0774245,
+            "entropy": 5.8150053,
+            "rank": 22
+          },
+          {
+            "id": 496,
+            "piece": "vo",
+            "logprob": -5.134984,
+            "entropy": 5.7863503,
+            "rank": 28
+          },
+          {
+            "id": 241,
+            "piece": "�",
+            "logprob": -4.170029,
+            "entropy": 5.800786,
+            "rank": 1
+          },
+          {
+            "id": 341,
+            "piece": " it",
+            "logprob": -5.0495243,
+            "entropy": 5.719985,
+            "rank": 24
+          },
+          {
+            "id": 150,
+            "piece": "v",
+            "logprob": -3.9232624,
+            "entropy": 5.632908,
+            "rank": 3
+          },
+          {
+            "id": 401,
+            "piece": "qu",
+            "logprob": -5.4764643,
+            "entropy": 5.545964,
+            "rank": 62
+          },
+          {
+            "id": 288,
+            "piece": "he",
+            "logprob": -5.871847,
+            "entropy": 5.7849283,
+            "rank": 94
+          },
+          {
+            "id": 233,
+            "piece": "�",
+            "logprob": -5.286113,
+            "entropy": 5.668278,
+            "rank": 38
+          },
+          {
+            "id": 509,
+            "piece": "unication,",
+            "logprob": -4.837552,
+            "entropy": 5.7126527,
+            "rank": 15
+          },
+          {
+            "id": 150,
+            "piece": "v",
+            "logprob": -4.718733,
+            "entropy": 5.8011794,
+            "rank": 10
+          },
+          {
+            "id": 361,
+            "piece": "way",
+            "logprob": -3.945151,
+            "entropy": 5.576204,
+            "rank": 2
+          },
+          {
+            "id": 358,
+            "piece": " for",
+            "logprob": -4.0862875,
+            "entropy": 5.671053,
+            "rank": 1
+          },
+          {
+            "id": 320,
+            "piece": "nt",
+            "logprob": -5.8425565,
+            "entropy": 5.5709553,
+            "rank": 87
+          },
+          {
+            "id": 121,
+            "piece": "Y",
+            "logprob": -5.233318,
+            "entropy": 5.6762905,
+            "rank": 43
+          },
+          {
+            "id": 399,
+            "piece": "res",
+            "logprob": -6.3868,
+            "entropy": 5.6175623,
+            "rank": 161
+          },
+          {
+            "id": 509,
+            "piece": "unication,",
+            "logprob": -5.3832874,
+            "entropy": 5.587643,
+            "rank": 47
+          },
+          {
+            "id": 123,
+            "piece": "[",
+            "logprob": -4.2906184,
+            "entropy": 5.740849,
+            "rank": 5
+          },
+          {
+            "id": 506,
+            "piece": "unicat",
+            "logprob": -3.9929543,
+            "entropy": 5.587368,
+            "rank": 3
+          },
+          {
+            "id": 367,
+            "piece": "om",
+            "logprob": -6.4230547,
+            "entropy": 5.718623,
+            "rank": 189
+          },
+          {
+            "id": 100,
+            "piece": "D",
+            "logprob": -4.967279,
+            "entropy": 5.7315083,
+            "rank": 20
+          }
+        ],
+        "run": {
+          "model_id": "tiny-dense",
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab",
+          "tokenizer_sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e",
+          "quant": "N64-QAT",
+          "temperature": 0.7,
+          "top_p": 0.9,
+          "max_new": 32
+        },
+        "config": {
+          "system": "",
+          "card": "verbose",
+          "episodes": true,
+          "heuristics": true,
+          "exec_tags": true,
+          "sim_tools": true,
+          "auto_episode": true,
+          "kv_mode": "prefix",
+          "ctx_cap": 128,
+          "reply_cap": 10,
+          "history": "fit",
+          "stop": "eos+end",
+          "prefill": ""
+        },
+        "memory_before": {
+          "user_name": "",
+          "user_nick": "",
+          "affinity": 1,
+          "trust": 1,
+          "playfulness": 0,
+          "wired_sync": 6,
+          "current_boot": 1,
+          "entries": [],
+          "episodes": [
+            {
+              "summary": "u:tell me about th;l:> stollHvvoch# f",
+              "turn_id": 1,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            }
+          ],
+          "ep_turn_seq": 1,
+          "sim_tools": true,
+          "tools": []
+        },
+        "memory_after": {
+          "user_name": "",
+          "user_nick": "",
+          "affinity": 2,
+          "trust": 2,
+          "playfulness": 0,
+          "wired_sync": 12,
+          "current_boot": 1,
+          "entries": [],
+          "episodes": [
+            {
+              "summary": "u:tell me about th;l:> stollHvvoch# f",
+              "turn_id": 1,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:and the navi?;l:int,cessordS isi",
+              "turn_id": 2,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            }
+          ],
+          "ep_turn_seq": 2,
+          "sim_tools": true,
+          "tools": []
+        },
+        "mood_before": "idle",
+        "mood_after": "idle",
+        "events": [
+          "#2 user: rel aff+1 trust+1 wired+6",
+          "#2 episode: u:and the navi?;l:int,cessordS isi"
+        ]
+      }
+    },
+    {
+      "user": "hello",
+      "raw": "<mood:smile>hi.",
+      "visible": "hi.",
+      "mood": "smile",
+      "has_ep": false,
+      "tags": 1,
+      "role_tokens": 0,
+      "mood_first": true,
+      "stop": "scripted",
+      "stats": {
+        "prompt_tokens": 59,
+        "reused": 0,
+        "fed": 0,
+        "generated": 0,
+        "shifts": 0,
+        "ctx_used": 0,
+        "ctx_cap": 128,
+        "prime_seconds": 0.0,
+        "gen_seconds": 0.0,
+        "sum_logprob": 0.0,
+        "sum_entropy": 0.0,
+        "seed": 0
+      },
+      "card": "[U:?|B:stranger(a+2,t+2,p+0,w12)|E:u:and the navi?;l:int,cessordS isi]",
+      "turns_in_context": 0,
+      "turns_dropped": 2,
+      "card_dropped": false,
+      "capture": {
+        "prompt_ids": [
+          0,
+          2,
+          6,
+          95,
+          7,
+          343,
+          146,
+          437,
+          135,
+          300,
+          72,
+          129,
+          75,
+          82,
+          76,
+          148,
+          75,
+          82,
+          76,
+          144,
+          75,
+          80,
+          76,
+          151,
+          81,
+          82,
+          73,
+          23,
+          149,
+          90,
+          129,
+          306,
+          294,
+          311,
+          129,
+          150,
+          137,
+          95,
+          91,
+          140,
+          90,
+          309,
+          148,
+          76,
+          433,
+          132,
+          115,
+          303,
+          137,
+          9,
+          5,
+          42,
+          3,
+          288,
+          368,
+          143,
+          5,
+          42,
+          4
+        ],
+        "tokens": [],
+        "config": {
+          "system": "",
+          "card": "verbose",
+          "episodes": true,
+          "heuristics": true,
+          "exec_tags": true,
+          "sim_tools": true,
+          "auto_episode": true,
+          "kv_mode": "prefix",
+          "ctx_cap": 128,
+          "reply_cap": 10,
+          "history": "fit",
+          "stop": "eos+end",
+          "prefill": ""
+        },
+        "memory_before": {
+          "user_name": "",
+          "user_nick": "",
+          "affinity": 2,
+          "trust": 2,
+          "playfulness": 0,
+          "wired_sync": 12,
+          "current_boot": 1,
+          "entries": [],
+          "episodes": [
+            {
+              "summary": "u:tell me about th;l:> stollHvvoch# f",
+              "turn_id": 1,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:and the navi?;l:int,cessordS isi",
+              "turn_id": 2,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            }
+          ],
+          "ep_turn_seq": 2,
+          "sim_tools": true,
+          "tools": []
+        },
+        "memory_after": {
+          "user_name": "",
+          "user_nick": "",
+          "affinity": 2,
+          "trust": 2,
+          "playfulness": 0,
+          "wired_sync": 12,
+          "current_boot": 1,
+          "entries": [],
+          "episodes": [
+            {
+              "summary": "u:tell me about th;l:> stollHvvoch# f",
+              "turn_id": 1,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:and the navi?;l:int,cessordS isi",
+              "turn_id": 2,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:hello;l:hi.",
+              "turn_id": 3,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            }
+          ],
+          "ep_turn_seq": 3,
+          "sim_tools": true,
+          "tools": []
+        },
+        "mood_before": "idle",
+        "mood_after": "smile",
+        "events": [
+          "#3 lain: mood smile",
+          "#3 episode: u:hello;l:hi."
+        ]
+      }
+    },
+    {
+      "user": "who are you?",
+      "raw": "<rel: qu g�heIunicat� scnotypedit in�work_unication<mood:�!�\u0011�\u00157?ustered.ways|essorXc",
+      "visible": "<rel: qu g�heIunicat� scnotypedit in�work_unication<mood:�!�\u0011�\u00157?ustered.ways|essorXc",
+      "has_ep": false,
+      "tags": 0,
+      "role_tokens": 0,
+      "mood_first": false,
+      "stop": "max_tokens",
+      "stats": {
+        "prompt_tokens": 70,
+        "reused": 69,
+        "fed": 1,
+        "generated": 32,
+        "shifts": 0,
+        "ctx_used": 102,
+        "ctx_cap": 128,
+        "prime_seconds": 0.00004325,
+        "gen_seconds": 0.001309499,
+        "sum_logprob": -164.809420109,
+        "sum_entropy": 184.774176121,
+        "seed": 3
+      },
+      "card": "[U:?|B:stranger(a+2,t+2,p+0,w12)|E:u:hello;l:hi.]",
+      "turns_in_context": 1,
+      "turns_dropped": 2,
+      "card_dropped": false,
+      "capture": {
+        "prompt_ids": [
+          0,
+          2,
+          6,
+          95,
+          7,
+          343,
+          146,
+          437,
+          135,
+          300,
+          72,
+          129,
+          75,
+          82,
+          76,
+          148,
+          75,
+          82,
+          76,
+          144,
+          75,
+          80,
+          76,
+          151,
+          81,
+          82,
+          73,
+          23,
+          149,
+          90,
+          288,
+          368,
+          143,
+          91,
+          140,
+          90,
+          136,
+          137,
+          78,
+          9,
+          5,
+          42,
+          3,
+          288,
+          368,
+          143,
+          5,
+          42,
+          4,
+          20,
+          147,
+          141,
+          137,
+          369,
+          22,
+          136,
+          137,
+          78,
+          5,
+          42,
+          3,
+          151,
+          136,
+          143,
+          381,
+          342,
+          95,
+          5,
+          42,
+          4
+        ],
+        "tokens": [
+          {
+            "id": 19,
+            "piece": "<rel:",
+            "logprob": -3.5555582,
+            "entropy": 5.6896048,
+            "rank": 0
+          },
+          {
+            "id": 475,
+            "piece": " qu",
+            "logprob": -5.4837413,
+            "entropy": 5.727127,
+            "rank": 53
+          },
+          {
+            "id": 476,
+            "piece": " g",
+            "logprob": -6.05654,
+            "entropy": 5.713853,
+            "rank": 128
+          },
+          {
+            "id": 228,
+            "piece": "�",
+            "logprob": -6.1540284,
+            "entropy": 5.883943,
+            "rank": 156
+          },
+          {
+            "id": 288,
+            "piece": "he",
+            "logprob": -5.4614267,
+            "entropy": 5.807533,
+            "rank": 58
+          },
+          {
+            "id": 105,
+            "piece": "I",
+            "logprob": -4.587377,
+            "entropy": 5.8392076,
+            "rank": 3
+          },
+          {
+            "id": 506,
+            "piece": "unicat",
+            "logprob": -4.2580523,
+            "entropy": 5.7280984,
+            "rank": 4
+          },
+          {
+            "id": 207,
+            "piece": "�",
+            "logprob": -5.631677,
+            "entropy": 5.8265634,
+            "rank": 66
+          },
+          {
+            "id": 448,
+            "piece": " sc",
+            "logprob": -5.447726,
+            "entropy": 5.7995973,
+            "rank": 45
+          },
+          {
+            "id": 411,
+            "piece": "not",
+            "logprob": -3.8799953,
+            "entropy": 5.7640977,
+            "rank": 0
+          },
+          {
+            "id": 479,
+            "piece": "yped",
+            "logprob": -5.4965014,
+            "entropy": 5.7903666,
+            "rank": 51
+          },
+          {
+            "id": 307,
+            "piece": "it",
+            "logprob": -4.8938947,
+            "entropy": 5.8560696,
+            "rank": 10
+          },
+          {
+            "id": 460,
+            "piece": " in",
+            "logprob": -4.996437,
+            "entropy": 5.7492485,
+            "rank": 19
+          },
+          {
+            "id": 273,
+            "piece": "�",
+            "logprob": -5.267565,
+            "entropy": 5.7841854,
+            "rank": 30
+          },
+          {
+            "id": 386,
+            "piece": "work",
+            "logprob": -4.1918645,
+            "entropy": 5.7933145,
+            "rank": 1
+          },
+          {
+            "id": 127,
+            "piece": "_",
+            "logprob": -5.4427056,
+            "entropy": 5.860708,
+            "rank": 44
+          },
+          {
+            "id": 508,
+            "piece": "unication",
+            "logprob": -4.6431355,
+            "entropy": 5.7510166,
+            "rank": 6
+          },
+          {
+            "id": 20,
+            "piece": "<mood:",
+            "logprob": -5.7771797,
+            "entropy": 5.714497,
+            "rank": 81
+          },
+          {
+            "id": 268,
+            "piece": "�",
+            "logprob": -5.7024207,
+            "entropy": 5.715367,
+            "rank": 84
+          },
+          {
+            "id": 65,
+            "piece": "!",
+            "logprob": -5.5950933,
+            "entropy": 5.851958,
+            "rank": 68
+          },
+          {
+            "id": 259,
+            "piece": "�",
+            "logprob": -4.944433,
+            "entropy": 5.740413,
+            "rank": 17
+          },
+          {
+            "id": 49,
+            "piece": "\u0011",
+            "logprob": -4.5437045,
+            "entropy": 5.7436457,
+            "rank": 8
+          },
+          {
+            "id": 167,
+            "piece": "�",
+            "logprob": -4.3756022,
+            "entropy": 5.81459,
+            "rank": 2
+          },
+          {
+            "id": 53,
+            "piece": "\u0015",
+            "logprob": -4.1555743,
+            "entropy": 5.803985,
+            "rank": 1
+          },
+          {
+            "id": 87,
+            "piece": "7",
+            "logprob": -6.129677,
+            "entropy": 5.858441,
+            "rank": 148
+          },
+          {
+            "id": 95,
+            "piece": "?",
+            "logprob": -5.375096,
+            "entropy": 5.7216444,
+            "rank": 44
+          },
+          {
+            "id": 501,
+            "piece": "ustered.",
+            "logprob": -6.402542,
+            "entropy": 5.721418,
+            "rank": 188
+          },
+          {
+            "id": 384,
+            "piece": "ways",
+            "logprob": -5.5168786,
+            "entropy": 5.6643944,
+            "rank": 50
+          },
+          {
+            "id": 156,
+            "piece": "|",
+            "logprob": -4.61992,
+            "entropy": 5.8202925,
+            "rank": 9
+          },
+          {
+            "id": 428,
+            "piece": "essor",
+            "logprob": -4.7314343,
+            "entropy": 5.7281914,
+            "rank": 8
+          },
+          {
+            "id": 120,
+            "piece": "X",
+            "logprob": -6.3655896,
+            "entropy": 5.7138,
+            "rank": 181
+          },
+          {
+            "id": 131,
+            "piece": "c",
+            "logprob": -5.126049,
+            "entropy": 5.7970047,
+            "rank": 19
+          }
+        ],
+        "run": {
+          "model_id": "tiny-dense",
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab",
+          "tokenizer_sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e",
+          "quant": "N64-QAT",
+          "temperature": 0.7,
+          "top_p": 0.9,
+          "max_new": 32
+        },
+        "config": {
+          "system": "",
+          "card": "verbose",
+          "episodes": true,
+          "heuristics": true,
+          "exec_tags": true,
+          "sim_tools": true,
+          "auto_episode": true,
+          "kv_mode": "prefix",
+          "ctx_cap": 128,
+          "reply_cap": 10,
+          "history": "fit",
+          "stop": "eos+end",
+          "prefill": ""
+        },
+        "memory_before": {
+          "user_name": "",
+          "user_nick": "",
+          "affinity": 2,
+          "trust": 2,
+          "playfulness": 0,
+          "wired_sync": 12,
+          "current_boot": 1,
+          "entries": [],
+          "episodes": [
+            {
+              "summary": "u:tell me about th;l:> stollHvvoch# f",
+              "turn_id": 1,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:and the navi?;l:int,cessordS isi",
+              "turn_id": 2,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:hello;l:hi.",
+              "turn_id": 3,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            }
+          ],
+          "ep_turn_seq": 3,
+          "sim_tools": true,
+          "tools": []
+        },
+        "memory_after": {
+          "user_name": "",
+          "user_nick": "",
+          "affinity": 2,
+          "trust": 2,
+          "playfulness": 0,
+          "wired_sync": 12,
+          "current_boot": 1,
+          "entries": [],
+          "episodes": [
+            {
+              "summary": "u:tell me about th;l:> stollHvvoch# f",
+              "turn_id": 1,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:and the navi?;l:int,cessordS isi",
+              "turn_id": 2,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:hello;l:hi.",
+              "turn_id": 3,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:who are you?;l:<rel: qu gheIuni",
+              "turn_id": 4,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            }
+          ],
+          "ep_turn_seq": 4,
+          "sim_tools": true,
+          "tools": []
+        },
+        "mood_before": "smile",
+        "mood_after": "smile",
+        "events": [
+          "#4 episode: u:who are you?;l:<rel: qu gheIuni"
+        ]
+      }
+    },
+    {
+      "user": "are you there?",
+      "raw": "wayW qu\u0014\u0001� asig|E:<mem:dislike:cessor}<|lain|>|E:\n\u0006unvoig�X�\u0014<mem:dislike:��ar\u0015|E:ar a",
+      "visible": "wayW qu\u0014\u0001� asig|E:<mem:dislike:cessor}|E:\n\u0006unvoig�X�\u0014<mem:dislike:��ar\u0015|E:ar a",
+      "has_ep": false,
+      "tags": 0,
+      "role_tokens": 1,
+      "mood_first": false,
+      "stop": "max_tokens",
+      "stats": {
+        "prompt_tokens": 59,
+        "reused": 30,
+        "fed": 29,
+        "generated": 32,
+        "shifts": 0,
+        "ctx_used": 91,
+        "ctx_cap": 128,
+        "prime_seconds": 0.000491875,
+        "gen_seconds": 0.001291877,
+        "sum_logprob": -163.496898413,
+        "sum_entropy": 184.460953712,
+        "seed": 3
+      },
+      "card": "[U:?|B:stranger(a+2,t+2,p+0,w12)|E:u:who are you?;l:<rel: qu gheIuni]",
+      "turns_in_context": 0,
+      "turns_dropped": 4,
+      "card_dropped": false,
+      "capture": {
+        "prompt_ids": [
+          0,
+          2,
+          6,
+          95,
+          7,
+          343,
+          146,
+          437,
+          135,
+          300,
+          72,
+          129,
+          75,
+          82,
+          76,
+          148,
+          75,
+          82,
+          76,
+          144,
+          75,
+          80,
+          76,
+          151,
+          81,
+          82,
+          73,
+          23,
+          149,
+          90,
+          151,
+          136,
+          143,
+          381,
+          342,
+          95,
+          91,
+          140,
+          90,
+          19,
+          475,
+          476,
+          288,
+          105,
+          504,
+          137,
+          9,
+          5,
+          42,
+          3,
+          129,
+          291,
+          342,
+          294,
+          291,
+          95,
+          5,
+          42,
+          4
+        ],
+        "tokens": [
+          {
+            "id": 361,
+            "piece": "way",
+            "logprob": -3.2583616,
+            "entropy": 5.6180553,
+            "rank": 0
+          },
+          {
+            "id": 119,
+            "piece": "W",
+            "logprob": -5.6003714,
+            "entropy": 5.8355613,
+            "rank": 74
+          },
+          {
+            "id": 475,
+            "piece": " qu",
+            "logprob": -6.0959296,
+            "entropy": 5.734557,
+            "rank": 130
+          },
+          {
+            "id": 52,
+            "piece": "\u0014",
+            "logprob": -5.943911,
+            "entropy": 5.736121,
+            "rank": 119
+          },
+          {
+            "id": 33,
+            "piece": "\u0001",
+            "logprob": -5.372995,
+            "entropy": 5.664972,
+            "rank": 45
+          },
+          {
+            "id": 273,
+            "piece": "�",
+            "logprob": -4.6408405,
+            "entropy": 5.812777,
+            "rank": 4
+          },
+          {
+            "id": 197,
+            "piece": "�",
+            "logprob": -4.5538096,
+            "entropy": 5.779006,
+            "rank": 7
+          },
+          {
+            "id": 359,
+            "piece": " as",
+            "logprob": -5.487393,
+            "entropy": 5.7248816,
+            "rank": 51
+          },
+          {
+            "id": 350,
+            "piece": "ig",
+            "logprob": -5.2980847,
+            "entropy": 5.7108374,
+            "rank": 36
+          },
+          {
+            "id": 23,
+            "piece": "|E:",
+            "logprob": -4.162678,
+            "entropy": 5.7858205,
+            "rank": 0
+          },
+          {
+            "id": 12,
+            "piece": "<mem:dislike:",
+            "logprob": -5.395651,
+            "entropy": 5.7786913,
+            "rank": 51
+          },
+          {
+            "id": 433,
+            "piece": "cessor",
+            "logprob": -4.6940103,
+            "entropy": 5.796371,
+            "rank": 7
+          },
+          {
+            "id": 157,
+            "piece": "}",
+            "logprob": -4.9111543,
+            "entropy": 5.7604012,
+            "rank": 17
+          },
+          {
+            "id": 4,
+            "piece": "<|lain|>",
+            "logprob": -5.2857738,
+            "entropy": 5.8492637,
+            "rank": 36
+          },
+          {
+            "id": 23,
+            "piece": "|E:",
+            "logprob": -4.1806617,
+            "entropy": 5.8409486,
+            "rank": 1
+          },
+          {
+            "id": 42,
+            "piece": "\n",
+            "logprob": -5.213319,
+            "entropy": 5.7779064,
+            "rank": 35
+          },
+          {
+            "id": 38,
+            "piece": "\u0006",
+            "logprob": -4.6821246,
+            "entropy": 5.804216,
+            "rank": 8
+          },
+          {
+            "id": 504,
+            "piece": "un",
+            "logprob": -5.8566327,
+            "entropy": 5.833235,
+            "rank": 106
+          },
+          {
+            "id": 496,
+            "piece": "vo",
+            "logprob": -5.6817875,
+            "entropy": 5.7622647,
+            "rank": 90
+          },
+          {
+            "id": 350,
+            "piece": "ig",
+            "logprob": -5.3345256,
+            "entropy": 5.7004404,
+            "rank": 45
+          },
+          {
+            "id": 261,
+            "piece": "�",
+            "logprob": -4.9555907,
+            "entropy": 5.7848763,
+            "rank": 18
+          },
+          {
+            "id": 120,
+            "piece": "X",
+            "logprob": -4.5537176,
+            "entropy": 5.7331457,
+            "rank": 8
+          },
+          {
+            "id": 234,
+            "piece": "�",
+            "logprob": -4.6876426,
+            "entropy": 5.869058,
+            "rank": 5
+          },
+          {
+            "id": 52,
+            "piece": "\u0014",
+            "logprob": -4.1001396,
+            "entropy": 5.763057,
+            "rank": 1
+          },
+          {
+            "id": 12,
+            "piece": "<mem:dislike:",
+            "logprob": -5.953573,
+            "entropy": 5.725496,
+            "rank": 115
+          },
+          {
+            "id": 209,
+            "piece": "�",
+            "logprob": -5.407375,
+            "entropy": 5.789358,
+            "rank": 52
+          },
+          {
+            "id": 183,
+            "piece": "�",
+            "logprob": -6.394846,
+            "entropy": 5.789689,
+            "rank": 203
+          },
+          {
+            "id": 353,
+            "piece": "ar",
+            "logprob": -5.692927,
+            "entropy": 5.8187413,
+            "rank": 78
+          },
+          {
+            "id": 53,
+            "piece": "\u0015",
+            "logprob": -4.3899927,
+            "entropy": 5.705771,
+            "rank": 6
+          },
+          {
+            "id": 23,
+            "piece": "|E:",
+            "logprob": -4.440514,
+            "entropy": 5.7602544,
+            "rank": 8
+          },
+          {
+            "id": 353,
+            "piece": "ar",
+            "logprob": -6.409146,
+            "entropy": 5.688947,
+            "rank": 169
+          },
+          {
+            "id": 289,
+            "piece": " a",
+            "logprob": -4.86142,
+            "entropy": 5.726232,
+            "rank": 21
+          }
+        ],
+        "run": {
+          "model_id": "tiny-dense",
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab",
+          "tokenizer_sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e",
+          "quant": "N64-QAT",
+          "temperature": 0.7,
+          "top_p": 0.9,
+          "max_new": 32
+        },
+        "config": {
+          "system": "",
+          "card": "verbose",
+          "episodes": true,
+          "heuristics": true,
+          "exec_tags": true,
+          "sim_tools": true,
+          "auto_episode": true,
+          "kv_mode": "prefix",
+          "ctx_cap": 128,
+          "reply_cap": 10,
+          "history": "fit",
+          "stop": "eos+end",
+          "prefill": ""
+        },
+        "memory_before": {
+          "user_name": "",
+          "user_nick": "",
+          "affinity": 2,
+          "trust": 2,
+          "playfulness": 0,
+          "wired_sync": 12,
+          "current_boot": 1,
+          "entries": [],
+          "episodes": [
+            {
+              "summary": "u:tell me about th;l:> stollHvvoch# f",
+              "turn_id": 1,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:and the navi?;l:int,cessordS isi",
+              "turn_id": 2,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:hello;l:hi.",
+              "turn_id": 3,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:who are you?;l:<rel: qu gheIuni",
+              "turn_id": 4,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            }
+          ],
+          "ep_turn_seq": 4,
+          "sim_tools": true,
+          "tools": []
+        },
+        "memory_after": {
+          "user_name": "",
+          "user_nick": "",
+          "affinity": 2,
+          "trust": 2,
+          "playfulness": 0,
+          "wired_sync": 12,
+          "current_boot": 1,
+          "entries": [],
+          "episodes": [
+            {
+              "summary": "u:tell me about th;l:> stollHvvoch# f",
+              "turn_id": 1,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:and the navi?;l:int,cessordS isi",
+              "turn_id": 2,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:hello;l:hi.",
+              "turn_id": 3,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:who are you?;l:<rel: qu gheIuni",
+              "turn_id": 4,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            },
+            {
+              "summary": "u:are you there?;l:wayW qu asig E:<",
+              "turn_id": 5,
+              "boot": 1,
+              "valence": 0,
+              "flags": 1
+            }
+          ],
+          "ep_turn_seq": 5,
+          "sim_tools": true,
+          "tools": []
+        },
+        "mood_before": "smile",
+        "mood_after": "smile",
+        "events": [
+          "#5 episode: u:are you there?;l:wayW qu asig E:<"
+        ]
+      }
+    }
+  ],
+  "specials_emitted": [
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    2,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    1,
+    1,
+    0,
+    0,
+    3,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "log": [
+    "#1 user: rel aff+1 trust+1 wired+6",
+    "#1 episode: u:tell me about th;l:> stollHvvoch# f",
+    "#2 user: rel aff+1 trust+1 wired+6",
+    "#2 episode: u:and the navi?;l:int,cessordS isi",
+    "#3 lain: mood smile",
+    "#3 episode: u:hello;l:hi.",
+    "#4 episode: u:who are you?;l:<rel: qu gheIuni",
+    "#5 episode: u:are you there?;l:wayW qu asig E:<"
+  ]
+}

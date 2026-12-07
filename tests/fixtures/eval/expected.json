@@ -1,0 +1,28 @@
+{
+  "model": "tiny-l1",
+  "seq_len": 128,
+  "vocab_size": 512,
+  "docs": 30,
+  "docs_longer_than_context": 11,
+  "all_ce": 6.7495,
+  "buckets": {
+    "plain": 6.7449,
+    "post_special": 6.8077,
+    "special": 6.7181
+  },
+  "lain_ce": 6.737460741584684,
+  "lain_examples": 29,
+  "lain_targets": 1620,
+  "lain_ce_action_1p5": 6.731462478637695,
+  "lain_weight_action_1p5": 1767.5,
+  "val_ce_shard_windows": 6.748621940612793,
+  "shard_windows": 16,
+  "sources": {
+    "all_ce, buckets": "ablate_codesign.eval_lain_val_ce (rounded to 4 decimals there)",
+    "lain_ce": "log(eval_lain.compute_eval_ppl) over train_lain.build_sft_examples(action_weight=1.0)",
+    "lain_ce_action_1p5": "the SFT loss expression of train_lain.py over collate_sft(build_sft_examples(action_weight=1.5))",
+    "val_ce_shard_windows": "ablate_codesign.eval_validation_ce over train_lain.ShardStreamer(seed=1337), 4 batches of 4"
+  },
+  "precision": "fp32 (set_qat(q4=False, kv_int8=False))",
+  "torch": "2.8.0"
+}

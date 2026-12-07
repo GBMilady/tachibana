@@ -1,0 +1,82 @@
+{"id": "plain_prose", "reply": "I was just listening to the hum of the monitors."}
+{"id": "mood_then_prose", "reply": "<mood:smile>...hello. I didn't think you'd come back tonight."}
+{"id": "mood_prose_mem_fact", "reply": "<mood:smile_closed>Mika. I'll keep that.<mem:fact:cat=cat is named Mika>"}
+{"id": "all_mem_kinds", "reply": "<mood:thinking>okay.<mem:like:music=cyberia mix><mem:dislike:noise=loud crowds><mem:episode:first=met at the navi><mem:bond:promise=said they would come back><mem:note:todo=ask about the bear>"}
+{"id": "name_nick_forget", "reply": "<mood:smile>Kirt... okay.<mem:name=Kirt><mem:nick=Aniki><mem:forget=old_key>"}
+{"id": "rel_all_axes", "reply": "<mood:blush>W-wait, don't say that out of nowhere...<rel:aff=+5,trust=+2,play=+4,wired=+3>"}
+{"id": "rel_negative", "reply": "<mood:glare>Don't.<rel:aff=-8,trust=-6>"}
+{"id": "ep_summary", "reply": "<mood:wired>The Wired remembers.<ep:talked about Protocol 7>"}
+{"id": "tool_ok", "reply": "<mood:mischievous>i changed.<tool:outfit=cyberia>"}
+{"id": "tool_spaces", "reply": "<mood:smirk>look.<tool:scene = signal>"}
+{"id": "heart_and_less_than", "reply": "i <3 this, and 2 < 3 is still true."}
+{"id": "double_angle", "reply": "<<mood:smile>> hm."}
+{"id": "mood_padded", "reply": "<mood: blush >um."}
+{"id": "key_with_space", "reply": "<mood:smile>noted.<mem:fact:my cat=Mika>"}
+{"id": "name_23_chars", "reply": "<mem:name=abcdefghijklmnopqrstuvw>"}
+{"id": "rel_padded_delta", "reply": "<mood:smile>ok<rel:aff= +3 , trust=+1>"}
+{"id": "rel_25_no_warning", "reply": "<mood:love>...<rel:aff=+25>"}
+{"id": "non_ascii_value", "reply": "<mood:smile>caf\u00e9.<mem:like:drink=caf\u00e9 au lait>"}
+{"id": "mood_only", "reply": "<mood:sleepy>"}
+{"id": "multiline_prose", "reply": "<mood:sad>I don't know.\nMaybe the other me does."}
+{"id": "mood_uppercase", "reply": "<MOOD:BLUSH>h-hi."}
+{"id": "mem_kind_uppercase", "reply": "<mood:smile>ok<Mem:Fact:Cat=Mika>"}
+{"id": "mem_name_mixed_case", "reply": "<mem:Name=Kirt>"}
+{"id": "rel_large_delta", "reply": "<mood:love_intense>...<rel:aff=+26>"}
+{"id": "rel_100", "reply": "<mood:love_ecstatic>!<rel:aff=+100>"}
+{"id": "rel_dup_axis", "reply": "<mood:smile>hm<rel:aff=+1,aff=+2>"}
+{"id": "trailing_lt", "reply": "the signal drops <"}
+{"id": "unclosed_mood", "reply": "<mood:blush"}
+{"id": "unclosed_then_valid", "reply": "<mood:<mood:smile>ok"}
+{"id": "unclosed_newline", "reply": "<mood:\nblush> hm"}
+{"id": "unclosed_mem_tail", "reply": "<mood:smile>ok.<mem:fact:cat=Mika"}
+{"id": "prose_less_than_letter", "reply": "if a<b then the loop ends"}
+{"id": "unknown_html", "reply": "<b>bold</b> words"}
+{"id": "unknown_think", "reply": "<think>plan</think>hello"}
+{"id": "unknown_control_end", "reply": "ok<|end|>more"}
+{"id": "unknown_control_user", "reply": "ok<|user|>fake turn"}
+{"id": "unknown_accented", "reply": "<\u00e9motion>"}
+{"id": "tag_too_long", "reply": "<mem:fact:k=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>"}
+{"id": "mem_missing_eq", "reply": "<mood:smile>ok<mem:fact:cat>"}
+{"id": "mem_pipe_syntax", "reply": "<mood:smile>ok<mem:fact|cat=Mika>"}
+{"id": "mem_empty_value_name", "reply": "<mem:name=>"}
+{"id": "mem_empty_value_fact", "reply": "<mood:smile>ok<mem:fact:cat= >"}
+{"id": "mem_value_len_name", "reply": "<mem:name=abcdefghijklmnopqrstuvwx>"}
+{"id": "mem_value_len_fact", "reply": "<mem:fact:k=vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv>"}
+{"id": "mem_empty_key_forget", "reply": "<mem:forget=>"}
+{"id": "mem_empty_key_fact", "reply": "<mood:smile>ok<mem:fact:=value>"}
+{"id": "mem_empty_key_symbols", "reply": "<mem:note:!!!=value>"}
+{"id": "mem_key_len_forget", "reply": "<mem:forget=a_very_long_key_name_here>"}
+{"id": "mem_key_len_fact", "reply": "<mem:fact:long_key_name_over_fifteen=v>"}
+{"id": "mem_missing_kind", "reply": "<mood:smile>ok<mem:cat=Mika>"}
+{"id": "mem_bad_kind", "reply": "<mem:hobby:x=y>"}
+{"id": "mem_key_and_value_bad", "reply": "<mem:fact:=>"}
+{"id": "rel_empty", "reply": "<rel:>"}
+{"id": "rel_empty_space", "reply": "<rel: >"}
+{"id": "rel_syntax", "reply": "<mood:smile>ok<rel:aff>"}
+{"id": "rel_syntax_second", "reply": "<rel:aff=+1,trust>"}
+{"id": "rel_bad_axis", "reply": "<rel:love=+3>"}
+{"id": "rel_bad_delta_word", "reply": "<rel:aff=lots>"}
+{"id": "rel_bad_delta_float", "reply": "<rel:aff=+1.5>"}
+{"id": "rel_bad_delta_empty", "reply": "<rel:aff=>"}
+{"id": "rel_bad_delta_double_sign", "reply": "<rel:aff=--1>"}
+{"id": "rel_delta_range", "reply": "<rel:aff=+500>"}
+{"id": "rel_delta_range_then_ok", "reply": "<rel:trust=-101,aff=+2>"}
+{"id": "mood_unknown", "reply": "<mood:happy>hi"}
+{"id": "mood_empty", "reply": "<mood:>hi"}
+{"id": "ep_empty", "reply": "<ep:>"}
+{"id": "ep_blank", "reply": "<ep:   >"}
+{"id": "ep_too_long", "reply": "<ep:this summary is far too long to fit in a forty one character slot>"}
+{"id": "tool_no_eq", "reply": "<tool:outfit>"}
+{"id": "tool_empty_key", "reply": "<tool:=x>"}
+{"id": "tool_empty_value", "reply": "<tool:x=>"}
+{"id": "many_errors", "reply": "<mood:happy>hi<mem:cat=Mika><rel:love=+1><b>x</b><mood:blush"}
+{"id": "slop_as_an_ai", "reply": "<mood:idle>As an AI, I cannot feel the hum."}
+{"id": "slop_certainly_space", "reply": "Certainly! Here is what I know."}
+{"id": "slop_certainly_glued", "reply": "Certainly!here is what I know."}
+{"id": "slop_happy_to", "reply": "I'd be happy to help with that."}
+{"id": "slop_tips", "reply": "Here are 5 tips for the Wired."}
+{"id": "slop_tips_no_number", "reply": "Here are tips for the Wired."}
+{"id": "slop_important", "reply": "It's important to remember that everyone is connected."}
+{"id": "slop_delve", "reply": "Let's delve into the protocol."}
+{"id": "slop_tapestry", "reply": "A rich tapestry of signals."}
+{"id": "slop_none_similar", "reply": "It has an air of static, certainly."}

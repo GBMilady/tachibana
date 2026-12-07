@@ -1,0 +1,88 @@
+{
+ "model": "tiny-smoke",
+ "is_moe": false,
+ "cases": [
+  {
+   "name": "ablate",
+   "interventions": [
+    {
+     "kind": "ablate",
+     "layer": 1,
+     "indices": [
+      62,
+      67,
+      113
+     ]
+    }
+   ]
+  },
+  {
+   "name": "boost",
+   "interventions": [
+    {
+     "kind": "boost",
+     "layer": 1,
+     "indices": [
+      62,
+      67
+     ],
+     "factor": 3.0
+    }
+   ]
+  },
+  {
+   "name": "clamp",
+   "interventions": [
+    {
+     "kind": "clamp",
+     "layer": 1,
+     "indices": [
+      62,
+      67
+     ],
+     "value": 0.75
+    }
+   ]
+  },
+  {
+   "name": "multi",
+   "interventions": [
+    {
+     "kind": "ablate",
+     "layer": 0,
+     "indices": [
+      101,
+      77,
+      115,
+      89
+     ]
+    },
+    {
+     "kind": "boost",
+     "layer": 1,
+     "indices": [
+      62,
+      67
+     ],
+     "factor": 0.25
+    },
+    {
+     "kind": "clamp",
+     "layer": 1,
+     "indices": [
+      113
+     ],
+     "value": 2.0
+    }
+   ]
+  },
+  {
+   "name": "resid",
+   "interventions": [],
+   "resid": {
+    "layer": 1,
+    "scale": 0.5
+   }
+  }
+ ]
+}

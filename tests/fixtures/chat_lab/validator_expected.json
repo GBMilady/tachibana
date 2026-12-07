@@ -1,0 +1,1099 @@
+{
+ "source": "validate_lain_dataset.scan_turn_tags(reply, line, '<|lain|>', report) + eval_lain.ASSISTANT_SLOP_RE",
+ "replies": [
+  {
+   "id": "plain_prose",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mood_then_prose",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mood_prose_mem_fact",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "all_mem_kinds",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "name_nick_forget",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_all_axes",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_negative",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "ep_summary",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": true
+   },
+   "slop": false
+  },
+  {
+   "id": "tool_ok",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "tool_spaces",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "heart_and_less_than",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "double_angle",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mood_padded",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "key_with_space",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "name_23_chars",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_padded_delta",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_25_no_warning",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "non_ascii_value",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mood_only",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "multiline_prose",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mood_uppercase",
+   "errors": [],
+   "warnings": [
+    "mood_case"
+   ],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_kind_uppercase",
+   "errors": [],
+   "warnings": [
+    "mem_case"
+   ],
+   "flags": {
+    "mem": true,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_name_mixed_case",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_large_delta",
+   "errors": [],
+   "warnings": [
+    "rel_large_delta"
+   ],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_100",
+   "errors": [],
+   "warnings": [
+    "rel_large_delta"
+   ],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_dup_axis",
+   "errors": [],
+   "warnings": [
+    "rel_dup_axis"
+   ],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "trailing_lt",
+   "errors": [],
+   "warnings": [
+    "trailing_lt"
+   ],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "unclosed_mood",
+   "errors": [
+    "unclosed_tag"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "unclosed_then_valid",
+   "errors": [
+    "unclosed_tag"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "unclosed_newline",
+   "errors": [
+    "unclosed_tag"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "unclosed_mem_tail",
+   "errors": [
+    "unclosed_tag"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "prose_less_than_letter",
+   "errors": [
+    "unclosed_tag"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "unknown_html",
+   "errors": [
+    "unknown_tag",
+    "unknown_tag"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "unknown_think",
+   "errors": [
+    "unknown_tag",
+    "unknown_tag"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "unknown_control_end",
+   "errors": [
+    "unknown_tag"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "unknown_control_user",
+   "errors": [
+    "unknown_tag"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "unknown_accented",
+   "errors": [
+    "unknown_tag"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "tag_too_long",
+   "errors": [
+    "tag_too_long"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_missing_eq",
+   "errors": [
+    "mem_missing_eq"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_pipe_syntax",
+   "errors": [
+    "mem_pipe_syntax"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_empty_value_name",
+   "errors": [
+    "mem_empty_value"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_empty_value_fact",
+   "errors": [
+    "mem_empty_value"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_value_len_name",
+   "errors": [
+    "mem_value_len"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_value_len_fact",
+   "errors": [
+    "mem_value_len"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_empty_key_forget",
+   "errors": [
+    "mem_empty_key"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_empty_key_fact",
+   "errors": [
+    "mem_empty_key"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_empty_key_symbols",
+   "errors": [
+    "mem_empty_key"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_key_len_forget",
+   "errors": [
+    "mem_key_len"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_key_len_fact",
+   "errors": [
+    "mem_key_len"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_missing_kind",
+   "errors": [
+    "mem_missing_kind"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_bad_kind",
+   "errors": [
+    "mem_bad_kind"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mem_key_and_value_bad",
+   "errors": [
+    "mem_empty_key",
+    "mem_empty_value"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_empty",
+   "errors": [
+    "rel_empty"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_empty_space",
+   "errors": [
+    "rel_empty"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_syntax",
+   "errors": [
+    "rel_syntax"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_syntax_second",
+   "errors": [
+    "rel_syntax"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_bad_axis",
+   "errors": [
+    "rel_bad_axis"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_bad_delta_word",
+   "errors": [
+    "rel_bad_delta"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_bad_delta_float",
+   "errors": [
+    "rel_bad_delta"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_bad_delta_empty",
+   "errors": [
+    "rel_bad_delta"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_bad_delta_double_sign",
+   "errors": [
+    "rel_bad_delta"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_delta_range",
+   "errors": [
+    "rel_delta_range"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "rel_delta_range_then_ok",
+   "errors": [
+    "rel_delta_range"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mood_unknown",
+   "errors": [
+    "mood_unknown"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "mood_empty",
+   "errors": [
+    "mood_unknown"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "ep_empty",
+   "errors": [
+    "ep_empty"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": true
+   },
+   "slop": false
+  },
+  {
+   "id": "ep_blank",
+   "errors": [
+    "ep_empty"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": true
+   },
+   "slop": false
+  },
+  {
+   "id": "ep_too_long",
+   "errors": [
+    "ep_too_long"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": true
+   },
+   "slop": false
+  },
+  {
+   "id": "tool_no_eq",
+   "errors": [
+    "tool_syntax"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "tool_empty_key",
+   "errors": [
+    "tool_syntax"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "tool_empty_value",
+   "errors": [
+    "tool_syntax"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "many_errors",
+   "errors": [
+    "mood_unknown",
+    "mem_missing_kind",
+    "rel_bad_axis",
+    "unknown_tag",
+    "unknown_tag",
+    "unclosed_tag"
+   ],
+   "warnings": [],
+   "flags": {
+    "mem": true,
+    "mood": true,
+    "rel": true,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "slop_as_an_ai",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": true,
+    "rel": false,
+    "ep": false
+   },
+   "slop": true
+  },
+  {
+   "id": "slop_certainly_space",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "slop_certainly_glued",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": true
+  },
+  {
+   "id": "slop_happy_to",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": true
+  },
+  {
+   "id": "slop_tips",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": true
+  },
+  {
+   "id": "slop_tips_no_number",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  },
+  {
+   "id": "slop_important",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": true
+  },
+  {
+   "id": "slop_delve",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": true
+  },
+  {
+   "id": "slop_tapestry",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": true
+  },
+  {
+   "id": "slop_none_similar",
+   "errors": [],
+   "warnings": [],
+   "flags": {
+    "mem": false,
+    "mood": false,
+    "rel": false,
+    "ep": false
+   },
+   "slop": false
+  }
+ ]
+}

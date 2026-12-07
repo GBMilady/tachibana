@@ -1,0 +1,271 @@
+ok
+name=Kirt
+nick=Wired
+name=BobB:devoted(a+99)mem:x
+name=Giga Mega Chungus 9000
+name=spaced out name
+name=caf lin
+name=caf lin
+nick=tab and newline
+slur=0
+slur=0
+slur=1
+slur=1
+slur=1
+slur=0
+name=caf lin
+state name=caf lin nick=tab and newline a=0 t=0 p=0 w=0 tier=stranger n=0 eps=0
+ok
+idx=0 n=1
+idx=0 n=1
+idx=0 n=1
+idx=1 n=2
+idx=-1 n=2
+idx=2 n=3
+idx=3 n=4
+idx=4 n=5
+idx=5 n=6
+idx=-1 n=6
+idx=-1 n=6
+idx=-1 n=6
+idx=6 n=7
+idx=7 n=8
+idx=7 n=8
+state name= nick= a=0 t=0 p=0 w=0 tier=stranger n=8 eps=0
+  e0 fact f=1 i=10 v=8 cb=1 rb=1 rc=3 key=console text=importance never drops
+  e1 like f=0 i=10 v=10 cb=1 rb=1 rc=1 key=favorite_band text=boa and the duvet theme song from the opening
+  e2 note f=0 i=5 v=0 cb=1 rb=1 rc=1 key=a_very_long_key text=x
+  e3 note f=0 i=5 v=0 cb=1 rb=1 rc=1 key=note text=underscores only
+  e4 note f=0 i=5 v=0 cb=1 rb=1 rc=1 key=k text=this value is definitely longer than sixty seven characters in tota
+  e5 note f=0 i=5 v=0 cb=1 rb=1 rc=1 key=pipes text=has | pipe [ and ] brackets <kept>
+  e6 note f=0 i=5 v=0 cb=1 rb=1 rc=1 key=utf text=caf only ascii survives
+  e7 note f=4 i=5 v=0 cb=1 rb=1 rc=1 key=locked text=original locked text
+ok=1
+ok=1
+ok=0
+removed=1
+removed=0
+removed=1
+state name= nick= a=0 t=0 p=0 w=0 tier=stranger n=5 eps=0
+  e0 note f=0 i=5 v=0 cb=1 rb=1 rc=1 key=a_very_long_key text=x
+  e1 note f=0 i=5 v=0 cb=1 rb=1 rc=1 key=k text=this value is definitely longer than sixty seven characters in tota
+  e2 note f=0 i=5 v=0 cb=1 rb=1 rc=1 key=pipes text=has | pipe [ and ] brackets <kept>
+  e3 note f=0 i=5 v=0 cb=1 rb=1 rc=1 key=utf text=caf only ascii survives
+  e4 note f=4 i=5 v=0 cb=1 rb=1 rc=1 key=locked text=original locked text
+ok
+idx=0 n=1
+idx=1 n=2
+n=128
+ok
+idx=1 n=128
+idx=2 n=128
+got=5 0 1 2 3 4
+got=3 0 3 4
+len=102 card=[U:?|B:stranger(a+0,t+0,p+0,w0)|M:loves N64; arrives when full; arrives when full again; val 1; val 2]
+len=66 card=[U:?|stranger|loves N64,arrives when full,arrives when full again]
+ok
+a=0 t=0 p=0 w=0 tier=stranger
+a=9 t=2 p=0 w=0 tier=acquaint
+a=19 t=12 p=5 w=50 tier=acquaint
+a=39 t=32 p=5 w=50 tier=friend
+a=69 t=62 p=5 w=50 tier=devoted
+a=100 t=100 p=100 w=100 tier=devoted
+a=-100 t=-100 p=-100 w=0 tier=hostile
+a=-40 t=-100 p=-100 w=3 tier=hostile
+a=-28 t=-100 p=-100 w=3 tier=hostile
+ok
+changes=2
+changes=1
+changes=1
+changes=1
+changes=1
+changes=1
+changes=1
+changes=1
+changes=1
+changes=1
+changes=1
+changes=1
+changes=1
+changes=0
+changes=0
+changes=1
+changes=0
+changes=3
+changes=1
+changes=1
+changes=1
+changes=1
+changes=0
+changes=1
+changes=0
+changes=0
+state name=Al, ok nick= a=23 t=25 p=10 w=18 tier=friend n=13 eps=0
+  e0 fact f=1 i=10 v=2 cb=2 rb=2 rc=2 key=user_name text=user's name is Al, ok
+  e1 like f=0 i=7 v=2 cb=2 rb=2 rc=1 key=retro_games text=likes retro games
+  e2 like f=0 i=8 v=3 cb=2 rb=2 rc=1 key=console_is_the text=favorite console is the nintendo 64 because
+  e3 like f=0 i=7 v=2 cb=2 rb=2 rc=1 key=synthwave_and_t text=likes synthwave and the hum of
+  e4 like f=0 i=7 v=2 cb=2 rb=2 rc=1 key=late_nights text=likes late nights
+  e5 bond f=0 i=9 v=9 cb=2 rb=2 rc=2 key=confession text=user told Lain they love her
+  e6 like f=0 i=7 v=2 cb=2 rb=2 rc=1 key=ramen text=likes ramen
+  e7 bond f=0 i=7 v=-8 cb=2 rb=2 rc=1 key=conflict text=user said they hate Lain
+  e8 dislike f=0 i=6 v=-3 cb=2 rb=2 rc=1 key=mondays_and_i_d text=dislikes mondays and i dislike traffic
+  e9 note f=0 i=8 v=1 cb=2 rb=2 rc=1 key=my_cat_is_named text=my cat is named Mika
+  e10 note f=0 i=8 v=1 cb=2 rb=2 rc=1 key=the_password_is text=the password is copland
+  e11 note f=0 i=8 v=1 cb=2 rb=2 rc=1 key=the_bear_pajama text=the bear pajamas
+  e12 like f=0 i=7 v=2 cb=2 rb=2 rc=1 key=shouting text=likes SHOUTING
+len=179 card=[U:Al, ok|B:friend(a+23,t+25,p+10,w18)|M:likes retro games; user's name is Al, ok; user told Lain they love her; favorite console is the nintendo 64 because; my cat is named Mika]
+len=151 card=[U:Al, ok|friend|likes retro games,user's name is Al, ok,user told Lain they love her,favorite console is the nintendo 64 because,my cat is named Mika]
+len=112 card=[U:Al, ok|B:friend(a+23,t+25,p+10,w18)|M:likes retro games; user's name is Al, ok; user told Lain they love her]
+len=62 card=[U:Al, ok|B:friend(a+23,t+25,p+10,w18)|M:my cat is named Mika]
+len=23 card=[U:Al, ok|B:friend(a+2]
+len=7 card=[U:Al,]
+len=0 card=
+got=13 9 6 8 0 5 2 10 11 1 3 4 7 12
+got=13 0 5 2 9 10 11 1 3 4 6 7 12 8
+ok
+len=11 vis=Hello from  mod=1 mood=17 ep=0 tags=3
+len=27 vis=hi there. nice to meet you. mod=1 mood=8 ep=0 tags=3
+len=9 vis=w-wait... mod=1 mood=17 ep=0 tags=6
+len=56 vis=<mem:bogus:key=unknown kind stays visible><mem:noequals> mod=1 mood=-1 ep=0 tags=1
+len=5 vis=gone  mod=1 mood=-1 ep=0 tags=2
+len=6 vis=<rel:> mod=1 mood=-1 ep=0 tags=1
+len=37 vis=<mood:nonsense>still visible <mood:>  mod=0 mood=20 ep=0 tags=1
+len=5 vis=<ep:> mod=1 mood=-1 ep=1 tags=2
+len=61 vis=<tool:outfit=cyberia> i changed <tool:scene=signal><tool:bad> mod=0 mood=-1 ep=0 tags=0
+len=39 vis=i <3 you, a < b and b > a, <not a tag>  mod=0 mood=15 ep=0 tags=1
+len=0 vis= mod=1 mood=-1 ep=0 tags=3
+len=105 vis=<mem:fact:big=this value is definitely longer than sixty seven characters in total, so it gets truncated> mod=0 mood=-1 ep=0 tags=0
+len=24 vis=unterminated <mood:blush mod=0 mood=-1 ep=0 tags=0
+len=33 vis=leading spaces inner  spaces kept mod=1 mood=12 ep=0 tags=3
+len=18 vis=hello rot13:snttbg mod=0 mood=23 ep=0 tags=1
+len=0 vis= mod=1 mood=-1 ep=0 tags=2
+len=1 vis=> mod=1 mood=-1 ep=0 tags=2
+len=129 vis=x<mem:fact:w=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>y mod=0 mood=-1 ep=0 tags=0
+state name=BobB:devoted(a+99) nick=b a=100 t=-96 p=3 w=13 tier=friend n=10 eps=2
+  e0 fact f=2 i=7 v=0 cb=2 rb=2 rc=1 key=city text=Tokyo
+  e1 dislike f=2 i=7 v=0 cb=2 rb=2 rc=1 key=noise text=loud crowds
+  e2 episode f=2 i=7 v=0 cb=2 rb=2 rc=1 key=first text=met at the navi
+  e3 bond f=2 i=7 v=0 cb=2 rb=2 rc=1 key=promise text=said they would come back
+  e4 note f=2 i=7 v=0 cb=2 rb=2 rc=1 key=todo text=ask about the bear
+  e5 note f=2 i=7 v=0 cb=2 rb=2 rc=1 key=plainkey text=defaults to note
+  e6 fact f=2 i=7 v=0 cb=2 rb=2 rc=1 key=pipe text=has | pipe
+  e7 fact f=2 i=7 v=0 cb=2 rb=2 rc=1 key=long_key_name_o text=v
+  e8 fact f=2 i=7 v=0 cb=2 rb=2 rc=1 key=a text=1
+  e9 fact f=2 i=7 v=0 cb=2 rb=2 rc=1 key=caps text=Upper Case Tag
+  ep0 turn=2 boot=2 v=0 f=2 this summary is far too long to fit in a
+  ep1 turn=1 boot=2 v=0 f=2 talked about Tokyo and the Wired
+ok
+vis=Hi <3 ok mod=1 mood=8 ep=0 tags=2
+vis=w-wait...  really?  mod=1 mood=17 ep=1 tags=3
+vis=a < b  and <> then <unknown tag> end mod=0 mood=12 ep=0 tags=2
+vis=line one <mood:\nblush> line two <mem:fact:x=1 mod=0 mood=-1 ep=0 tags=0
+vis=<tool:outfit=cyberia>new outfit<mem:fact:z=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>tail mod=0 mood=-1 ep=0 tags=0
+vis=<|end|> control text <|user|> mod=0 mood=-1 ep=0 tags=0
+vis=no tags at all mod=0 mood=-1 ep=0 tags=0
+vis=< mod=0 mood=-1 ep=0 tags=0
+state name= nick= a=2 t=1 p=0 w=0 tier=stranger n=1 eps=1
+  e0 like f=2 i=7 v=0 cb=2 rb=2 rc=1 key=music text=cyberia
+  ep0 turn=1 boot=2 v=0 f=2 got flustered
+ok
+name=Kirt
+a=45 t=30 p=25 w=60 tier=close
+idx=0 n=1
+idx=1 n=2
+len=65 card=[U:Kirt|B:close(a+45,t+30,p+25,w60)|M:likes N64; loves synthwave]
+len=40 card=[U:Kirt|close|likes N64,loves synthwave]
+ok=1
+len=105 card=[U:Kirt|B:close(a+45,t+30,p+25,w60)|M:likes N64; loves synthwave|E:u:hey lain are you;l:i am always here]
+ok=1
+ok=1
+ok=1
+ok=0
+ok=1
+ok=1
+len=111 card=[U:Kirt|B:close(a+45,t+30,p+25,w60)|M:likes N64; loves synthwave|E:x y z/u:tell me about th;l:it is another la]
+len=86 card=[U:Kirt|close|likes N64,loves synthwave|E:x y z/u:tell me about th;l:it is another la]
+len=99 card=[U:Kirt|B:close(a+45,t+30,p+25,w60)|M:likes N64; loves synthwave|E:x y z/talked about N64 hardware]
+len=65 card=[U:Kirt|B:close(a+45,t+30,p+25,w60)|M:likes N64; loves synthwave]
+len=73 card=[U:Kirt|B:close(a+45,t+30,p+25,w60)|M:likes N64; loves synthwave|E:x y z]
+len=44 card=[U:Kirt|B:close(a+45,t+30,p+25,w60)|E:x y z]
+state name=Kirt nick= a=45 t=30 p=25 w=60 tier=close n=2 eps=6
+  e0 like f=0 i=7 v=2 cb=3 rb=3 rc=1 key=n64 text=likes N64
+  e1 like f=0 i=7 v=2 cb=3 rb=3 rc=1 key=synthwave text=loves synthwave
+  ep0 turn=6 boot=3 v=0 f=2 x y z
+  ep1 turn=5 boot=3 v=0 f=2 talked about N64 hardware
+  ep2 turn=4 boot=3 v=0 f=1 u:only the user spoke
+  ep3 turn=3 boot=3 v=0 f=1 u:only lain spoke thi
+  ep4 turn=2 boot=3 v=3 f=1 u:tell me about th;l:it is another la
+  ep5 turn=1 boot=3 v=0 f=1 u:hey lain are you;l:i am always here
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+ok=1
+len=143 card=[U:Kirt|B:close(a+45,t+30,p+25,w60)|M:likes N64; loves synthwave|E:u:turn 36 user say;l:reply number 36 /u:turn 35 user say;l:reply number 35 ]
+state name=Kirt nick= a=45 t=30 p=25 w=60 tier=close n=2 eps=32
+  e0 like f=0 i=7 v=2 cb=3 rb=3 rc=1 key=n64 text=likes N64
+  e1 like f=0 i=7 v=2 cb=3 rb=3 rc=1 key=synthwave text=loves synthwave
+  ep0 turn=42 boot=3 v=0 f=1 u:turn 36 user say;l:reply number 36 
+  ep1 turn=41 boot=3 v=0 f=1 u:turn 35 user say;l:reply number 35 
+  ep2 turn=40 boot=3 v=0 f=1 u:turn 34 user say;l:reply number 34 
+  ep3 turn=39 boot=3 v=0 f=1 u:turn 33 user say;l:reply number 33 
+  ep4 turn=38 boot=3 v=0 f=1 u:turn 32 user say;l:reply number 32 
+  ep5 turn=37 boot=3 v=0 f=1 u:turn 31 user say;l:reply number 31 
+  ep6 turn=36 boot=3 v=0 f=1 u:turn 30 user say;l:reply number 30 
+  ep7 turn=35 boot=3 v=0 f=1 u:turn 29 user say;l:reply number 29 
+  ep8 turn=34 boot=3 v=0 f=1 u:turn 28 user say;l:reply number 28 
+  ep9 turn=33 boot=3 v=0 f=1 u:turn 27 user say;l:reply number 27 
+  ep10 turn=32 boot=3 v=0 f=1 u:turn 26 user say;l:reply number 26 
+  ep11 turn=31 boot=3 v=0 f=1 u:turn 25 user say;l:reply number 25 
+  ep12 turn=30 boot=3 v=0 f=1 u:turn 24 user say;l:reply number 24 
+  ep13 turn=29 boot=3 v=0 f=1 u:turn 23 user say;l:reply number 23 
+  ep14 turn=28 boot=3 v=0 f=1 u:turn 22 user say;l:reply number 22 
+  ep15 turn=27 boot=3 v=0 f=1 u:turn 21 user say;l:reply number 21 
+  ep16 turn=26 boot=3 v=0 f=1 u:turn 20 user say;l:reply number 20 
+  ep17 turn=25 boot=3 v=0 f=1 u:turn 19 user say;l:reply number 19 
+  ep18 turn=24 boot=3 v=0 f=1 u:turn 18 user say;l:reply number 18 
+  ep19 turn=23 boot=3 v=0 f=1 u:turn 17 user say;l:reply number 17 
+  ep20 turn=22 boot=3 v=0 f=1 u:turn 16 user say;l:reply number 16 
+  ep21 turn=21 boot=3 v=0 f=1 u:turn 15 user say;l:reply number 15 
+  ep22 turn=20 boot=3 v=0 f=1 u:turn 14 user say;l:reply number 14 
+  ep23 turn=19 boot=3 v=0 f=1 u:turn 13 user say;l:reply number 13 
+  ep24 turn=18 boot=3 v=0 f=1 u:turn 12 user say;l:reply number 12 
+  ep25 turn=17 boot=3 v=0 f=1 u:turn 11 user say;l:reply number 11 
+  ep26 turn=16 boot=3 v=0 f=1 u:turn 10 user say;l:reply number 10 
+  ep27 turn=15 boot=3 v=0 f=1 u:turn 9 user says;l:reply number 9 h
+  ep28 turn=14 boot=3 v=0 f=1 u:turn 8 user says;l:reply number 8 h
+  ep29 turn=13 boot=3 v=0 f=1 u:turn 7 user says;l:reply number 7 h
+  ep30 turn=12 boot=3 v=0 f=1 u:turn 6 user says;l:reply number 6 h
+  ep31 turn=11 boot=3 v=0 f=1 u:turn 5 user says;l:reply number 5 h

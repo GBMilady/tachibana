@@ -1,0 +1,10 @@
+target/
+**/__pycache__/
+*.py[cod]
+.DS_Store
+._*
+*.orig
+*.rej
+/reports/
+/flags/
+/_scratch/

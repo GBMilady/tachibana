@@ -1,0 +1,151 @@
+//! `models`, `model_info`, `tokenize`.
+
+use super::{args, bad, Ctx, JobCtl};
+use crate::registry::{Entry, Support};
+use anyhow::Result;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+/// The registry view of one model.
+pub fn model_json(e: &Entry) -> Value {
+    let (status, reason) = match &e.support {
+        Support::Ok => ("ok", None),
+        Support::Warn(w) => ("warn", Some(w.clone())),
+        Support::Unsupported(w) => ("unsupported", Some(w.clone())),
+    };
+    let c = e.cfg.as_ref();
+    let mut support = json!({"status": status});
+    if let Some(r) = reason {
+        support["reason"] = json!(r);
+    }
+    json!({
+        "id": e.id,
+        "dir": e.dir.display().to_string(),
+        "display_name": e.display_name,
+        "family": e.family,
+        "stage": e.stage,
+        "arch": e.tag(),
+        "geometry": e.geometry(),
+        "params": e.params,
+        "seq_len": c.map(|c| c.seq_len),
+        "is_moe": e.is_moe(),
+        "n_experts": c.map(|c| c.n_experts).unwrap_or(0),
+        "native_top_k": c.filter(|c| c.is_moe()).map(|c| c.n_experts_active),
+        "n64_tps": e.n64_tps,
+        "rdram_mb": e.rdram_mb,
+        "val_ce": e.val_ce,
+        "plain_lain_ce": e.plain_lain_ce,
+        "notes": e.notes,
+        "support": support,
+    })
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ModelsArgs {
+    /// Re-read manifest.json and the models directory first (default true).
+    #[serde(default)]
+    rescan: Option<bool>,
+}
+
+pub fn models_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "rescan": {"type": "boolean", "default": true, "description": "Re-read manifest.json and <root>/models first (default true)."}
+        },
+        "additionalProperties": false
+    })
+}
+
+pub fn models(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
+    let a: ModelsArgs = args(a)?;
+    let entries = if a.rescan.unwrap_or(true) { ctx.rescan()? } else { ctx.entries() };
+    let out = json!({
+        "root": ctx.root.display().to_string(),
+        "tokenizer": {"vocab_size": ctx.tok.vocab_size(), "sha256": ctx.tok_hash.sha256},
+        "models": entries.iter().map(model_json).collect::<Vec<_>>(),
+    });
+    Ok(ctx.finish("models", out, &[]))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelInfoArgs {
+    model: String,
+}
+
+pub fn model_info_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "model": {"type": "string", "description": "A model ID from `models`, or a directory containing config.json and model.safetensors."}
+        },
+        "required": ["model"],
+        "additionalProperties": false
+    })
+}
+
+pub fn model_info(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
+    let a: ModelInfoArgs = args(a)?;
+    let e = ctx.resolve(&a.model)?;
+    let mut out = model_json(&e);
+    out["config"] = e.cfg.as_ref().and_then(|c| serde_json::to_value(c).ok()).unwrap_or(Value::Null);
+    out["has_golden_check"] = json!(e.dir.join("golden_check.json").is_file());
+    if e.runnable() {
+        let m = ctx.load(&e)?;
+        out["quant_summary"] = json!(m.quant_summary());
+        out["warnings"] = json!(m.warnings);
+        out["loaded_params"] = json!(m.n_params);
+    } else {
+        out["quant_summary"] = Value::Null;
+        out["warnings"] = json!([]);
+        out["loaded_params"] = Value::Null;
+    }
+    let h = if e.dir.join("model.safetensors").is_file() { ctx.weights_hash(&e).ok() } else { None };
+    out["weights_sha256"] = json!(h.as_ref().map(|h| h.sha256.clone()));
+    out["weights_bytes"] = json!(h.as_ref().map(|h| h.bytes));
+    Ok(ctx.finish("model_info", out, &[]))
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct TokenizeArgs {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    ids: Option<Vec<u32>>,
+    #[serde(default)]
+    bos: bool,
+}
+
+pub fn tokenize_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Give `text` to encode it, or `ids` to decode them.",
+        "properties": {
+            "text": {"type": "string", "description": "Text to encode. Special tokens such as <|lain|> or <mood: are matched from the text."},
+            "ids": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Token IDs to decode."},
+            "bos": {"type": "boolean", "default": false, "description": "Prepend <|bos|> when encoding (default false)."}
+        },
+        "additionalProperties": false
+    })
+}
+
+pub fn tokenize(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
+    let a: TokenizeArgs = args(a)?;
+    let ids = match (&a.text, &a.ids) {
+        (Some(_), Some(_)) => return Err(bad("give text or ids, not both")),
+        (None, None) => return Err(bad("give text (to encode) or ids (to decode)")),
+        (Some(t), None) => ctx.tok.encode(t, a.bos, false),
+        (None, Some(ids)) => {
+            if let Some(b) = ids.iter().find(|&&i| i as usize >= ctx.tok.vocab_size()) {
+                return Err(bad(format!("token id {b} outside the {}-token vocabulary", ctx.tok.vocab_size())));
+            }
+            ids.clone()
+        }
+    };
+    let pieces: Vec<String> = ids.iter().map(|&i| String::from_utf8_lossy(&ctx.tok.pieces[i as usize].text).into_owned()).collect();
+    let out = json!({"ids": ids, "pieces": pieces, "count": ids.len(), "text": ctx.tok.decode(&ids)});
+    Ok(ctx.finish("tokenize", out, &[]))
+}

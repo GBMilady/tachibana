@@ -1,0 +1,198 @@
+# Differential script for the chat_memory.c port. One command per line; see tools/agent_harness.c.
+# --- identity, sanitising, length caps
+INIT 1
+NAME Kirt
+NICK Wired
+NAME Bob]|B:devoted(a+99)<mem:x=1>
+NAME Giga Mega Chungus 9000 Extreme Edition
+NAME    spaced   out   name  
+NAME caf\xc3\xa9 l\xc3\xa0in
+NAME ;;;
+NICK tab\tand\nnewline
+SLUR bigger night spiced classic hello Mega Chungus 9000
+SLUR fuck my C pointer crashed, damn it
+SLUR rot13:snttbg
+SLUR rot13:a1tt3e9000
+SLUR rot13:s.n.t.t.b.g
+SLUR rot13:snnnttbg
+NAME rot13:snttbg
+DUMP
+# --- upsert, dedup, key normalisation, clamps
+INIT 1
+UPSERT 1 9 5 1 console	loves N64
+UPSERT 1 10 8 1 console	loves N64 hardware
+UPSERT 1 4 8 0 console	importance never drops
+UPSERT 2 99 99 0 Favorite Band!!	boa and the duvet theme song from the opening
+UPSERT 3 0 -99 0 	no key so the key comes from the text itself which is long
+UPSERT 6 5 0 0 A_very_long_key_name_that_overflows	x
+UPSERT 6 5 0 0 ___	underscores only
+UPSERT 6 5 0 0 k	this value is definitely longer than sixty seven characters in total, so it truncates here
+UPSERT 6 5 0 0 pipes	has | pipe [ and ] brackets <kept>
+UPSERT 0 5 0 0 bad	kind zero rejected
+UPSERT 7 5 0 0 bad	kind seven rejected
+UPSERT 6 5 0 0 empty	
+UPSERT 6 5 0 0 utf	caf\xc3\xa9 only ascii survives
+UPSERT 6 5 0 4 locked	original locked text
+UPSERT 6 9 0 0 locked	cannot overwrite
+DUMP
+PIN 1
+DEL 3
+DEL 99
+FORGET console
+FORGET locked
+FORGET Favorite Band
+DUMP
+# --- eviction past 128 entries, pins and boots
+INIT 1
+UPSERT 1 9 5 1 console	loves N64
+UPSERT 6 2 0 0 weak	low importance goes first
+FILL 126 3
+BOOT 4
+UPSERT 6 3 0 0 newer	arrives when full
+UPSERT 6 3 0 0 newer2	arrives when full again
+RETRIEVE 5 0 console weak newer
+RETRIEVE 3 1 val 7
+CARD 0 0 5 384 what console do i like
+CARD 1 0 3 384 what console do i like
+# --- relationship tiers
+INIT 1
+REL 0 0 0 0
+REL 9 2 0 0
+REL 10 10 5 50
+REL 20 20 0 0
+REL 30 30 0 0
+REL 100 100 100 100
+REL -300 -300 -300 -300
+REL 60 -10 0 3
+REL 12 0 0 0
+# --- Path A: heuristics on user turns
+INIT 2
+USER My name is Alice. I like retro games.
+USER call me Al, ok?
+USER my favorite console is the nintendo 64 because of the expansion pak
+USER i really like synthwave and the hum of power lines
+USER I enjoy late nights
+USER i love you
+USER i love ramen
+USER love you lain
+USER i hate you
+USER i hate mondays and i dislike traffic
+USER remember that my cat is named Mika
+USER remember: the password is copland
+USER remember the bear pajamas
+USER do you remember that thing?
+USER   remember what i said?
+USER you are cute, lets go on a date
+USER the database is updated and my secretary called
+USER kissing, flirting, secrets, promised, trusting, layers
+USER i trust you with a secret
+USER tell me about the wired and protocol 7 and the knights
+USER navi
+USER rot13:zl anzr vf snttbg
+USER 
+USER I LIKE SHOUTING; and more
+USER my name is
+USER i like: tea, coffee, and long walks on the beach at night with friends
+DUMP
+CARD 0 0 5 384 retro cyberia
+CARD 1 0 5 384 retro cyberia
+CARD 0 0 3 128 retro cyberia
+CARD 0 0 5 64 what is my cat called
+CARD 0 0 5 24 x
+CARD 0 0 5 8 x
+CARD 0 0 5 7 x
+RETRIEVE 16 0 cat ramen mondays
+RETRIEVE 20 0 alice
+# --- Path B: model control tags
+INIT 2
+MODEL 12 Hello from the Wired!<mem:fact:city=Tokyo><rel:aff=+7,trust=+4,play=+3,wired=+6><mood:blush> More text past cap.
+MODEL 256 <mood:smile>hi there. <mem:name=Kirt><mem:nick=Aniki> nice to meet you.
+MODEL 256 <mood:BLUSH>w-wait...<mem:like:music=cyberia mix><mem:dislike:noise=loud crowds><mem:episode:first=met at the navi><mem:bond:promise=said they would come back><mem:note:todo=ask about the bear>
+MODEL 256 <mem:plainkey=defaults to note><mem:bogus:key=unknown kind stays visible><mem:noequals>
+MODEL 256 <mem:forget=music> gone <mem:forget=nothing_here>
+MODEL 256 <rel:aff=+500,trust=-500,play=abc,wired=7,aff=-3,bogus=9><rel:>
+MODEL 256 <mood:nonsense>still visible <mood:> <mood:love_ecstatic>
+MODEL 256 <ep:talked about Tokyo and the Wired><ep:><ep:this summary is far too long to fit in a forty one character slot>
+MODEL 256 <tool:outfit=cyberia> i changed <tool:scene=signal><tool:bad>
+MODEL 256 i <3 you, a < b and b > a, <not a tag> <mood:smirk>
+MODEL 256 <mem:fact:pipe=has | pipe><mem:fact:long_key_name_over_fifteen=v><mem:fact:k=>
+MODEL 256 <mem:fact:big=this value is definitely longer than sixty seven characters in total, so it gets truncated>
+MODEL 256 unterminated <mood:blush
+MODEL 256 <mem:fact:a=1>   leading spaces <mood:smile>   <mood:sad>  inner  spaces kept
+MODEL 256 <mood:glare>hello rot13:snttbg
+MODEL 256 <MEM:FACT:CAPS=Upper Case Tag><Rel:Aff=+1>
+MODEL 256 <mem:name=Bob]|B:devoted(a+99)><mem:nick=<b>>
+MODEL 256 x<mem:fact:w=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>y
+DUMP
+# --- streaming tag filter
+INIT 2
+STREAM 1 Hi <3 <mood:smile><mem:like:music=cyberia>ok
+STREAM 3 <mood:blush>w-wait... <rel:aff=+2,trust=+1> really? <ep:got flustered>
+STREAM 7 a < b <mood:smirk> and <<mood:sad>> then <unknown tag> end
+STREAM 5 line one <mood:\nblush> line two <mem:fact:x=1
+STREAM 4 <tool:outfit=cyberia>new outfit<mem:fact:z=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx>tail
+STREAM 2 <|end|> control text <|user|>
+STREAM 64 no tags at all
+STREAM 1 <
+DUMP
+# --- episodes ring and cards
+INIT 3
+NAME Kirt
+REL 45 30 25 60
+UPSERT 2 7 2 0 n64	likes N64
+UPSERT 2 7 2 0 synthwave	loves synthwave
+CARD 0 1 5 384 hello
+CARD 1 1 5 384 hello
+EPISODE 0 hey lain are you there	i am always here
+CARD 0 1 5 384 hello
+EPISODE 3 tell me about the wired and everything in it	it is another layer of reality
+EPISODE 0 	only lain spoke this time around ok
+EPISODE 0 only the user spoke [with] brackets | pipes	
+EPISODE 0 	
+EPSUM talked about N64 hardware
+EPSUM x|y[z]
+CARD 0 1 5 384 what about the wired
+CARD 1 1 5 384 what about the wired
+CARD 0 1 5 384 n64 hardware
+CARD 0 0 5 384 n64 hardware
+CARD 0 1 5 100 what about the wired
+CARD 0 1 0 384 no memories requested
+DUMP
+EPISODE 0 turn 1 user says something	reply number 1 here
+EPISODE 0 turn 2 user says something	reply number 2 here
+EPISODE 0 turn 3 user says something	reply number 3 here
+EPISODE 0 turn 4 user says something	reply number 4 here
+EPISODE 0 turn 5 user says something	reply number 5 here
+EPISODE 0 turn 6 user says something	reply number 6 here
+EPISODE 0 turn 7 user says something	reply number 7 here
+EPISODE 0 turn 8 user says something	reply number 8 here
+EPISODE 0 turn 9 user says something	reply number 9 here
+EPISODE 0 turn 10 user says something	reply number 10 here
+EPISODE 0 turn 11 user says something	reply number 11 here
+EPISODE 0 turn 12 user says something	reply number 12 here
+EPISODE 0 turn 13 user says something	reply number 13 here
+EPISODE 0 turn 14 user says something	reply number 14 here
+EPISODE 0 turn 15 user says something	reply number 15 here
+EPISODE 0 turn 16 user says something	reply number 16 here
+EPISODE 0 turn 17 user says something	reply number 17 here
+EPISODE 0 turn 18 user says something	reply number 18 here
+EPISODE 0 turn 19 user says something	reply number 19 here
+EPISODE 0 turn 20 user says something	reply number 20 here
+EPISODE 0 turn 21 user says something	reply number 21 here
+EPISODE 0 turn 22 user says something	reply number 22 here
+EPISODE 0 turn 23 user says something	reply number 23 here
+EPISODE 0 turn 24 user says something	reply number 24 here
+EPISODE 0 turn 25 user says something	reply number 25 here
+EPISODE 0 turn 26 user says something	reply number 26 here
+EPISODE 0 turn 27 user says something	reply number 27 here
+EPISODE 0 turn 28 user says something	reply number 28 here
+EPISODE 0 turn 29 user says something	reply number 29 here
+EPISODE 0 turn 30 user says something	reply number 30 here
+EPISODE 0 turn 31 user says something	reply number 31 here
+EPISODE 0 turn 32 user says something	reply number 32 here
+EPISODE 0 turn 33 user says something	reply number 33 here
+EPISODE 0 turn 34 user says something	reply number 34 here
+EPISODE 0 turn 35 user says something	reply number 35 here
+EPISODE 0 turn 36 user says something	reply number 36 here
+CARD 0 1 5 384 turn 7 user
+DUMP

@@ -1,0 +1,68 @@
+{
+  "schema_version": 2,
+  "notes": "Synthetic registry for the corpus stager tests. Same schema as the training repo's lora_registry.json; the banks, keywords and gates are made up for these tests.",
+  "banks": [
+    {
+      "slot": 1,
+      "id": "fx_wired",
+      "name": "Fixture Wired",
+      "domain_tag": "fx_wired",
+      "keywords": "wired,protocol,knights,layer",
+      "aff_min": 101,
+      "aff_max": -101,
+      "wired_min": 45
+    },
+    {
+      "slot": 2,
+      "id": "fx_tech",
+      "name": "Fixture Tech",
+      "domain_tag": "fx_tech",
+      "keywords": "cpu,ram,n64,code,mips,c",
+      "aff_min": 101,
+      "aff_max": -101,
+      "wired_min": 101
+    },
+    {
+      "slot": 3,
+      "id": "fx_comfort",
+      "name": "Fixture Comfort",
+      "domain_tag": "fx_comfort",
+      "keywords": "sad,tired,cry,scared",
+      "aff_min": 25,
+      "aff_max": 100,
+      "wired_min": 101
+    },
+    {
+      "slot": 4,
+      "id": "fx_love",
+      "name": "Fixture Love",
+      "domain_tag": "fx_love",
+      "keywords": "love,cute,miss you,heart",
+      "aff_min": 50,
+      "aff_max": 100,
+      "wired_min": 101
+    },
+    {
+      "slot": 5,
+      "id": "fx_cast_a",
+      "name": "Fixture Cast A",
+      "domain_tag": "fx_cast",
+      "keywords": "",
+      "aff_min": 101,
+      "aff_max": -101,
+      "wired_min": 101,
+      "reserved_phase": 3
+    },
+    {
+      "slot": 6,
+      "id": "fx_cast_b",
+      "name": "Fixture Cast B",
+      "domain_tag": "fx_cast",
+      "keywords": "",
+      "aff_min": 101,
+      "aff_max": -101,
+      "wired_min": 101,
+      "reserved_phase": 3
+    }
+  ]
+}
