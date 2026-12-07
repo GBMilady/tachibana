@@ -19,7 +19,7 @@
 //! 3. the session (`Overrides::session`, a [`SessionScope`] handle held for an MCP
 //!    connection, a chat session or a TUI run),
 //! 4. the process (`Governor::set_process_policy`, until exit),
-//! 5. the environment (`LAIN_EVAL_MEM_GUARD=off|warn|enforce`, read when the governor is
+//! 5. the environment (`TACHIBANA_MEM_GUARD=off|warn|enforce`, read when the governor is
 //!    created; `off` disables the guard completely unless a more specific scope turns it
 //!    back on).
 //!
@@ -37,11 +37,11 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// `off | warn | enforce`: the process-wide default policy.
-pub const ENV_GUARD: &str = "LAIN_EVAL_MEM_GUARD";
+pub const ENV_GUARD: &str = "TACHIBANA_MEM_GUARD";
 /// Headroom to keep free, in MiB (overrides the default rule).
-pub const ENV_HEADROOM_MB: &str = "LAIN_EVAL_MEM_HEADROOM_MB";
+pub const ENV_HEADROOM_MB: &str = "TACHIBANA_MEM_HEADROOM_MB";
 /// Multiplier applied to every estimate (default 1.10).
-pub const ENV_SAFETY: &str = "LAIN_EVAL_MEM_SAFETY";
+pub const ENV_SAFETY: &str = "TACHIBANA_MEM_SAFETY";
 /// The request / job-spec field front ends use for a policy override.
 pub const OVERRIDE_FIELD: &str = "mem_guard";
 
@@ -487,7 +487,7 @@ impl Scope {
             Scope::Job => "the batch job",
             Scope::Session => "the session",
             Scope::Process => "the process setting",
-            Scope::Environment => "LAIN_EVAL_MEM_GUARD",
+            Scope::Environment => "TACHIBANA_MEM_GUARD",
             Scope::Default => "the default",
         }
     }
@@ -777,7 +777,7 @@ impl Default for GovernorConfig {
 }
 
 impl GovernorConfig {
-    /// The default with `LAIN_EVAL_MEM_HEADROOM_MB` and `LAIN_EVAL_MEM_SAFETY` applied.
+    /// The default with `TACHIBANA_MEM_HEADROOM_MB` and `TACHIBANA_MEM_SAFETY` applied.
     pub fn from_env() -> Self {
         let mut c = Self::default();
         if let Some(mb) = std::env::var(ENV_HEADROOM_MB).ok().and_then(|v| v.trim().parse::<u64>().ok()) {
@@ -1050,8 +1050,8 @@ pub fn global() -> &'static Governor {
 }
 
 impl Governor {
-    /// The real machine; `LAIN_EVAL_MEM_GUARD`, `LAIN_EVAL_MEM_HEADROOM_MB` and
-    /// `LAIN_EVAL_MEM_SAFETY` are read now.
+    /// The real machine; `TACHIBANA_MEM_GUARD`, `TACHIBANA_MEM_HEADROOM_MB` and
+    /// `TACHIBANA_MEM_SAFETY` are read now.
     pub fn from_env() -> Self {
         Self::from_env_with(Arc::new(SystemProbe))
     }

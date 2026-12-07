@@ -1,20 +1,20 @@
 //! The RL rollout / reward tool: reward components on hand-written replies (no model), and
 //! rollouts, judges, pairs, win rates, resume and the environment against real models from
-//! the models root (`$LAIN_MODELS_ROOT`, else `$HOME/LainModels`; skipped when it is absent,
-//! with a `SKIP(models-root)` line, or failed under `LAIN_EVAL_REQUIRE_ROOT=1`).
+//! the models root (`$LAIN_MODELS_ROOT`, else the crate's `library/`; skipped when it is absent,
+//! with a `SKIP(models-root)` line, or failed under `TACHIBANA_REQUIRE_ROOT=1`).
 //! Files are written only under the system temp directory.
 
 mod common;
 
-use lain_eval::chat::session::VariantSpec;
-use lain_eval::chat::{ChatConfig, Conversation};
-use lain_eval::model::{Model, QuantMode, Session};
-use lain_eval::registry::resolve_root;
-use lain_eval::rl::env::{Action, RlEnv};
-use lain_eval::rl::reward::{self, ReplyFacts, RewardSpec, GRADED};
-use lain_eval::rl::{self, Candidate, Context, ContextResult, PairSpec, PairStrategy, Policy, RlSpec};
-use lain_eval::sample::Sampler;
-use lain_eval::tok::Tokenizer;
+use tachibana::chat::session::VariantSpec;
+use tachibana::chat::{ChatConfig, Conversation};
+use tachibana::model::{Model, QuantMode, Session};
+use tachibana::registry::resolve_root;
+use tachibana::rl::env::{Action, RlEnv};
+use tachibana::rl::reward::{self, ReplyFacts, RewardSpec, GRADED};
+use tachibana::rl::{self, Candidate, Context, ContextResult, PairSpec, PairStrategy, Policy, RlSpec};
+use tachibana::sample::Sampler;
+use tachibana::tok::Tokenizer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

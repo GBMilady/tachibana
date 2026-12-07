@@ -347,7 +347,7 @@ pub fn run(models: &[(Entry, Arc<Model>)], datasets: &[Dataset], spec: &MatrixSp
     if spec.per_layer {
         method.push("per_layer was requested and is not available: the engine's plan is per component, not per layer.".into());
     }
-    Ok(Some(MatrixReport { schema: SCHEMA.into(), tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")), generated_utc: utc_now().0, spec: spec.clone(), cells, method, reference_notes: reference_notes(), threads: super::threads_for(spec.threads), seconds: t0.elapsed().as_secs_f64() }))
+    Ok(Some(MatrixReport { schema: SCHEMA.into(), tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")), generated_utc: utc_now().0, spec: spec.clone(), cells, method, reference_notes: reference_notes(), threads: super::threads_for(spec.threads), seconds: t0.elapsed().as_secs_f64() }))
 }
 
 /// Two plans on the same documents.

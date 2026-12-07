@@ -2,15 +2,15 @@
 //! every op is reachable, the short forms keep their flags, exit codes are 0 / 1 / 2, and
 //! the `eval` op agrees exactly with the engine it wraps.
 
-use lain_eval::eval;
-use lain_eval::model::QuantMode;
-use lain_eval::ops::{self, Ctx, JobCtl};
+use tachibana::eval;
+use tachibana::model::QuantMode;
+use tachibana::ops::{self, Ctx, JobCtl};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::AtomicBool;
 
-const BIN: &str = env!("CARGO_BIN_EXE_lain-eval-tui");
+const BIN: &str = env!("CARGO_BIN_EXE_tachibana");
 
 fn root() -> String {
     format!("{}/tests/fixtures/root_tiny", env!("CARGO_MANIFEST_DIR"))
@@ -248,12 +248,12 @@ fn library_never_prints_to_stdout() {
 // ---- memory guard ----------------------------------------------------------------------------
 
 /// A child process whose governor keeps an absurd headroom: every plan is short of memory,
-/// so the refusal path runs on any machine. `guard` sets `LAIN_EVAL_MEM_GUARD`.
+/// so the refusal path runs on any machine. `guard` sets `TACHIBANA_MEM_GUARD`.
 fn starved(args: &[&str], guard: Option<&str>) -> Output {
     let mut c = Command::new(BIN);
-    c.args(args).env("LAIN_EVAL_MEM_HEADROOM_MB", "1000000000").env_remove("LAIN_EVAL_MEM_GUARD");
+    c.args(args).env("TACHIBANA_MEM_HEADROOM_MB", "1000000000").env_remove("TACHIBANA_MEM_GUARD");
     if let Some(g) = guard {
-        c.env("LAIN_EVAL_MEM_GUARD", g);
+        c.env("TACHIBANA_MEM_GUARD", g);
     }
     c.output().unwrap()
 }

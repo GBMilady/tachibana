@@ -1,21 +1,21 @@
 //! Prompt matrix, bulk runner and soft-target dumps against the real models root
-//! (`$LAIN_MODELS_ROOT`, else `$HOME/LainModels`; those tests skip when it is absent, with a
-//! `SKIP(models-root)` line, or fail under `LAIN_EVAL_REQUIRE_ROOT=1`).
+//! (`$LAIN_MODELS_ROOT`, else the crate's `library/`; those tests skip when it is absent, with a
+//! `SKIP(models-root)` line, or fail under `TACHIBANA_REQUIRE_ROOT=1`).
 //! The soft-target tokenizer provenance tests are hermetic: they run on the tiny root in
 //! `tests/fixtures/root_tiny`. Everything is written under the system temp directory.
 
 mod common;
 
-use lain_eval::bulk::matrix::{run_matrix, MatrixSpec};
-use lain_eval::bulk::prompts::{load_prompts, PromptOptions, PromptSource, Template};
-use lain_eval::bulk::runner::{read_cells, read_lines, read_manifest, run_bulk, BulkCtx, BulkSpec, OutputFormat};
-use lain_eval::bulk::soft::{doc_positions, estimate, root_tokenizer_sha256, run_soft, run_soft_on, run_soft_tok, tokenizer_sha256, SoftFile, SoftSpec};
-use lain_eval::bulk::{BulkModel, Grid, Sampling, SideSpec, VariantSpec};
-use lain_eval::eval::data::{Dataset, DatasetSpec, LongDocs};
-use lain_eval::model::{Model, QuantMode, Session};
-use lain_eval::registry::resolve_root;
-use lain_eval::sample::Sampler;
-use lain_eval::tok::Tokenizer;
+use tachibana::bulk::matrix::{run_matrix, MatrixSpec};
+use tachibana::bulk::prompts::{load_prompts, PromptOptions, PromptSource, Template};
+use tachibana::bulk::runner::{read_cells, read_lines, read_manifest, run_bulk, BulkCtx, BulkSpec, OutputFormat};
+use tachibana::bulk::soft::{doc_positions, estimate, root_tokenizer_sha256, run_soft, run_soft_on, run_soft_tok, tokenizer_sha256, SoftFile, SoftSpec};
+use tachibana::bulk::{BulkModel, Grid, Sampling, SideSpec, VariantSpec};
+use tachibana::eval::data::{Dataset, DatasetSpec, LongDocs};
+use tachibana::model::{Model, QuantMode, Session};
+use tachibana::registry::resolve_root;
+use tachibana::sample::Sampler;
+use tachibana::tok::Tokenizer;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -143,7 +143,7 @@ fn prompt_templates() {
     // eval_lain's cut for raw text
     let opt = PromptOptions { cut_at_last_lain: true, ..PromptOptions::default() };
     let v = serde_json::json!({"id": "x", "text": "<|user|>hi<|end|>\n<|lain|>hello there<|end|>"});
-    let p = lain_eval::bulk::prompts::prompt_from_value(&v, "x", &e.tok, &opt).unwrap();
+    let p = tachibana::bulk::prompts::prompt_from_value(&v, "x", &e.tok, &opt).unwrap();
     assert_eq!((p.text.as_str(), p.reference.as_deref()), ("<|user|>hi<|end|>\n<|lain|>", Some("hello there")));
 }
 
@@ -279,7 +279,7 @@ fn corpus_format_is_what_the_training_tools_read() {
     let prompts = load_prompts(&spec.prompts, None, &e.tok).unwrap();
     for (line, p) in lines.iter().zip(&prompts) {
         assert_eq!(line["meta"]["id"], p.id.as_str());
-        let rendered = lain_eval::eval::data::render_record(line).unwrap();
+        let rendered = tachibana::eval::data::render_record(line).unwrap();
         match p.template {
             Template::Raw => {
                 assert!(line.get("messages").is_none());
@@ -588,7 +588,7 @@ fn soft_dump_names_its_tokenizer_by_the_hash_the_trainer_computes() {
     assert!((0..n).all(|p| close(&new.position(p).topk_lp, &old.position(p).topk_lp)));
 
     // without a tokenizer to name, the head is byte for byte what the previous writer wrote
-    let ds = lain_eval::eval::data::load(&tiny_soft_spec().dataset, Some(&t.root), Some(&t.tok)).unwrap();
+    let ds = tachibana::eval::data::load(&tiny_soft_spec().dataset, Some(&t.root), Some(&t.tok)).unwrap();
     let dir_none = tmp("soft-tok-none");
     let rn = run_soft_on(&t.models, &ds, &tiny_soft_spec(), &dir_none, &no_cancel(), &mut |_| {}).unwrap();
     assert_eq!(rn.tokenizer_sha256, None);

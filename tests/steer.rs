@@ -1,20 +1,20 @@
-//! The neuron steerer (`lain_eval::steer`).
+//! The neuron steerer (`tachibana::steer`).
 //!
 //! Interventions and `find` statistics are compared with PyTorch in FP32 on the tiny fixture
 //! models (`tools/gen_steer_fixtures.py`). Everything else is checked for self-consistency;
-//! the real-model test needs the models root (`$LAIN_MODELS_ROOT`, else `$HOME/LainModels`)
+//! the real-model test needs the models root (`$LAIN_MODELS_ROOT`, else the crate's `library/`)
 //! and is skipped without it, with a `SKIP(models-root)` line, or fails under
-//! `LAIN_EVAL_REQUIRE_ROOT=1`.
+//! `TACHIBANA_REQUIRE_ROOT=1`.
 
 mod common;
 
-use lain_eval::model::{AnySite, Edit, EditOp, ExtSite, Model, Probe, QuantMode, Session, Site, When};
-use lain_eval::registry::resolve_root;
-use lain_eval::steer::edit::{self, EditSpec, Intervention};
-use lain_eval::steer::find::{self, FindSpec, Selector};
-use lain_eval::steer::router::{self, RouterSpec};
-use lain_eval::steer::vector::{self, ApplySpec, FitSpec, Positions, SteerVector, SweepSpec};
-use lain_eval::steer::{site_name, ClassOn, GenSpec, Progress, Quant, Target, TokenClass};
+use tachibana::model::{AnySite, Edit, EditOp, ExtSite, Model, Probe, QuantMode, Session, Site, When};
+use tachibana::registry::resolve_root;
+use tachibana::steer::edit::{self, EditSpec, Intervention};
+use tachibana::steer::find::{self, FindSpec, Selector};
+use tachibana::steer::router::{self, RouterSpec};
+use tachibana::steer::vector::{self, ApplySpec, FitSpec, Positions, SteerVector, SweepSpec};
+use tachibana::steer::{site_name, ClassOn, GenSpec, Progress, Quant, Target, TokenClass};
 use safetensors::{Dtype, SafeTensors};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -706,7 +706,7 @@ fn reports_name_the_edits_the_reference_never_checked() {
         let spec = EditSpec { interventions: ivs, quants, top_k: None, docs: Vec::new(), bootstrap: Default::default(), prompts: prompts.clone(), targets: Vec::new(), generate: None };
         edit::run(model, &spec, &cancel, &mut no_progress()).unwrap().unwrap()
     };
-    let pairs = |r: &lain_eval::trace::site::EditReference| r.unchecked_edits.iter().map(|u| (u.site.clone(), u.quant.clone())).collect::<Vec<_>>();
+    let pairs = |r: &tachibana::trace::site::EditReference| r.unchecked_edits.iter().map(|u| (u.site.clone(), u.quant.clone())).collect::<Vec<_>>();
     let both = Quant::BOTH.to_vec();
 
     // forced experts list router.L under `sites`, but they are a routing rule, not an edit

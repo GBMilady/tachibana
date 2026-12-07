@@ -4,8 +4,8 @@
 //! Hermetic: the models root is `tests/fixtures/root_tiny`, the machine is a
 //! `resources::FixedProbe`, and files are written only under the system temp dir.
 
-use lain_eval::ops::{self, guard, jobs::JobState, Ctx, JobCtl};
-use lain_eval::resources::{self, FixedProbe, Governor, GovernorConfig, Overrides, Policy};
+use tachibana::ops::{self, guard, jobs::JobState, Ctx, JobCtl};
+use tachibana::resources::{self, FixedProbe, Governor, GovernorConfig, Overrides, Policy};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -133,7 +133,7 @@ fn every_op_has_an_object_schema_with_mem_guard() {
         assert_eq!(s["properties"][resources::OVERRIDE_FIELD]["enum"], json!(["enforce", "warn", "off"]), "{}: no mem_guard", op.name);
         assert!(!op.summary.is_empty());
     }
-    let tools = lain_eval::mcp::tools();
+    let tools = tachibana::mcp::tools();
     assert_eq!(tools.len(), ops::OPS.len(), "tools/list is generated from the registry");
     for (t, op) in tools.iter().zip(ops::OPS) {
         assert_eq!(t["name"], op.name);
@@ -293,7 +293,7 @@ fn scope_process_lets_it_through_until_cleared() {
 
 #[test]
 fn scope_environment_disables_it_completely() {
-    // LAIN_EVAL_MEM_GUARD=off, as the governor reads it at start (tests/cli.rs sets the real
+    // TACHIBANA_MEM_GUARD=off, as the governor reads it at start (tests/cli.rs sets the real
     // variable on a child process)
     let (_p, gov) = machine(TOO_SMALL, Some(Policy::Off));
     let ctx = Ctx::open_with(root(), gov).unwrap();
@@ -589,16 +589,16 @@ fn concurrent_sync_calls_equal_serial_calls() {
 
 // ---- step 2: batch tools, each op against the direct library call --------------------------------
 
-use lain_eval::model::Model;
-use lain_eval::registry::Entry;
+use tachibana::model::Model;
+use tachibana::registry::Entry;
 use std::sync::atomic::AtomicBool;
 
 fn models_of(ctx: &Ctx, ids: &[&str]) -> Vec<(Entry, Arc<Model>)> {
     ids.iter().map(|id| ctx.model(id).unwrap()).collect()
 }
 
-fn builtin(ctx: &Ctx) -> Vec<lain_eval::eval::data::Dataset> {
-    vec![lain_eval::eval::data::load(&lain_eval::eval::data::DatasetSpec::Builtin { name: None }, Some(&ctx.root), Some(&ctx.tok)).unwrap()]
+fn builtin(ctx: &Ctx) -> Vec<tachibana::eval::data::Dataset> {
+    vec![tachibana::eval::data::load(&tachibana::eval::data::DatasetSpec::Builtin { name: None }, Some(&ctx.root), Some(&ctx.tok)).unwrap()]
 }
 
 fn report_eq<R: serde::Serialize>(op_result: &Value, direct: &R, what: &str) {
@@ -615,7 +615,7 @@ fn copy_model(from: &str, to: &std::path::Path) {
 
 #[test]
 fn suite_and_suite_compare_equal_the_library() {
-    use lain_eval::eval::{compare, suite};
+    use tachibana::eval::{compare, suite};
     let ctx = roomy();
     let spec_json = json!({"datasets": [{"kind": "builtin"}], "threads": 2});
     let dir = tmp("suite");
@@ -645,7 +645,7 @@ fn suite_and_suite_compare_equal_the_library() {
 
 #[test]
 fn precision_ops_equal_the_library() {
-    use lain_eval::precision::{kv, matrix, report, whatif};
+    use tachibana::precision::{kv, matrix, report, whatif};
     let ctx = roomy();
     let ids = ["tiny-dense", "tiny-moe"];
     let models = models_of(&ctx, &ids);
@@ -695,7 +695,7 @@ fn dir_bytes(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8
 
 #[test]
 fn bulk_ops_equal_the_library() {
-    use lain_eval::bulk::{self, BulkModel};
+    use tachibana::bulk::{self, BulkModel};
     let ctx = roomy();
     let dir = tmp("bulk");
     let no = AtomicBool::new(false);
@@ -745,7 +745,7 @@ fn bulk_ops_equal_the_library() {
 
 #[test]
 fn model_diff_and_watch_equal_the_library() {
-    use lain_eval::{modeldiff, watch};
+    use tachibana::{modeldiff, watch};
     let ctx = roomy();
     let dir = tmp("diffwatch");
     let no = AtomicBool::new(false);
@@ -794,8 +794,8 @@ fn fixture(rel: &str) -> PathBuf {
 
 #[test]
 fn chat_lab_ops_equal_the_library() {
-    use lain_eval::chat::session::{ConfigSpec, MemoryFile, VariantSpec};
-    use lain_eval::chat::{budget, gates, scenario};
+    use tachibana::chat::session::{ConfigSpec, MemoryFile, VariantSpec};
+    use tachibana::chat::{budget, gates, scenario};
     let ctx = roomy();
     let no = AtomicBool::new(false);
     let (e, model) = ctx.model("tiny-dense").unwrap();
@@ -814,9 +814,9 @@ fn chat_lab_ops_equal_the_library() {
     assert!(ops::is_bad_args(&call(&ctx, "scenario", json!({"model": "tiny-dense"})).unwrap_err()));
 
     // recall
-    let mut m = lain_eval::agent::Memory::new(1);
+    let mut m = tachibana::agent::Memory::new(1);
     m.set_name("Kirt");
-    m.upsert(lain_eval::agent::Kind::Fact, "cat", "cat is named Mika", 9, 2, lain_eval::agent::FLAG_PINNED);
+    m.upsert(tachibana::agent::Kind::Fact, "cat", "cat is named Mika", 9, 2, tachibana::agent::FLAG_PINNED);
     let spec = scenario::RecallSpec { cases: vec![scenario::RecallCase { id: "cat".into(), memory: MemoryFile::from_memory(&m), question: "what is my cat called?".into(), expect_any: vec!["Mika".into()] }], seed: 3, ..Default::default() };
     let r = ok(&ctx, "recall", json!({"model": "tiny-dense", "spec": spec}));
     let d = scenario::recall(&model, &ctx.tok, &spec, &no, &mut |_| {}).unwrap();
@@ -847,7 +847,7 @@ fn chat_lab_ops_equal_the_library() {
 
 #[test]
 fn chat_save_and_chat_load_round_trip_a_session() {
-    use lain_eval::chat::session::SessionFile;
+    use tachibana::chat::session::SessionFile;
     let ctx = roomy();
     let dir = tmp("chatsave");
     let o = ok(&ctx, "chat_open", json!({"model": "tiny-dense", "config": {"reply_cap": 16}, "seed": 3}));
@@ -859,7 +859,7 @@ fn chat_save_and_chat_load_round_trip_a_session() {
     assert_eq!(s["turns"], 2);
     // the file is the library's own format
     let file = SessionFile::load(&path).unwrap();
-    assert_eq!(file.schema, lain_eval::chat::session::SCHEMA);
+    assert_eq!(file.schema, tachibana::chat::session::SCHEMA);
     assert_eq!(file.note, "wave 3");
     assert_eq!(file.turns.len(), 2);
     // reopened on another model: same memory and transcript, a fresh session
@@ -887,14 +887,14 @@ fn chat_save_and_chat_load_round_trip_a_session() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn rl_context() -> lain_eval::rl::Context {
-    lain_eval::rl::Context { key: "k".into(), prompt: "<|sys|>[U:Kirt|B:friend(a+32,t+20,p+10,w40)]<|end|>\n<|user|>i like the n64<|end|>\n<|lain|>".into(), expect_tags: vec!["<mem:like:n64=likes N64>".into()], ..Default::default() }
+fn rl_context() -> tachibana::rl::Context {
+    tachibana::rl::Context { key: "k".into(), prompt: "<|sys|>[U:Kirt|B:friend(a+32,t+20,p+10,w40)]<|end|>\n<|user|>i like the n64<|end|>\n<|lain|>".into(), expect_tags: vec!["<mem:like:n64=likes N64>".into()], ..Default::default() }
 }
 
 #[test]
 fn rl_rollout_and_the_environment_equal_the_library() {
-    use lain_eval::chat::session::VariantSpec;
-    use lain_eval::rl::{self, env::Action, env::RlEnv, Policy, RlSpec};
+    use tachibana::chat::session::VariantSpec;
+    use tachibana::rl::{self, env::Action, env::RlEnv, Policy, RlSpec};
     let ctx = roomy();
     let no = AtomicBool::new(false);
     let (_, dense) = ctx.model("tiny-dense").unwrap();
@@ -942,7 +942,7 @@ fn rl_rollout_and_the_environment_equal_the_library() {
 
 #[test]
 fn corpus_stage_equals_the_library() {
-    use lain_eval::corpus::{self, InputSpec, StageSpec};
+    use tachibana::corpus::{self, InputSpec, StageSpec};
     let ctx = roomy();
     let fx = fixture("corpus");
     let mut spec = StageSpec::new(vec![InputSpec { path: fx.join("raw/lora_fx_wired_raw.jsonl"), bank: None }, InputSpec { path: fx.join("mixed.jsonl"), bank: None }], fx.join("registry.json"));
@@ -972,7 +972,7 @@ fn toks(ctx: &Ctx, text: &str) -> Vec<u32> {
 
 #[test]
 fn probe_sites_and_trace_ops_equal_the_library() {
-    use lain_eval::trace::{attn, dla, lens, patch};
+    use tachibana::trace::{attn, dla, lens, patch};
     let ctx = roomy();
     let no = AtomicBool::new(false);
     for id in ["tiny-dense", "tiny-moe"] {
@@ -980,7 +980,7 @@ fn probe_sites_and_trace_ops_equal_the_library() {
         let s = ok(&ctx, "probe_sites", json!({"model": id}));
         let sites: Vec<&str> = s["lens_sites"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();
         assert!(sites.contains(&"resid_post.0"), "{sites:?}");
-        assert!(sites.iter().all(|n| lain_eval::trace::parse_site(n).is_some()));
+        assert!(sites.iter().all(|n| tachibana::trace::parse_site(n).is_some()));
         assert!(!s["hidden_sites"].as_array().unwrap().is_empty());
         assert!(s["quant_plan"]["trained"].is_object());
 
@@ -1019,11 +1019,11 @@ fn probe_sites_and_trace_ops_equal_the_library() {
 
 #[test]
 fn steer_ops_equal_the_library() {
-    use lain_eval::steer::edit::{self, EditSpec, Intervention};
-    use lain_eval::steer::find::{self, FindSpec};
-    use lain_eval::steer::router::{self, RouterSpec};
-    use lain_eval::steer::vector::{self, ApplySpec, FitSpec, Positions, SweepSpec};
-    use lain_eval::steer::{GenSpec, Quant};
+    use tachibana::steer::edit::{self, EditSpec, Intervention};
+    use tachibana::steer::find::{self, FindSpec};
+    use tachibana::steer::router::{self, RouterSpec};
+    use tachibana::steer::vector::{self, ApplySpec, FitSpec, Positions, SweepSpec};
+    use tachibana::steer::{GenSpec, Quant};
     let ctx = roomy();
     let no = AtomicBool::new(false);
     let dir = tmp("steer");
@@ -1085,7 +1085,7 @@ fn steer_ops_equal_the_library() {
 
 #[test]
 fn latent_ops_equal_the_library() {
-    use lain_eval::latent::{self, capture, direction, neighbors, project, stats};
+    use tachibana::latent::{self, capture, direction, neighbors, project, stats};
     let ctx = roomy();
     let no = AtomicBool::new(false);
     let dir = tmp("latent");
@@ -1119,7 +1119,7 @@ fn latent_ops_equal_the_library() {
     report_eq(&r, &project::run(&store, &serde_json::from_value(pj).unwrap(), &no, &mut |_, _| {}).unwrap().unwrap(), "latent_project");
 
     // neighbours: the embedding table needs the model, a store site needs the store
-    let ns = neighbors::NeighborSpec { space: neighbors::Space::Embedding { projected: false }, query: neighbors::Query::Token { token: 5 }, metric: neighbors::Metric::Cosine, k: 4, quant: lain_eval::model::QuantPlan::FP32, exclude_query: true };
+    let ns = neighbors::NeighborSpec { space: neighbors::Space::Embedding { projected: false }, query: neighbors::Query::Token { token: 5 }, metric: neighbors::Metric::Cosine, k: 4, quant: tachibana::model::QuantPlan::FP32, exclude_query: true };
     let r = ok(&ctx, "latent_neighbors", json!({"model": "tiny-dense", "spec": ns}));
     assert_eq!(r["report"]["schema"], neighbors::NEIGHBORS_SCHEMA);
     report_eq(&r, &neighbors::run(Some(&model), None, &ns, &no, &mut |_, _| {}).unwrap().unwrap(), "latent_neighbors (embedding)");
@@ -1136,7 +1136,7 @@ fn latent_ops_equal_the_library() {
         k: 2,
         lens_top: 4,
         hist_bins: 4,
-        quant: lain_eval::model::QuantPlan::FP32,
+        quant: tachibana::model::QuantPlan::FP32,
         write_vector: None,
         label: None,
     };
@@ -1149,12 +1149,12 @@ fn latent_ops_equal_the_library() {
     // the file is a steer-vector file, with the latent explorer's own `source` block and
     // no weights fingerprint
     let written: Value = serde_json::from_str(&std::fs::read_to_string(&vpath).unwrap()).unwrap();
-    assert_eq!(written["schema"], lain_eval::latent::STEER_VECTOR_SCHEMA);
+    assert_eq!(written["schema"], tachibana::latent::STEER_VECTOR_SCHEMA);
     assert_eq!(written["site"], "resid_post.0");
     assert_eq!(written["source"]["kind"], "latent-direction");
     assert!(written["source"].get("weights_fingerprint").is_none());
     // the steerer reads it, from the path and as an object, and applies it
-    use lain_eval::steer::vector as sv;
+    use tachibana::steer::vector as sv;
     let loaded = sv::SteerVector::load(&vpath).expect("the steer loader rejected a latent_direction vector");
     assert_eq!(loaded.site, "resid_post.0");
     assert_eq!(loaded.dim, model.cfg.dim);
@@ -1343,7 +1343,7 @@ fn every_op_of_the_wave_is_registered_listed_and_typed() {
         ("resources", false), ("resources_policy", false), ("resources_preflight", false), ("models_loaded", false), ("model_unload", false),
         ("chat_flag", false), ("flag_generation", false), ("flag_arena", false), ("flags_list", false), ("flags_get", false), ("flags_export", false),
     ];
-    let tools = lain_eval::mcp::tools();
+    let tools = tachibana::mcp::tools();
     for (name, job) in table {
         let op = ops::find_op(name).unwrap_or_else(|| panic!("{name} is not in ops::OPS"));
         assert_eq!(op.kind == ops::OpKind::Job, *job, "{name}: kind");
@@ -1581,7 +1581,7 @@ fn a_job_whose_worker_panics_fails_and_gives_everything_back() {
     let ctx = worker_machine(GIB + GIB / 2);
     assert!(ops::find_op("test_panic").is_none());
     assert!(ops::is_bad_args(&call(&ctx, "test_panic", json!({})).unwrap_err()), "the test op is reachable by name");
-    assert!(lain_eval::mcp::tools().iter().all(|t| t["name"] != "test_panic"));
+    assert!(tachibana::mcp::tools().iter().all(|t| t["name"] != "test_panic"));
     let kind = |ctx: &Ctx, k: &str| ctx.governor.status().by_kind.get(k).map(|t| (t.count, t.bytes)).unwrap_or((0, 0));
     let job = ctx.jobs.submit(&ctx, &PANIC_OP, json!({"model": "tiny-dense", "threads": 1}));
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -1707,7 +1707,7 @@ fn suite_scores_models_in_parallel_and_equals_the_serial_run() {
 
 #[test]
 fn flag_ops_write_list_get_and_export_a_ledger() {
-    use lain_eval::flag;
+    use tachibana::flag;
     let ctx = roomy();
     let dir = tmp("flags");
     let ledger = dir.join("ledger");
@@ -2091,8 +2091,8 @@ fn spec_matches<T: serde::Serialize + serde::de::DeserializeOwned>(op: &str, min
 
 #[test]
 fn spec_schemas_match_the_library_types() {
-    use lain_eval::chat::{budget, gates, scenario};
-    use lain_eval::{bulk, corpus, eval, latent, modeldiff, precision, rl, steer, trace, watch};
+    use tachibana::chat::{budget, gates, scenario};
+    use tachibana::{bulk, corpus, eval, latent, modeldiff, precision, rl, steer, trace, watch};
     spec_matches::<eval::suite::SuiteSpec>("suite", json!({}), &[]);
     spec_matches::<eval::compare::CompareSpec>("suite_compare", json!({}), &[]);
     spec_matches::<precision::matrix::MatrixSpec>("precision_matrix", json!({}), &[]);

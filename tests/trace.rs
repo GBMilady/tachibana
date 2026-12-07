@@ -1,23 +1,23 @@
-//! Residual stream tracing (`lain_eval::trace`) against the PyTorch reference.
+//! Residual stream tracing (`tachibana::trace`) against the PyTorch reference.
 //!
 //! `tools/gen_trace_fixtures.py <reference dir> tests/fixtures/trace` writes, for three
 //! tiny fixture models in FP32, what forward hooks on `reference/lain_model.py` see: lens
 //! log-probs, DLA component logits, attention weights and the metric after each activation
 //! patch. The tiny models need no tokenizer and no models root. One test also runs on a
 //! real model when the default root is present (`$LAIN_MODELS_ROOT`, else
-//! `$HOME/LainModels`); without it that test prints a `SKIP(models-root)` line, or fails
-//! under `LAIN_EVAL_REQUIRE_ROOT=1`.
+//! the crate's `library/`); without it that test prints a `SKIP(models-root)` line, or fails
+//! under `TACHIBANA_REQUIRE_ROOT=1`.
 
 mod common;
 
-use lain_eval::model::{AnySite, Edit, EditOp, ExtSite, Model, Probe, QuantMode, QuantPlan, Session, Site, When};
-use lain_eval::registry::resolve_root;
-use lain_eval::trace::attn::{self, AttnSpec};
-use lain_eval::trace::dla::{self, DlaSpec};
-use lain_eval::trace::lens::{self, LensSpec};
-use lain_eval::trace::patch::{self, Metric, PatchSpec};
-use lain_eval::trace::site::{self, UncheckedEdit};
-use lain_eval::trace::{parse_site, Progress, TraceError};
+use tachibana::model::{AnySite, Edit, EditOp, ExtSite, Model, Probe, QuantMode, QuantPlan, Session, Site, When};
+use tachibana::registry::resolve_root;
+use tachibana::trace::attn::{self, AttnSpec};
+use tachibana::trace::dla::{self, DlaSpec};
+use tachibana::trace::lens::{self, LensSpec};
+use tachibana::trace::patch::{self, Metric, PatchSpec};
+use tachibana::trace::site::{self, UncheckedEdit};
+use tachibana::trace::{parse_site, Progress, TraceError};
 use safetensors::{Dtype, SafeTensors};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -268,7 +268,7 @@ fn attention_patterns_match_reference() {
 /// and N64), and the main FFN plus the Q4 anchor rebuild a dense layer's FFN output.
 #[test]
 fn engine_contracts_the_tools_rely_on() {
-    use lain_eval::model::{Probe, Session};
+    use tachibana::model::{Probe, Session};
     for name in TINY {
         let model = tiny(name);
         let fx = Fx::load(name);
@@ -583,10 +583,10 @@ fn every_site_label_round_trips_through_the_one_parser() {
             assert_eq!(parse_site(&printed), Some(s), "{name}: {printed}");
             assert_eq!(site::resolve(&printed), Ok(s));
             // one function behind the three tools
-            assert_eq!(lain_eval::steer::site_name(s), printed);
-            assert_eq!(lain_eval::latent::site_name(s), printed);
-            assert_eq!(lain_eval::steer::parse_site(&printed), Some(s));
-            assert_eq!(lain_eval::latent::parse_site(&printed), Some(s));
+            assert_eq!(tachibana::steer::site_name(s), printed);
+            assert_eq!(tachibana::latent::site_name(s), printed);
+            assert_eq!(tachibana::steer::parse_site(&printed), Some(s));
+            assert_eq!(tachibana::latent::parse_site(&printed), Some(s));
             // only the attention pattern is printed under another name than the engine's label
             assert_eq!(printed == s.label(), !matches!(s, AnySite::Base(Site::AttnPattern(..))), "{printed}");
             let pattern = site::pattern_of(s);
@@ -609,8 +609,8 @@ fn every_site_label_round_trips_through_the_one_parser() {
 /// and each tool's list is what that tool accepts.
 #[test]
 fn probe_sites_lists_the_full_grammar() {
-    use lain_eval::ops::{self, Ctx, JobCtl};
-    use lain_eval::resources::{FixedProbe, Governor, GovernorConfig};
+    use tachibana::ops::{self, Ctx, JobCtl};
+    use tachibana::resources::{FixedProbe, Governor, GovernorConfig};
     let root = PathBuf::from(format!("{}/tests/fixtures/root_tiny", env!("CARGO_MANIFEST_DIR")));
     let probe = Arc::new(FixedProbe::machine(64 << 30, 32 << 30, 8));
     let cfg = GovernorConfig { headroom_bytes: Some(0), safety_factor: 1.0, worker_overhead_bytes: 0, probe_ttl_ms: 0, ..Default::default() };

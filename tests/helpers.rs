@@ -5,20 +5,20 @@
 //! Hermetic: the models root is `tests/fixtures/root_tiny`, the machine a
 //! `resources::FixedProbe`, and files are written only under the system temp dir.
 
-use lain_eval::golden::{self, EntryError, Failure, Tolerances};
-use lain_eval::hash;
-use lain_eval::model::{Model, QuantMode};
-use lain_eval::ops::{self, Ctx, JobCtl};
-use lain_eval::resources::{FixedProbe, Governor, GovernorConfig};
-use lain_eval::variant::{self, Accept};
-use lain_eval::watch::{self, StepStatus, WatchSpec};
+use tachibana::golden::{self, EntryError, Failure, Tolerances};
+use tachibana::hash;
+use tachibana::model::{Model, QuantMode};
+use tachibana::ops::{self, Ctx, JobCtl};
+use tachibana::resources::{FixedProbe, Governor, GovernorConfig};
+use tachibana::variant::{self, Accept};
+use tachibana::watch::{self, StepStatus, WatchSpec};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-const BIN: &str = env!("CARGO_BIN_EXE_lain-eval-tui");
+const BIN: &str = env!("CARGO_BIN_EXE_tachibana");
 const GIB: u64 = 1024 * 1024 * 1024;
 
 fn fixtures() -> PathBuf {
@@ -151,14 +151,14 @@ fn every_file_form_gives_the_hash_of_the_bytes() {
         assert_eq!(hash::sha256_file_cached(&path), Some(want.clone()));
         assert_eq!(hash::sha256_file_cached(&path), Some(want.clone()), "the remembered value");
         // the names the callers keep
-        assert_eq!(lain_eval::flag::sha256_file(&path), Some(want.clone()));
-        assert_eq!(lain_eval::flag::sha256_cached(&path), Some(want.clone()));
-        assert_eq!(lain_eval::flag::sha256_hex(&data), want);
-        assert_eq!(lain_eval::latent::sha256_file(&path).unwrap(), want);
-        assert_eq!(lain_eval::bulk::sha256_file(&path).unwrap(), (want.clone(), len as u64));
-        assert_eq!(lain_eval::bulk::sha256_hex(&data), want);
-        assert_eq!(lain_eval::bulk::soft::tokenizer_sha256(&path).unwrap(), want);
-        assert_eq!(lain_eval::bulk::soft::SoftFile::sha256(&path).unwrap(), want);
+        assert_eq!(tachibana::flag::sha256_file(&path), Some(want.clone()));
+        assert_eq!(tachibana::flag::sha256_cached(&path), Some(want.clone()));
+        assert_eq!(tachibana::flag::sha256_hex(&data), want);
+        assert_eq!(tachibana::latent::sha256_file(&path).unwrap(), want);
+        assert_eq!(tachibana::bulk::sha256_file(&path).unwrap(), (want.clone(), len as u64));
+        assert_eq!(tachibana::bulk::sha256_hex(&data), want);
+        assert_eq!(tachibana::bulk::soft::tokenizer_sha256(&path).unwrap(), want);
+        assert_eq!(tachibana::bulk::soft::SoftFile::sha256(&path).unwrap(), want);
     }
     // a file that changes is hashed again
     let path = dir.join("changing.bin");
@@ -172,11 +172,11 @@ fn every_file_form_gives_the_hash_of_the_bytes() {
     let shown = gone.display().to_string();
     assert_eq!(hash::hash_file(&gone).unwrap_err().kind(), std::io::ErrorKind::NotFound);
     assert_eq!(hash::sha256_file_cached(&gone), None);
-    assert_eq!(lain_eval::flag::sha256_file(&gone), None);
+    assert_eq!(tachibana::flag::sha256_file(&gone), None);
     let io = std::fs::File::open(&gone).unwrap_err().to_string();
-    assert_eq!(format!("{:#}", lain_eval::latent::sha256_file(&gone).unwrap_err()), format!("opening {shown}: {io}"));
-    assert_eq!(format!("{:#}", lain_eval::bulk::sha256_file(&gone).unwrap_err()), format!("{shown}: {io}"));
-    assert_eq!(format!("{:#}", lain_eval::bulk::soft::tokenizer_sha256(&gone).unwrap_err()), format!("{shown}: {io}"));
+    assert_eq!(format!("{:#}", tachibana::latent::sha256_file(&gone).unwrap_err()), format!("opening {shown}: {io}"));
+    assert_eq!(format!("{:#}", tachibana::bulk::sha256_file(&gone).unwrap_err()), format!("{shown}: {io}"));
+    assert_eq!(format!("{:#}", tachibana::bulk::soft::tokenizer_sha256(&gone).unwrap_err()), format!("{shown}: {io}"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -225,9 +225,9 @@ fn one_parser_maps_every_spelling_and_its_error_names_each_one_it_takes() {
 
 #[test]
 fn every_entry_point_goes_through_the_one_parser() {
-    use lain_eval::chat::session::VariantSpec as StoredSpec;
-    use lain_eval::eval::suite::VariantSpec as SuiteSpec;
-    use lain_eval::modeldiff::{self, BehaviourSpec, ProbeDoc};
+    use tachibana::chat::session::VariantSpec as StoredSpec;
+    use tachibana::eval::suite::VariantSpec as SuiteSpec;
+    use tachibana::modeldiff::{self, BehaviourSpec, ProbeDoc};
     let model = Arc::new(Model::load(&root().join("models/tiny-dense")).unwrap());
     let diff = |quant: &str| {
         let mut spec = BehaviourSpec::new(vec![ProbeDoc { id: "d".into(), tokens: vec![40, 41, 42, 43] }]);
@@ -267,7 +267,7 @@ fn every_entry_point_goes_through_the_one_parser() {
     assert_eq!(serde_json::from_value::<StoredSpec>(json!({"quant": "n64-qat", "top_k": 2})).unwrap(), spec);
     assert_eq!(serde_json::from_value::<StoredSpec>(json!({})).unwrap().quant, "n64");
     // bulk's `VariantSpec` is the same type, so a bulk spec reads the same way
-    let bulk: lain_eval::bulk::VariantSpec = StoredSpec { quant: "qat".into(), top_k: None };
+    let bulk: tachibana::bulk::VariantSpec = StoredSpec { quant: "qat".into(), top_k: None };
     assert!(bulk.quant_mode().is_err());
 }
 

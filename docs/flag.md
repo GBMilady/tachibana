@@ -1,4 +1,4 @@
-# Flag and capture (`lain_eval::flag`)
+# Flag and capture (`tachibana::flag`)
 
 Mark something a model produced as good or bad and have it written down with everything
 training needs to use it: the exact prompt, every generated token with its statistics, the
@@ -46,7 +46,7 @@ Schema `lain-eval/flag/v1`, one JSON object per line of `<ledger dir>/flags.json
 ```json
 {
   "schema": "lain-eval/flag/v1", "id": "9f2c41d07a3be851",
-  "tool": "lain-eval-tui 0.1.0", "created_utc": "2026-12-07T17:18:42Z", "source": "tui",
+  "tool": "tachibana 0.1.0", "created_utc": "2026-12-07T17:18:42Z", "source": "tui",
   "kind": "chat", "scope": "window",
   "label": "bad", "tags": ["off_voice", "hallucinated_memory"], "note": "…", "rating": 2.0,
   "corrected_reply": "<mood:idle>…",

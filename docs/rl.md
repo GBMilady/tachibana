@@ -1,4 +1,4 @@
-# RL: rollouts, rewards and preference pairs (`lain_eval::rl`)
+# RL: rollouts, rewards and preference pairs (`tachibana::rl`)
 
 Schema `lain-eval/rl/v1`. Nothing in the library prints. The ops over it are `rl_rollout`
 (a job) and `rl_env_open` / `rl_env_reset` / `rl_env_step` / `rl_env_close`

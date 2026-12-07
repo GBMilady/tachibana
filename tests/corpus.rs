@@ -6,18 +6,18 @@
 //! `route_expected.json` is the cartridge's `lain_lora_score()` compiled from the C source.
 //!
 //! The tokenizer (and, for the scoring test, the models) come from the models root:
-//! `$LAIN_MODELS_ROOT`, else `$HOME/LainModels`. Without it these tests skip with a
-//! `SKIP(models-root)` line, or fail under `LAIN_EVAL_REQUIRE_ROOT=1`. Everything is
+//! `$LAIN_MODELS_ROOT`, else the crate's `library/`. Without it these tests skip with a
+//! `SKIP(models-root)` line, or fail under `TACHIBANA_REQUIRE_ROOT=1`. Everything is
 //! written under the system temp directory.
 
 mod common;
 
-use lain_eval::corpus::route::{self, load_registry};
-use lain_eval::corpus::validate::{check_record, FilterSpec};
-use lain_eval::corpus::{run, run_detailed, CapSpec, InputSpec, RouteMode, ScoreSpec, StageReport, StageSpec, UNROUTED};
-use lain_eval::model::Model;
-use lain_eval::registry::resolve_root;
-use lain_eval::tok::Tokenizer;
+use tachibana::corpus::route::{self, load_registry};
+use tachibana::corpus::validate::{check_record, FilterSpec};
+use tachibana::corpus::{run, run_detailed, CapSpec, InputSpec, RouteMode, ScoreSpec, StageReport, StageSpec, UNROUTED};
+use tachibana::model::Model;
+use tachibana::registry::resolve_root;
+use tachibana::tok::Tokenizer;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -375,7 +375,7 @@ fn route_modes_caps_and_unrouted() {
     assert!(!rep.reject_codes.contains_key("unroutable"));
     // ambiguous records can be refused instead
     let mut s = spec(None);
-    s.route.ambiguous = lain_eval::corpus::Ambiguous::Reject;
+    s.route.ambiguous = tachibana::corpus::Ambiguous::Reject;
     let rep = stage(&s, &tok);
     assert_eq!(rep.reject_codes["ambiguous_route"], 2);
     // caps, then balance to the smallest non-empty bank

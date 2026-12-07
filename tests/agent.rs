@@ -5,7 +5,7 @@
 //! the Rust port in the harness's output format and compares line for line.
 //! Regenerate with `tools/gen_agent_fixture.sh <SeriaLLM-Experiments-LaiN64/src/chat>`.
 
-use lain_eval::agent::{contains_slur, Kind, Memory, TagResult, TagStream};
+use tachibana::agent::{contains_slur, Kind, Memory, TagResult, TagStream};
 
 const SCRIPT: &str = include_str!("fixtures/agent/script.txt");
 const EXPECTED: &str = include_str!("fixtures/agent/expected.txt");

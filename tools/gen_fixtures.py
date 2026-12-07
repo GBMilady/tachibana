@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate supplementary parity fixtures for lain-eval-tui from reference/lain_model.py.
+"""Generate supplementary parity fixtures for tachibana from reference/lain_model.py.
 
 golden_check.json only carries a 13-token prompt (top-8 logits), which never
 reaches the 128-token sliding window and only exercises the branches the shipped
@@ -22,7 +22,7 @@ torch runs single-threaded here: its column reductions change summation order wi
 thread count, which moves ternary scales by an ulp.
 
 It never writes outside tests/fixtures/. Re-run it after exporting new models:
-    python3 tools/gen_fixtures.py [--root ~/LainModels]
+    python3 tools/gen_fixtures.py [--root library]
 """
 from __future__ import annotations
 
@@ -223,7 +223,7 @@ def gen_real(root: Path, out_dir: Path, lm, tok) -> None:
 
 def gen_real_long(root: Path, out_dir: Path, lm, tok, length: int) -> None:
     """FP32 logits far past the trained seq_len: the reference extends RoPE and the
-    sliding mask to any length, and lain-eval-tui allows a context cap above seq_len."""
+    sliding mask to any length, and tachibana allows a context cap above seq_len."""
     out_dir.mkdir(parents=True, exist_ok=True)
     base = tok.encode(LONG_TEXT, bos=True)
     ids_list = list(base)
@@ -391,7 +391,7 @@ def gen_tiny(out_dir: Path, lm) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--root", type=Path, default=CRATE.parent, help="models root (default: the crate's parent directory)")
+    ap.add_argument("--root", type=Path, default=CRATE / "library", help="models root (default: the crate's library/ directory)")
     ap.add_argument("--only", choices=("real", "tiny", "long"), help="generate one fixture set only")
     ap.add_argument("--long-tokens", type=int, default=4096, help="sequence length of the beyond-seq_len fixture")
     args = ap.parse_args()

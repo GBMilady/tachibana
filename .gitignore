@@ -8,3 +8,6 @@ target/
 /reports/
 /flags/
 /_scratch/
+/library/reports/
+/library/flags/
+/library/checkpoints/

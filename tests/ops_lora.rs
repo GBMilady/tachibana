@@ -8,12 +8,12 @@
 //! dir. The engine itself is checked against the reference in `tests/lora.rs`; here the
 //! question is whether the ops hand it the adapter, book it, and label the result.
 
-use lain_eval::chat::{self, ChatEvent, KvMode, RunParams};
-use lain_eval::lora::{self, Adapter, SCRATCH_MAX};
-use lain_eval::model::{Model, QuantMode, Session};
-use lain_eval::ops::{self, lora_ops, Ctx, JobCtl};
-use lain_eval::resources::{FixedProbe, Governor, GovernorConfig};
-use lain_eval::sample::{SampleParams, Sampler};
+use tachibana::chat::{self, ChatEvent, KvMode, RunParams};
+use tachibana::lora::{self, Adapter, SCRATCH_MAX};
+use tachibana::model::{Model, QuantMode, Session};
+use tachibana::ops::{self, lora_ops, Ctx, JobCtl};
+use tachibana::resources::{FixedProbe, Governor, GovernorConfig};
+use tachibana::sample::{SampleParams, Sampler};
 use safetensors::{Dtype, SafeTensors};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -809,7 +809,7 @@ fn the_adapter_ops_are_registered_with_closed_schemas() {
         let schema = ops::op_schema(op);
         assert_eq!(schema["additionalProperties"], false);
         assert!(schema["properties"]["mem_guard"].is_object());
-        assert!(lain_eval::mcp::tools().iter().any(|t| t["name"] == name), "{name} is not in tools/list");
+        assert!(tachibana::mcp::tools().iter().any(|t| t["name"] == name), "{name} is not in tools/list");
     }
     for (name, props) in [("generate", vec!["adapter", "adapter_scale"]), ("score", vec!["adapter", "adapter_scale", "ids"]), ("compare", vec!["adapter", "adapter_scale"]), ("chat_open", vec!["adapter", "adapter_scale"])] {
         let schema = ops::op_schema(ops::find_op(name).unwrap());
@@ -850,7 +850,7 @@ fn a_variant_parse_error_lists_every_spelling_the_parser_accepts() {
     assert!(text.contains("\"n64-qat\"") && text.contains("\"qat\"") && text.contains("\"fp32\"") && text.contains("\"q8\""), "{text}");
 
     // the session-file parser: exact case, three spellings, and it still does not take `qat`
-    use lain_eval::chat::session::VariantSpec;
+    use tachibana::chat::session::VariantSpec;
     let v = |q: &str| VariantSpec { quant: q.into(), top_k: None }.quant_mode();
     assert_eq!((v("n64"), v("n64-qat"), v("fp32")), (Ok(QuantMode::N64), Ok(QuantMode::N64), Ok(QuantMode::FP32)));
     for bad in ["qat", "N64", "FP32", "int8"] {
@@ -874,7 +874,7 @@ fn adapter_keys(v: &Value) -> usize {
 }
 
 fn file_sha(path: &str) -> String {
-    lain_eval::flag::sha256_file(Path::new(path)).unwrap()
+    tachibana::flag::sha256_file(Path::new(path)).unwrap()
 }
 
 /// What a flag record must say of an adapter file run at `scale`.

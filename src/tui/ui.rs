@@ -5,8 +5,8 @@ pub use super::keymap::Hint;
 use super::mouse::{Ctl, EvalCol, Hit, InputBox, Overlay, Scroll, CTX_ITEMS};
 use super::mouse::LabHit;
 use super::{arena, chat_view, flag_view, lab, App, Focus, LineEdit, Pane, View};
-use lain_eval::eval::VariantResult;
-use lain_eval::registry::{Entry, Support};
+use tachibana::eval::VariantResult;
+use tachibana::registry::{Entry, Support};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -321,7 +321,7 @@ fn draw_title(f: &mut Frame, app: &App, area: Rect) {
     let mut spans = vec![sp(" ● ", st(led)), sp("NAVI", bold(CRIMSON))];
     // five tabs: a narrow terminal drops the product name so the buttons stay reachable
     if area.width >= 90 {
-        spans.extend([sp(" // ", st(CRIMSON_DIM)), sp("lain-eval", bold(IVORY)), sp("   ", st(IVORY))]);
+        spans.extend([sp(" // ", st(CRIMSON_DIM)), sp("tachibana", bold(IVORY)), sp("   ", st(IVORY))]);
     } else {
         spans.push(sp(" ", st(IVORY)));
     }

@@ -308,7 +308,7 @@ impl Report {
     pub fn new(tok: &Tokenizer, prompts: &[EvalPrompt], results: Vec<VariantResult>) -> Self {
         Self {
             generated_utc: utc_now().0,
-            tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+            tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
             prompts: prompts
                 .iter()
                 .map(|p| PromptInfo { id: p.id.clone(), category: p.category.clone(), mode: p.mode.clone(), source: p.source.clone(), tokens: tok.encode(&p.text, true, false).len() })

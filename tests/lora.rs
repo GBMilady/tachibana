@@ -4,16 +4,16 @@
 //! the real `export-lnlr.py` wrote).
 //!
 //! Tiny fixtures are self-contained. Real-model fixtures need the models root
-//! (`$LAIN_MODELS_ROOT`, else `$HOME/LainModels`) and are skipped without it, with a
-//! `SKIP(models-root)` line per test, or fail the test under `LAIN_EVAL_REQUIRE_ROOT=1`. The
+//! (`$LAIN_MODELS_ROOT`, else the crate's `library/`) and are skipped without it, with a
+//! `SKIP(models-root)` line per test, or fail the test under `TACHIBANA_REQUIRE_ROOT=1`. The
 //! registry test also reads the training repo's `lora_registry.json` when
 //! `$LAIN_LORA_REGISTRY` names it.
 
 mod common;
 
-use lain_eval::lora::{self, Adapter, Registry, RouteBank, Routed, WeightFmt};
-use lain_eval::model::{Edit, EditOp, ExtSite, Model, Probe, QuantPlan, Session, LORA_TARGETS};
-use lain_eval::registry::resolve_root;
+use tachibana::lora::{self, Adapter, Registry, RouteBank, Routed, WeightFmt};
+use tachibana::model::{Edit, EditOp, ExtSite, Model, Probe, QuantPlan, Session, LORA_TARGETS};
+use tachibana::registry::resolve_root;
 use safetensors::tensor::TensorView;
 use safetensors::{Dtype, SafeTensors};
 use std::collections::HashMap;

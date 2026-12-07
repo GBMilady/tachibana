@@ -1,21 +1,21 @@
-//! Latent space explorer (`lain_eval::latent`).
+//! Latent space explorer (`tachibana::latent`).
 //!
 //! Hermetic: the models are the tiny fixtures in `tests/fixtures/tiny`, the reference
 //! values in `tests/fixtures/latent` come from PyTorch (`tools/gen_latent_fixtures.py`:
 //! hooked activations, `torch.cov` + `torch.linalg.eigh`, top-k index lists). Everything
 //! is written under the system temp directory. One test also runs on a real model from the
-//! models root (`$LAIN_MODELS_ROOT`, else `$HOME/LainModels`); without it that test prints a
-//! `SKIP(models-root)` line, or fails under `LAIN_EVAL_REQUIRE_ROOT=1`.
+//! models root (`$LAIN_MODELS_ROOT`, else the crate's `library/`); without it that test prints a
+//! `SKIP(models-root)` line, or fails under `TACHIBANA_REQUIRE_ROOT=1`.
 
 mod common;
 
-use lain_eval::latent::capture::{self, CaptureSpec, LongDocs, PositionRule};
-use lain_eval::latent::direction::{self, DirectionSpec, Term};
-use lain_eval::latent::neighbors::{self, embedding_matrix, Metric, NeighborSpec, Query, Space};
-use lain_eval::latent::project::{self, jacobi_eigh, ProjectSpec};
-use lain_eval::latent::stats::{self, StatsSpec};
-use lain_eval::latent::{self, parse_site, site_dim, site_name, token_class, Doc, IndexRow, SteerVector, Store, STEER_VECTOR_SCHEMA};
-use lain_eval::model::{AnySite, ExtSite, Model, Probe, QuantMode, QuantPlan, Session, Site};
+use tachibana::latent::capture::{self, CaptureSpec, LongDocs, PositionRule};
+use tachibana::latent::direction::{self, DirectionSpec, Term};
+use tachibana::latent::neighbors::{self, embedding_matrix, Metric, NeighborSpec, Query, Space};
+use tachibana::latent::project::{self, jacobi_eigh, ProjectSpec};
+use tachibana::latent::stats::{self, StatsSpec};
+use tachibana::latent::{self, parse_site, site_dim, site_name, token_class, Doc, IndexRow, SteerVector, Store, STEER_VECTOR_SCHEMA};
+use tachibana::model::{AnySite, ExtSite, Model, Probe, QuantMode, QuantPlan, Session, Site};
 use safetensors::{Dtype, SafeTensors};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -539,7 +539,7 @@ fn neighbours_match_torch_topk() {
     println!("neighbours: {lists} index lists equal to torch");
     // ties go to the lower index
     let m = [1.0f32, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 2.0, 0.0];
-    let got = lain_eval::latent::neighbors::scan_matrix(&m, 2, &[1.0, 0.0], Metric::Cosine, 3, None);
+    let got = tachibana::latent::neighbors::scan_matrix(&m, 2, &[1.0, 0.0], Metric::Cosine, 3, None);
     assert_eq!(got.iter().map(|x| x.1).collect::<Vec<_>>(), vec![0, 1, 3]);
     // the QAT weight set is a different table
     let model = tiny("tiny-qknorm-embfactor-sf");
@@ -776,7 +776,7 @@ fn seeded_sampling_is_uniform_enough_and_order_free() {
 /// across thread counts, and the numbers the lab would look at come out.
 #[test]
 fn real_model_capture_when_available() {
-    let Some(root) = common::or_skip_root(lain_eval::registry::resolve_root(None).map_err(|e| format!("no models root: {e:#}"))) else { return };
+    let Some(root) = common::or_skip_root(tachibana::registry::resolve_root(None).map_err(|e| format!("no models root: {e:#}"))) else { return };
     let mut dirs: Vec<PathBuf> = match std::fs::read_dir(root.join("models")) {
         Ok(rd) => rd.flatten().map(|e| e.path()).filter(|p| p.join("model.safetensors").is_file()).collect(),
         Err(e) => {
@@ -975,8 +975,8 @@ fn extended_sites_are_stored_as_the_probe_sees_them() {
                 }
             }
             assert!(nonzero, "{name}: {} stored only zeros", s.label());
-            if !stored.contains(&lain_eval::trace::site::pattern_of((*s).into())) {
-                stored.push(lain_eval::trace::site::pattern_of((*s).into()));
+            if !stored.contains(&tachibana::trace::site::pattern_of((*s).into())) {
+                stored.push(tachibana::trace::site::pattern_of((*s).into()));
             }
         }
         // a prompt is looked up in a store of an extended site as in any other

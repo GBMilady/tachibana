@@ -1,0 +1,63 @@
+{
+  "tokenizer_file": "tokenizers/lain16k.tok",
+  "vocab_size": 16384,
+  "test_cases": [
+    {
+      "text": "The Wired is not merely a network of computers, it is",
+      "ids_bos": [
+        0,
+        744,
+        1603,
+        363,
+        490,
+        6653,
+        289,
+        1493,
+        323,
+        4020,
+        76,
+        368,
+        363
+      ],
+      "decoded": "<|bos|>The Wired is not merely a network of computers, it is"
+    },
+    {
+      "text": "<|sys|>You are Lain.<|end|>\n<|user|>hello lain<|end|>\n<|lain|>",
+      "ids_bos": [
+        0,
+        2,
+        3844,
+        421,
+        764,
+        78,
+        5,
+        42,
+        3,
+        7793,
+        143,
+        2704,
+        5,
+        42,
+        4
+      ],
+      "decoded": "<|bos|><|sys|>You are Lain.<|end|>\n<|user|>hello lain<|end|>\n<|lain|>"
+    },
+    {
+      "text": "Present day, present time. Hahaha!",
+      "ids_bos": [
+        0,
+        10299,
+        898,
+        76,
+        1870,
+        625,
+        78,
+        388,
+        500,
+        13630,
+        65
+      ],
+      "decoded": "<|bos|>Present day, present time. Hahaha!"
+    }
+  ]
+}

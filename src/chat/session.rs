@@ -754,7 +754,7 @@ impl Conversation {
         }
         Ok(SessionFile {
             schema: SCHEMA.to_string(),
-            tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+            tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
             saved_utc: crate::eval::utc_now().0,
             note: String::new(),
             config: ConfigSpec::from_config(&self.cfg),

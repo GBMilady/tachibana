@@ -295,7 +295,7 @@ pub fn run(model: Option<&Arc<Model>>, store: Option<&Store>, spec: &DirectionSp
     if let Some(path) = &spec.write_vector {
         let site = report.site.clone().or(head_site).ok_or_else(|| anyhow!("this vector is not residual-width at a probe site, nor a head output (space {}), so it cannot be a steer vector", report.space))?;
         let source = serde_json::json!({
-            "tool": format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+            "tool": format!("tachibana {}", env!("CARGO_PKG_VERSION")),
             "kind": "latent-direction",
             "space": report.space,
             "quant": report.quant,

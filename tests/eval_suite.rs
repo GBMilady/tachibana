@@ -1,23 +1,23 @@
-//! Eval suite v2 (`lain_eval::eval::{data, score, stats, suite, compare}`).
+//! Eval suite v2 (`tachibana::eval::{data, score, stats, suite, compare}`).
 //!
 //! The reference cross-checks need only the crate's own fixtures: a tiny random-init model
 //! and `tests/fixtures/eval/`, whose expected numbers were produced by the training code
 //! (`tools/gen_eval_fixtures.py <Lain-Language-Model/tools/train>`). The text path (16k
 //! tokenizer, real models) runs when the models root exists and is skipped otherwise, with a
-//! `SKIP(models-root)` line, or fails under `LAIN_EVAL_REQUIRE_ROOT=1`.
+//! `SKIP(models-root)` line, or fails under `TACHIBANA_REQUIRE_ROOT=1`.
 //! Nothing is written outside the system temp directory.
 
 mod common;
 
-use lain_eval::eval::compare::{compare, compare_files, CompareSpec};
-use lain_eval::eval::data::{self, Dataset, DatasetSpec, LongDocs};
-use lain_eval::eval::score::Mask;
-use lain_eval::eval::stats::BootstrapSpec;
-use lain_eval::eval::suite::{self, SuiteReport, SuiteSpec, VariantSpec};
-use lain_eval::eval::{self, Variant};
-use lain_eval::model::{Model, QuantMode};
-use lain_eval::registry::{self, Entry, Support};
-use lain_eval::tok::Tokenizer;
+use tachibana::eval::compare::{compare, compare_files, CompareSpec};
+use tachibana::eval::data::{self, Dataset, DatasetSpec, LongDocs};
+use tachibana::eval::score::Mask;
+use tachibana::eval::stats::BootstrapSpec;
+use tachibana::eval::suite::{self, SuiteReport, SuiteSpec, VariantSpec};
+use tachibana::eval::{self, Variant};
+use tachibana::model::{Model, QuantMode};
+use tachibana::registry::{self, Entry, Support};
+use tachibana::tok::Tokenizer;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;

@@ -24,12 +24,12 @@
 //! and after the first flip only loose sanity bounds apply. FP32 comparisons are strict at
 //! every position.
 //!
-//! The models root is `$LAIN_MODELS_ROOT`, else `$HOME/LainModels`.
+//! The models root is `$LAIN_MODELS_ROOT`, else the crate's `library/`.
 
-use lain_eval::model::{Model, QuantMode, Session};
-use lain_eval::registry::resolve_root;
-use lain_eval::sample::Sampler;
-use lain_eval::tok::Tokenizer;
+use tachibana::model::{Model, QuantMode, Session};
+use tachibana::registry::resolve_root;
+use tachibana::sample::Sampler;
+use tachibana::tok::Tokenizer;
 use safetensors::{Dtype, SafeTensors};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -521,7 +521,7 @@ fn tiny_branch_coverage_fixtures() {
 /// Every fake-quant function, bit-for-bit against torch on random tensors.
 #[test]
 fn quantizers_bit_identical_to_torch() {
-    use lain_eval::quant::{act_quant_g32, kv_quant_int8, quantize_weight, WeightQuant as W};
+    use tachibana::quant::{act_quant_g32, kv_quant_int8, quantize_weight, WeightQuant as W};
     let p = fixtures_dir().join("quant_ops.safetensors");
     if !p.is_file() {
         println!("SKIP: no tests/fixtures/quant_ops.safetensors (run tools/gen_fixtures.py)");
@@ -573,7 +573,7 @@ fn quantizers_bit_identical_to_torch() {
 /// The dequantized weight set of every real model, tensor by tensor, against torch's.
 #[test]
 fn qat_weights_bit_identical_to_torch() {
-    use lain_eval::model::QAT;
+    use tachibana::model::QAT;
     use sha2::{Digest, Sha256};
     let dir = fixtures_dir().join("real");
     if !dir.is_dir() {

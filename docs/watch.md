@@ -1,4 +1,4 @@
-# Checkpoint watcher (`lain_eval::watch`)
+# Checkpoint watcher (`tachibana::watch`)
 
 A gate verdict on every new export during a training run, hands-off.
 
@@ -6,8 +6,8 @@ It is the `watch` operation ([mcp.md](mcp.md)): a job op of the CLI, the MCP ser
 the TUI's lab view.
 
 ```bash
-lain-eval-tui watch --spec "$(cat watch.json)" --json      # the spec below; runs until cancelled, or once with "once": true
-lain-eval-tui watch --summarize runs/a10/watch/index.jsonl --json   # the trends of a ledger; loads no model
+tachibana watch --spec "$(cat watch.json)" --json      # the spec below; runs until cancelled, or once with "once": true
+tachibana watch --summarize runs/a10/watch/index.jsonl --json   # the trends of a ledger; loads no model
 ```
 
 - **`spec`** is the `WatchSpec` below; the result carries the `WatchReport` under `report`.
@@ -21,7 +21,7 @@ lain-eval-tui watch --summarize runs/a10/watch/index.jsonl --json   # the trends
 The op and the library are the same code:
 
 ```rust
-use lain_eval::watch::{self, WatchSpec};
+use tachibana::watch::{self, WatchSpec};
 let spec: WatchSpec = serde_json::from_str(include_str!("watch.json"))?;
 let report = watch::run(&spec, &cancel, &mut |progress| {})?;
 ```
@@ -129,7 +129,7 @@ One JSON line per export, schema `lain-eval/watch-record/v1`:
  "weights_sha256": "…", "weights_bytes": 67034592, "config_sha256": "…", "seen_utc": "…",
  "status": "pass", "steps": [{"step": "suite", "status": "pass", "message": "…", "numbers": {…}, "artifact": "…"}],
  "metrics": {"ce": 3.31, "ce/val/N64-QAT": 3.31, "regression/max_delta": -0.004},
- "previous": "<key>", "artifacts": "…/0007-step-2000", "seconds": 41.2, "tool": "lain-eval-tui 0.1.0"}
+ "previous": "<key>", "artifacts": "…/0007-step-2000", "seconds": 41.2, "tool": "tachibana 0.1.0"}
 ```
 
 - **The ledger is the state.** An export whose key is in it is not run again unless

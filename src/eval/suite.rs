@@ -584,7 +584,7 @@ pub fn assemble(parts: Vec<ModelScores>, datasets: &[Dataset], spec: &SuiteSpec,
     };
     SuiteReport {
         schema: SCHEMA.to_string(),
-        tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
         generated_utc: utc_now().0,
         spec: spec.clone(),
         datasets: datasets.iter().map(|d| DatasetInfo { name: d.name.clone(), kind: d.kind.clone(), source: d.source.clone(), long_docs: d.long_docs, docs: d.docs.len(), tokens: d.tokens(), note: d.note.clone() }).collect(),

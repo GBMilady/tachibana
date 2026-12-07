@@ -421,7 +421,7 @@ fn run_unit(job: &Job, sessions: &mut HashMap<usize, WorkerSession>, sampler: &m
                     logprobs: job.spec.per_token.then(|| lps.clone()),
                 }),
                 OutputFormat::Corpus => {
-                    let meta = CorpusMeta { source: "lain-eval-tui bulk", key: &key, id: &prompt.id, model: &side.spec.model, variant: &side.spec.variant, temperature: g.temperature, top_p: g.top_p, seed, stop: &stop, n_tokens: n, mean_logprob: mean_lp };
+                    let meta = CorpusMeta { source: "tachibana bulk", key: &key, id: &prompt.id, model: &side.spec.model, variant: &side.spec.variant, temperature: g.temperature, top_p: g.top_p, seed, stop: &stop, n_tokens: n, mean_logprob: mean_lp };
                     match &prompt.messages {
                         Some(context) => {
                             let mut messages = context.clone();
@@ -508,7 +508,7 @@ pub fn run_bulk_on(ctx: &BulkCtx, prompts: &[Prompt], spec: &BulkSpec, out_dir: 
     let write_manifest = |state: &str, cells_done: usize, tokens: u64| -> Result<()> {
         let m = Manifest {
             schema: SCHEMA.into(),
-            tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+            tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
             run_id: run_id.clone(),
             state: state.into(),
             label: spec.label.clone(),

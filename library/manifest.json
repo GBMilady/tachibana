@@ -1,0 +1,56 @@
+{
+  "models": [
+    {
+      "id": "A10-R2C-k4-MoE",
+      "display_name": "k4-MoE (Phase 1 A10)",
+      "family": "Mixture-of-Experts",
+      "stage": "phase1_pretrain_393m",
+      "path": "models/A10-R2C-k4-MoE",
+      "n64_tps": 42.1,
+      "rdram_mb": 5.04,
+      "val_ce": 3.1078,
+      "is_moe": true,
+      "n_experts": 10,
+      "n_experts_active": 4
+    },
+    {
+      "id": "A10-R2F-8L-Wide1600",
+      "display_name": "T3Dense-8L-Wide1600 (Phase 1 A10)",
+      "family": "Dense Ternary",
+      "stage": "phase1_pretrain_393m",
+      "path": "models/A10-R2F-8L-Wide1600",
+      "n64_tps": 28.7,
+      "rdram_mb": 4.84,
+      "val_ce": 3.1072,
+      "is_moe": false,
+      "n_experts": 0,
+      "n_experts_active": 0
+    },
+    {
+      "id": "A10-R2F-BF8-ScaleFree",
+      "display_name": "T3Dense-BF8-ScaleFree (Phase 1 A10)",
+      "family": "Dense Ternary",
+      "stage": "phase1_pretrain_393m",
+      "path": "models/A10-R2F-BF8-ScaleFree",
+      "n64_tps": 28.3,
+      "rdram_mb": 4.8,
+      "val_ce": 3.1015,
+      "is_moe": false,
+      "n_experts": 0,
+      "n_experts_active": 0
+    },
+    {
+      "id": "A10-R2F-NoAnchor-1408",
+      "display_name": "T3Dense-NoAnchor-1408 (Phase 1 A10 Ablation)",
+      "family": "Dense Ternary",
+      "stage": "phase1_pretrain_393m",
+      "path": "models/A10-R2F-NoAnchor-1408",
+      "n64_tps": 28.2,
+      "rdram_mb": 4.85,
+      "val_ce": 3.1199,
+      "is_moe": false,
+      "n_experts": 0,
+      "n_experts_active": 0
+    }
+  ]
+}

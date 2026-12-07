@@ -103,7 +103,7 @@ field being typed, the save / load / open boxes), open a list of one directory:
 
 ```
 ┌ BROWSE out_dir ────────────────────────────┐
-│…/LainModels/reports                        │
+│…/library/reports                           │
 │✓ use this directory                        │
 │↑ ../                                       │
 │▸ latent/                                   │
@@ -230,7 +230,7 @@ Every load and every job passes the memory governor
 `resources` op: in the lab at the right of the button line, in the other views at the right
 of the status line when the message leaves room. A click on it (or `Ctrl-G` in the lab)
 walks the until-exit policy: default → `off` → `enforce` → default. `warn` is not in that
-cycle; it is set with `LAIN_EVAL_MEM_GUARD=warn`, the `resources_policy` op or a form's
+cycle; it is set with `TACHIBANA_MEM_GUARD=warn`, the `resources_policy` op or a form's
 `mem_guard`.
 
 **Warnings.** Under policy `warn` a load, session or job that does not fit goes ahead.
@@ -257,10 +257,10 @@ For a cap raise the choices read *Raise anyway* (this change, this session, unti
 
 `↑ ↓` and `Enter`, or a click, choose as well. The `resources` op (run it from the lab)
 shows each scope: `session.policy`, `status.policy.process`, `effective_policy` and
-`effective_scope`. `LAIN_EVAL_MEM_GUARD` is the only persistent setting; the status line
+`effective_scope`. `TACHIBANA_MEM_GUARD` is the only persistent setting; the status line
 shows what it resolves to.
 
-The arena keeps an optional ask-first budget on top: with `LAIN_EVAL_MEM_LIMIT_MB` set, an
+The arena keeps an optional ask-first budget on top: with `TACHIBANA_MEM_LIMIT_MB` set, an
 arena run that would load more than that (2x `model.safetensors` per model not yet loaded)
 raises the same dialog before the governor is asked. Unset, only the governor decides.
 
@@ -315,14 +315,14 @@ of the one mouse dispatcher (`Hit::Lab`).
 
 ## Tests
 
-`cargo test --bin lain-eval-tui lab_` runs the lab's tests on the hermetic root
+`cargo test --bin tachibana lab_` runs the lab's tests on the hermetic root
 (`tests/fixtures/root_tiny`) over a fixed memory probe; they write only under the system
-temp directory. `LAIN_EVAL_SHOW=<part of a schema> cargo test --bin lain-eval-tui
+temp directory. `TACHIBANA_SHOW=<part of a schema> cargo test --bin tachibana
 lab_renderers -- --nocapture` prints that schema's sections as drawn.
 
 The tests of the form items above are in `src/tui/lab.rs` (`tui::lab::tests`): one per
 item, each driving the form by keys to a run, comparing the argument object the registry
 was handed with a literal, and reading the drawn result (text and cell colours) from a
 `TestBackend` buffer; the directory browser's test works on a temp tree and compares it,
-and the models root, before and after. `LAIN_EVAL_SHOW=items cargo test --bin
-lain-eval-tui tui::lab::tests -- --nocapture` prints their screens.
+and the models root, before and after. `TACHIBANA_SHOW=items cargo test --bin
+tachibana tui::lab::tests -- --nocapture` prints their screens.

@@ -1,4 +1,4 @@
-# Neuron steerer (`lain_eval::steer`)
+# Neuron steerer (`tachibana::steer`)
 
 Find the FFN units and MoE experts that fire for a prompt set or a token class, change them
 and measure what that does to CE, logits and generated text, build and apply residual

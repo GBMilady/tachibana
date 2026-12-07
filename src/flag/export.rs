@@ -662,7 +662,7 @@ pub fn export(spec: &ExportSpec) -> Result<ExportReport, String> {
     .collect();
     let report = ExportReport {
         schema: EXPORT_SCHEMA.to_string(),
-        tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
         generated_utc: crate::eval::utc_now().0,
         ledger: ledger.path(),
         out_dir: spec.out_dir.clone(),

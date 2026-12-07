@@ -1,4 +1,4 @@
-# Latent space explorer (`lain_eval::latent`)
+# Latent space explorer (`tachibana::latent`)
 
 Capture activations over a corpus and inspect their geometry: statistics, a PCA projection,
 nearest neighbours, and arithmetic on directions. The library takes token IDs (the caller

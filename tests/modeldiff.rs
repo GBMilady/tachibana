@@ -1,12 +1,12 @@
-//! Model diff (`lain_eval::modeldiff`) on the tiny fixture models, which between them cover
+//! Model diff (`tachibana::modeldiff`) on the tiny fixture models, which between them cover
 //! every quantizer, plus two real models when the default models root is present.
 //! Everything written goes under the system temp directory. Without the models root
-//! (`$LAIN_MODELS_ROOT`, else `$HOME/LainModels`) the real-model test prints a
-//! `SKIP(models-root)` line, or fails under `LAIN_EVAL_REQUIRE_ROOT=1`.
+//! (`$LAIN_MODELS_ROOT`, else the crate's `library/`) the real-model test prints a
+//! `SKIP(models-root)` line, or fails under `TACHIBANA_REQUIRE_ROOT=1`.
 
 mod common;
 
-use lain_eval::modeldiff::{self, BehaviourSpec, DiffReport, DiffSpec};
+use tachibana::modeldiff::{self, BehaviourSpec, DiffReport, DiffSpec};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -271,7 +271,7 @@ fn several_exports_against_one_base_cancel_and_round_trip() {
 /// not loaded a second time, and the report is the one `run` gives.
 #[test]
 fn a_model_handed_in_is_used_and_gives_the_same_report() {
-    use lain_eval::model::Model;
+    use tachibana::model::Model;
     use std::sync::Arc;
     let d = tmp("handed");
     let (base, other) = (tiny("tiny-smoke"), d.join("step-2"));
@@ -305,7 +305,7 @@ fn a_model_handed_in_is_used_and_gives_the_same_report() {
 /// `cost` is what a run keeps in memory, part by part, from the files' headers alone.
 #[test]
 fn cost_counts_what_a_run_keeps() {
-    use lain_eval::resources::{estimate_model, estimate_session};
+    use tachibana::resources::{estimate_model, estimate_session};
     let (a, b) = (tiny("tiny-smoke"), tiny("tiny-smoke-moe"));
     let (ea, eb) = (estimate_model(&a).unwrap(), estimate_model(&b).unwrap());
     let spec = |others: &[&Path]| DiffSpec::new(a.display().to_string(), others.iter().map(|p| p.display().to_string()).collect());
@@ -342,7 +342,7 @@ fn cost_counts_what_a_run_keeps() {
     let mut s = spec(&[&b]);
     s.behaviour = Some(probe(1));
     let c = modeldiff::cost(&s, &[]);
-    let cfg: lain_eval::config::ModelMeta = serde_json::from_str(&std::fs::read_to_string(a.join("config.json")).unwrap()).unwrap();
+    let cfg: tachibana::config::ModelMeta = serde_json::from_str(&std::fs::read_to_string(a.join("config.json")).unwrap()).unwrap();
     assert_eq!(c.base.clone().unwrap().session_bytes, estimate_session(&cfg.model_config, cfg.model_config.seq_len).total_bytes);
     assert!(c.base.unwrap().capture_bytes > 0 && c.other.unwrap().session_bytes > 0);
 
@@ -367,7 +367,7 @@ fn cost_counts_what_a_run_keeps() {
 /// Two real exports with different architectures (when the default models root exists).
 #[test]
 fn real_models_with_different_architectures() {
-    let Some(root) = common::or_skip_root(lain_eval::registry::resolve_root(None).map_err(|e| format!("no models root: {e:#}"))) else { return };
+    let Some(root) = common::or_skip_root(tachibana::registry::resolve_root(None).map_err(|e| format!("no models root: {e:#}"))) else { return };
     let mut dirs: Vec<PathBuf> = match std::fs::read_dir(root.join("models")) {
         Ok(rd) => rd.flatten().map(|e| e.path()).filter(|p| p.join("model.safetensors").is_file() && p.join("config.json").is_file()).collect(),
         Err(e) => {

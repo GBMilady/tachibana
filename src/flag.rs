@@ -416,7 +416,7 @@ pub struct FlagRecord {
 }
 
 fn tool() -> String {
-    format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION"))
+    format!("tachibana {}", env!("CARGO_PKG_VERSION"))
 }
 
 pub use crate::hash::sha256_hex;

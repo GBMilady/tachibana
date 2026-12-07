@@ -1,7 +1,7 @@
 # Engine probes, quantization plans and what-if requantization
 
 Everything here lives in `src/model.rs` and `src/model/probe.rs` and is re-exported from
-`lain_eval::model`. It is the engine side of residual-stream tracing, neuron steering,
+`tachibana::model`. It is the engine side of residual-stream tracing, neuron steering,
 activation patching, the latent-space tools and the precision suite. A session without a
 probe behaves and performs as before: each site costs one `Option` check.
 
@@ -55,7 +55,7 @@ not checked against a model. `ExtSite::label()` / `ExtSite::parse`: `head_out.L.
 `AnySite::layer`, `capture_only()`.
 
 The tools (`trace`, `steer`, `latent` and the ops over them) do not use the two enums' own
-pairs: they name every site through `AnySite`, in one module, `lain_eval::trace::site`.
+pairs: they name every site through `AnySite`, in one module, `tachibana::trace::site`.
 Nothing there parses a name itself; it adds what the tools share on top of the engine's
 grammar:
 

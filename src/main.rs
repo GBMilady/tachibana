@@ -1,4 +1,4 @@
-//! `lain-eval-tui`: the interactive TUI by default; every operation of `lain_eval::ops` as
+//! `tachibana`: the interactive TUI by default; every operation of `tachibana::ops` as
 //! a subcommand; `mcp` serves the same operations to agent harnesses over stdio.
 //!
 //! No operation logic lives here: this file parses arguments into an op's JSON argument
@@ -8,23 +8,23 @@
 mod tui;
 
 use anyhow::Result;
-use lain_eval::ops::{self, bad, guard, Ctx, JobCtl, Note, OpDef, OpKind};
-use lain_eval::registry;
-use lain_eval::variant::{parse_quant, quant_name, Accept};
+use tachibana::ops::{self, bad, guard, Ctx, JobCtl, Note, OpDef, OpKind};
+use tachibana::registry;
+use tachibana::variant::{parse_quant, quant_name, Accept};
 use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 const HEAD: &str = "\
-lain-eval-tui — test, compare and evaluate Lain64 N64 language models
+tachibana — test, compare and evaluate Lain64 N64 language models
 
 USAGE
-  lain-eval-tui [--root DIR]                    interactive TUI
-  lain-eval-tui <command> [flags] [--json]      run one operation headless
-  lain-eval-tui call <op> '<json arguments>'    run an operation with JSON arguments
-  lain-eval-tui mcp [--root DIR]                MCP server on stdio for agent harnesses
+  tachibana [--root DIR]                    interactive TUI
+  tachibana <command> [flags] [--json]      run one operation headless
+  tachibana call <op> '<json arguments>'    run an operation with JSON arguments
+  tachibana mcp [--root DIR]                MCP server on stdio for agent harnesses
 
-  --root DIR   models root (else $LAIN_MODELS_ROOT, else $HOME/LainModels)
+  --root DIR   models root (else $LAIN_MODELS_ROOT, else ./library)
   --json       print the operation's result object and nothing else on stdout
 
 SHORT FORMS (human output)
@@ -62,7 +62,7 @@ fn help() -> String {
         let first = op.summary.split(". ").next().unwrap_or(op.summary).trim_end_matches('.');
         s.push_str(&format!("  {:<20} {}{}\n", op.name, first, kind));
     }
-    s.push_str("\nMemory guard: every load, session and job is checked against free memory; nothing else limits how many run at once.\n  --mem-guard enforce|warn|off  after a command: that call (a job: everything it starts); before it: the whole run\n  LAIN_EVAL_MEM_GUARD=warn|off  always; `resources` shows the policy in force, `resources_policy` sets it until exit\n  call --batch FILE             one {\"op\", \"arguments\", \"mem_guard\"?} per line, run in order in one process (- = stdin)\n");
+    s.push_str("\nMemory guard: every load, session and job is checked against free memory; nothing else limits how many run at once.\n  --mem-guard enforce|warn|off  after a command: that call (a job: everything it starts); before it: the whole run\n  TACHIBANA_MEM_GUARD=warn|off  always; `resources` shows the policy in force, `resources_policy` sets it until exit\n  call --batch FILE             one {\"op\", \"arguments\", \"mem_guard\"?} per line, run in order in one process (- = stdin)\n");
     s.push_str("\nExit codes: 0 success, 1 runtime failure, 2 usage error, 3 refused by the memory guard.\n");
     s
 }
@@ -453,7 +453,7 @@ fn human_header(op: &str, a: &Value) {
     match op {
         "generate" => {
             let text = if a["chat"] == json!(true) {
-                lain_eval::gen::chat_prompt(a["system"].as_str().unwrap_or(lain_eval::gen::DEFAULT_SYSTEM), &[lain_eval::gen::Turn { user: s(&a["prompt"]).to_string(), lain: None }])
+                tachibana::gen::chat_prompt(a["system"].as_str().unwrap_or(tachibana::gen::DEFAULT_SYSTEM), &[tachibana::gen::Turn { user: s(&a["prompt"]).to_string(), lain: None }])
             } else {
                 s(&a["prompt"]).to_string()
             };
@@ -677,14 +677,14 @@ fn real_main() -> Result<i32> {
             return Err(bad("--mem-guard needs a value: enforce, warn or off"));
         }
         let v = a.rest.remove(0);
-        Some(lain_eval::resources::Policy::parse(&v).ok_or_else(|| bad(format!("--mem-guard must be enforce, warn or off, got {v:?}")))?)
+        Some(tachibana::resources::Policy::parse(&v).ok_or_else(|| bad(format!("--mem-guard must be enforce, warn or off, got {v:?}")))?)
     } else {
         None
     };
     let cmd = if a.rest.first().map(|x| !x.starts_with('-')).unwrap_or(false) { Some(a.rest.remove(0)) } else { None };
     let Some(cmd) = cmd else {
         if session_guard.is_some() {
-            return Err(bad("--mem-guard before a command sets the policy of a headless run; the TUI follows LAIN_EVAL_MEM_GUARD"));
+            return Err(bad("--mem-guard before a command sets the policy of a headless run; the TUI follows TACHIBANA_MEM_GUARD"));
         }
         a.done()?;
         tui::run(root)?;
@@ -694,13 +694,13 @@ fn real_main() -> Result<i32> {
         a.done()?;
         let ctx = Ctx::open(root)?;
         ctx.session.set_policy(session_guard);
-        lain_eval::mcp::serve(ctx, std::io::stdin().lock(), std::io::stdout())?;
+        tachibana::mcp::serve(ctx, std::io::stdin().lock(), std::io::stdout())?;
         return Ok(0);
     }
     let (op_name, arguments): (String, Option<Value>) = match cmd.as_str() {
         "call" => {
             if a.rest.is_empty() {
-                return Err(bad("call needs an operation name: lain-eval-tui call <op> '<json arguments>'"));
+                return Err(bad("call needs an operation name: tachibana call <op> '<json arguments>'"));
             }
             if a.rest[0] == "--batch" {
                 a.rest.remove(0);
@@ -762,7 +762,7 @@ fn real_main() -> Result<i32> {
     let takes_ledger = ops::op_schema(op).get("properties").map(|p| p.get("ledger").is_some()).unwrap_or(false);
     if takes_ledger && cmd != "call" {
         if arguments.get("ledger").is_none() {
-            arguments["ledger"] = json!(lain_eval::flag::default_dir(&ctx.root).display().to_string());
+            arguments["ledger"] = json!(tachibana::flag::default_dir(&ctx.root).display().to_string());
         }
         if op.name == "flags_export" && arguments.get("out_dir").is_none() {
             let ledger = registry::expand_home(arguments["ledger"].as_str().unwrap_or_default());

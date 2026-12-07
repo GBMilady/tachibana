@@ -1,15 +1,15 @@
 [package]
-name = "lain-eval-tui"
+name = "tachibana"
 version = "0.1.0"
 edition = "2021"
 description = "Native TUI to test, compare and evaluate Lain64 N64 LLM architectures"
 
 [lib]
-name = "lain_eval"
+name = "tachibana"
 path = "src/lib.rs"
 
 [[bin]]
-name = "lain-eval-tui"
+name = "tachibana"
 path = "src/main.rs"
 
 [dependencies]

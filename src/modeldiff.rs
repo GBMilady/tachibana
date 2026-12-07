@@ -1019,7 +1019,7 @@ pub fn run_with(spec: &DiffSpec, loaded: &[(PathBuf, Arc<Model>)], cancel: &Atom
     }
     Ok(Some(DiffReport {
         schema: SCHEMA.into(),
-        tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
         generated_utc: crate::eval::utc_now().0,
         spec: spec.clone(),
         pairs,

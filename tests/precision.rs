@@ -1,26 +1,26 @@
-//! Precision / quant suite (`lain_eval::precision`).
+//! Precision / quant suite (`tachibana::precision`).
 //!
 //! The reference checks need only the crate's fixtures: the tiny random-init models and
 //! `tests/fixtures/precision/` (`tools/gen_precision_fixtures.py <models root>
 //! --train-tools <Lain-Language-Model/tools/train>`). The real-model table runs when the
 //! models root exists (`cargo test --test precision real -- --ignored --nocapture`); without
-//! it those tests print a `SKIP(models-root)` line, or fail under `LAIN_EVAL_REQUIRE_ROOT=1`.
+//! it those tests print a `SKIP(models-root)` line, or fail under `TACHIBANA_REQUIRE_ROOT=1`.
 //! Nothing is written anywhere.
 
 mod common;
 
-use lain_eval::eval::data::{self, Dataset, DatasetSpec, LongDocs};
-use lain_eval::eval::score::Mask;
-use lain_eval::eval::stats::BootstrapSpec;
-use lain_eval::config::ModelConfig;
-use lain_eval::model::{Model, QuantMode, QuantPlan, Session, QAT};
-use lain_eval::precision::kv::{self, KvSpec, RANGES};
-use lain_eval::precision::matrix::{self, MatrixSpec};
-use lain_eval::precision::report::{self, PrecisionSpec};
-use lain_eval::precision::roles;
-use lain_eval::precision::whatif::{self, WhatIfSpec};
-use lain_eval::registry::{self, Entry, Support};
-use lain_eval::tok::Tokenizer;
+use tachibana::eval::data::{self, Dataset, DatasetSpec, LongDocs};
+use tachibana::eval::score::Mask;
+use tachibana::eval::stats::BootstrapSpec;
+use tachibana::config::ModelConfig;
+use tachibana::model::{Model, QuantMode, QuantPlan, Session, QAT};
+use tachibana::precision::kv::{self, KvSpec, RANGES};
+use tachibana::precision::matrix::{self, MatrixSpec};
+use tachibana::precision::report::{self, PrecisionSpec};
+use tachibana::precision::roles;
+use tachibana::precision::whatif::{self, WhatIfSpec};
+use tachibana::registry::{self, Entry, Support};
+use tachibana::tok::Tokenizer;
 use safetensors::SafeTensors;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -414,7 +414,7 @@ fn kv_table_on_a_tiny_model() {
         let sliding: Vec<usize> = (0..model.cfg.n_layers).filter(|&l| model.cfg.layer_window(l) != 0).collect();
         assert_eq!(c.sliding_layers, sliding);
         assert_eq!(c.sliding_layers.len() + c.global_layers.len(), model.cfg.n_layers);
-        assert_eq!(c.kv_bytes_at_seq_len, lain_eval::chat::n64_kv_bytes(&model.cfg, model.cfg.seq_len) as u64);
+        assert_eq!(c.kv_bytes_at_seq_len, tachibana::chat::n64_kv_bytes(&model.cfg, model.cfg.seq_len) as u64);
     }
     assert!(rep.cells[0].sliding_layers.len() > 0 && rep.cells[1].sliding_layers.is_empty());
     // the four corners are the matrix's plans: FP32 and N64-QAT agree with it exactly
@@ -579,7 +579,7 @@ fn same_json(a: &serde_json::Value, b: &serde_json::Value, at: &str) {
 // path it ran on, and every report lists under `reference_notes` the numbers that are
 // self-consistency only. These tests pin the labels to the fixtures they are derived from.
 
-use lain_eval::precision::{RefCheck, RefNote};
+use tachibana::precision::{RefCheck, RefNote};
 
 fn ref_words(r: &RefCheck) -> (&str, &str, &str, &str) {
     (r.weights.as_str(), r.logits.as_str(), r.logits_on.as_str(), r.scores.as_str())
@@ -830,7 +830,7 @@ fn joined_report_says_what_the_reference_checked() {
     assert_eq!(note(&rep.reference_notes, "training_rows").check, RefNote::PER_ROW);
     // training's key names, this engine's numbers: each row carries its plan's label
     let rows = rep.training_rows();
-    let plans: Vec<&lain_eval::precision::PlanRow> = m.cells.iter().flat_map(|c| c.plans.iter()).collect();
+    let plans: Vec<&tachibana::precision::PlanRow> = m.cells.iter().flat_map(|c| c.plans.iter()).collect();
     assert_eq!(rows.len(), plans.len());
     for (row, p) in rows.iter().zip(&plans) {
         assert_eq!(row["reference"], serde_json::to_value(&p.reference).unwrap(), "{}", p.label);

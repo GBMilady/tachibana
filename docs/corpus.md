@@ -1,4 +1,4 @@
-# LoRA corpus stager (`lain_eval::corpus`)
+# LoRA corpus stager (`tachibana::corpus`)
 
 Turns raw dialogue JSONL (`messages` or `text` records) into per-bank staged corpora for
 Cart-LoRA training: validated, filtered, routed, deduplicated, optionally scored by base
@@ -112,7 +112,7 @@ compiles `tools/corpus_route_harness.c` against the real `lain_lora.c`:
 ## Use
 
 ```rust
-use lain_eval::corpus::{run, InputSpec, StageSpec};
+use tachibana::corpus::{run, InputSpec, StageSpec};
 
 let mut spec = StageSpec::new(
     vec![InputSpec { path: "wave1/raw/lora_lain_wired_raw.jsonl".into(), bank: None }],

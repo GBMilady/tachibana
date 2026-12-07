@@ -1,16 +1,16 @@
 //! The chat lab (`chat::session`, `chat::scenario`, `chat::gates`, `chat::budget`).
 //!
 //! These tests need a tokenizer, so they resolve the models root like `tests/chat.rs`
-//! (`$LAIN_MODELS_ROOT`, else `$HOME/LainModels`). They write only under the system temp dir.
+//! (`$LAIN_MODELS_ROOT`, else the crate's `library/`). They write only under the system temp dir.
 
-use lain_eval::chat::budget::{self, BudgetSpec};
-use lain_eval::chat::gates::{self, GateSource, GateSpec};
-use lain_eval::chat::scenario::{self, RecallCase, RecallSpec, Scenario};
-use lain_eval::chat::session::{ConfigSpec, MemoryFile, SessionFile, VariantSpec, SCHEMA};
-use lain_eval::chat::{ChatConfig, Conversation, KvMode, Stop};
-use lain_eval::model::Model;
-use lain_eval::registry::{resolve_root, scan};
-use lain_eval::tok::Tokenizer;
+use tachibana::chat::budget::{self, BudgetSpec};
+use tachibana::chat::gates::{self, GateSource, GateSpec};
+use tachibana::chat::scenario::{self, RecallCase, RecallSpec, Scenario};
+use tachibana::chat::session::{ConfigSpec, MemoryFile, SessionFile, VariantSpec, SCHEMA};
+use tachibana::chat::{ChatConfig, Conversation, KvMode, Stop};
+use tachibana::model::Model;
+use tachibana::registry::{resolve_root, scan};
+use tachibana::tok::Tokenizer;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -50,7 +50,7 @@ fn no_cancel() -> AtomicBool {
 // ---- session files ---------------------------------------------------------------------------
 
 fn scripted_conversation(tok: &Tokenizer) -> Conversation {
-    let mut cfg = lain_eval::chat::session::base_config(512);
+    let mut cfg = tachibana::chat::session::base_config(512);
     cfg.kv_mode = KvMode::Prefix;
     cfg.system = "You are Lain.".into();
     cfg.reply_cap = 48;
@@ -131,7 +131,7 @@ fn session_load_is_strict() {
     bad_mood.mood = "happy".into();
     assert!(Conversation::from_session(&bad_mood).is_err());
     // settings: partial specs override only what they name, and reject unknown values
-    let mut cfg: ChatConfig = lain_eval::chat::session::base_config(512);
+    let mut cfg: ChatConfig = tachibana::chat::session::base_config(512);
     ConfigSpec { card: Some("off".into()), history: Some("4".into()), ..Default::default() }.apply(&mut cfg).unwrap();
     assert_eq!((cfg.card.label(), cfg.history.label().as_str(), cfg.kv_mode.label()), ("off", "4 turns", "stream"));
     assert!(ConfigSpec { kv_mode: Some("warp".into()), ..Default::default() }.apply(&mut cfg).is_err());
@@ -377,9 +377,9 @@ fn rollout_gates_run_on_a_real_model() {
 #[test]
 fn recall_gate_asks_with_and_without_the_fact() {
     let e = env();
-    let mut m = lain_eval::agent::Memory::new(1);
+    let mut m = tachibana::agent::Memory::new(1);
     m.set_name("Kirt");
-    m.upsert(lain_eval::agent::Kind::Fact, "cat", "cat is named Mika", 9, 2, lain_eval::agent::FLAG_PINNED);
+    m.upsert(tachibana::agent::Kind::Fact, "cat", "cat is named Mika", 9, 2, tachibana::agent::FLAG_PINNED);
     let spec = RecallSpec {
         cases: vec![RecallCase { id: "cat".into(), memory: MemoryFile::from_memory(&m), question: "what is my cat called?".into(), expect_any: vec!["Mika".into()] }],
         config: ConfigSpec { reply_cap: Some(32), ..Default::default() },
@@ -428,14 +428,14 @@ fn budget_is_deterministic_and_shows_what_reuse_buys() {
     for r in &a.rows {
         for t in &r.turns {
             assert_eq!(t.reused + t.fed, t.prompt_tokens);
-            assert_eq!(t.n64_kv_bytes, lain_eval::chat::n64_kv_bytes(&e.model.cfg, t.ctx_used));
+            assert_eq!(t.n64_kv_bytes, tachibana::chat::n64_kv_bytes(&e.model.cfg, t.ctx_used));
             if let Some(tps) = e.n64_tps {
                 assert!((t.n64_ttft_s.unwrap() - t.fed as f64 / tps).abs() < 1e-3);
                 assert!((t.n64_reply_s.unwrap() - t.generated as f64 / tps).abs() < 1e-3);
             }
         }
     }
-    assert_eq!(a.n64_kv_bytes_at_cap, lain_eval::chat::n64_kv_bytes(&e.model.cfg, a.ctx_cap));
+    assert_eq!(a.n64_kv_bytes_at_cap, tachibana::chat::n64_kv_bytes(&e.model.cfg, a.ctx_cap));
     // a different seed changes the replies, so the counts move
     let c = budget::run(&e.model, &e.tok, &BudgetSpec { seed: 8, ..spec.clone() }, &no_cancel(), &mut |_| {}).unwrap();
     assert_eq!(c.rows.len(), 4);
@@ -476,7 +476,7 @@ fn documented_validator_vs_cartridge_differences_hold() {
         (a.tag_errors.join(","), a.cartridge.tags_parsed, a.cartridge.leaked.len(), a.cartridge.visible)
     };
     let mem_after = |reply: &str| {
-        let mut m = lain_eval::agent::Memory::new(1);
+        let mut m = tachibana::agent::Memory::new(1);
         m.process_model_output(reply.as_bytes(), 4096);
         m
     };

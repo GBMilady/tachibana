@@ -9,18 +9,18 @@
 //! SKIP(optional-input): <file>::<test>: <what is missing>   an input named by an environment variable
 //! ```
 //!
-//! so `cargo test -- --nocapture | grep 'SKIP('` counts them. With `LAIN_EVAL_REQUIRE_ROOT=1`
+//! so `cargo test -- --nocapture | grep 'SKIP('` counts them. With `TACHIBANA_REQUIRE_ROOT=1`
 //! the first class fails the test instead, naming the same thing; the others never fail.
-//! The models root is `$LAIN_MODELS_ROOT`, else `$HOME/LainModels`.
+//! The models root is `$LAIN_MODELS_ROOT`, else the crate's `library/`.
 //!
 //! Each test file uses a part of this module, so unused items are not warnings here.
 #![allow(dead_code)]
 
-use lain_eval::registry::resolve_root;
+use tachibana::registry::resolve_root;
 use std::fmt::Display;
 
 /// Set to `1` (anything but empty or `0`) to make a missing models root a failure.
-pub const REQUIRE_ROOT: &str = "LAIN_EVAL_REQUIRE_ROOT";
+pub const REQUIRE_ROOT: &str = "TACHIBANA_REQUIRE_ROOT";
 
 /// Whether a test that needs the models root must fail without it instead of skipping.
 pub fn root_required() -> bool {
@@ -54,7 +54,7 @@ fn line(class: &str, what: impl Display) -> String {
 
 /// The models root, its tokenizer or a model under it is missing: `what` names which.
 /// Prints the skip line; the caller then returns (or goes on to the next case). Under
-/// `LAIN_EVAL_REQUIRE_ROOT=1` it fails the test with `what` instead.
+/// `TACHIBANA_REQUIRE_ROOT=1` it fails the test with `what` instead.
 pub fn skip_root(what: impl Display) {
     if root_required() {
         panic!("{REQUIRE_ROOT} is set and this test needs the models root: {what}");

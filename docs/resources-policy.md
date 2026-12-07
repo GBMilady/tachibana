@@ -174,21 +174,21 @@ strict session, and it can enforce inside a process that is otherwise `off`
 
 | Scope | CLI | MCP |
 |---|---|---|
-| **Invocation** | `--mem-guard enforce\|warn\|off` after the command: `lain-eval-tui generate … --mem-guard off` (or `"mem_guard"` in `call <op> '<json>'`) | `mem_guard` in the tool arguments; every tool has it |
+| **Invocation** | `--mem-guard enforce\|warn\|off` after the command: `tachibana generate … --mem-guard off` (or `"mem_guard"` in `call <op> '<json>'`) | `mem_guard` in the tool arguments; every tool has it |
 | **Batch job** | the same flag on a job op covers every load, session and worker the job starts; in `call --batch FILE` a `"mem_guard"` beside `"op"` covers that line | `mem_guard` on a job op is stored on the job, applied to everything it starts, and shown by `job_status` |
 | **Session** | `--mem-guard P` *before* the command: the whole run (one CLI process is one session; before `mcp` it is the starting policy of the connection) | `resources_policy {scope: "session", policy}` sets the policy of this connection; `chat_open {mem_guard}` / `chat_load {mem_guard}` give a chat session its own policy until `chat_close` (also `resources_policy {scope: "session", session_id, policy}`) |
 | **Until the process exits** | `{"op": "resources_policy", "arguments": {"scope": "process", "policy": "off"}}` as a line of `call --batch` | `resources_policy {scope: "process", policy}` |
-| **Disabled completely** | `LAIN_EVAL_MEM_GUARD=off` in the shell profile | the same variable in the server's `env` block in `.mcp.json` |
+| **Disabled completely** | `TACHIBANA_MEM_GUARD=off` in the shell profile | the same variable in the server's `env` block in `.mcp.json` |
 
 `policy` is `enforce`, `warn` or `off`; `clear` (or `null`) removes the override at that
 scope. There is no config file: the environment variable is the only persistent form.
-`LAIN_EVAL_MEM_HEADROOM_MB` and `LAIN_EVAL_MEM_SAFETY` tune the headroom and the safety
+`TACHIBANA_MEM_HEADROOM_MB` and `TACHIBANA_MEM_SAFETY` tune the headroom and the safety
 factor ([resources.md](resources.md)).
 
 ### Where scopes coincide
 
 - A one-shot CLI call is an invocation, a session and a process at once: `--mem-guard off`
-  before or after the command, or `LAIN_EVAL_MEM_GUARD=off`, all let it run. They differ
+  before or after the command, or `TACHIBANA_MEM_GUARD=off`, all let it run. They differ
   only in what is reported as `policy_scope`, and in `call --batch`, where the process
   outlives one line.
 - Over stdio one MCP connection is one server process, so the session scope and the

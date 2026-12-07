@@ -39,7 +39,7 @@ depends on it.
 ## Loading
 
 ```rust
-use lain_eval::lora::{Adapter, Registry};
+use tachibana::lora::{Adapter, Registry};
 let a = Arc::new(Adapter::load(path)?);          // LNLR image (by magic) or safetensors
 a.compatible(&model.cfg)?;                       // also checked by Session::set_adapter
 ```
@@ -131,13 +131,13 @@ refused when it is loaded, before routing).
 ## Operations
 
 `src/ops/lora_ops.rs` puts the library behind the ops registry, so the CLI and
-`lain-eval-tui mcp` have it. Nothing there computes a delta: it loads, books, attaches
+`tachibana mcp` have it. Nothing there computes a delta: it loads, books, attaches
 and labels.
 
 ```bash
-lain-eval-tui adapter_load --path bank.lnlr --model <id> --json
-lain-eval-tui call compare '{"a": {"model": "<id>"}, "b": {"model": "<id>", "adapter": "bank.lnlr"}, "prompt": "The Wired is", "seed": 5}' --json
-lain-eval-tui call score '{"model": "<id>", "text": "…", "adapter": "bank.lnlr", "adapter_scale": 0.5}' --json
+tachibana adapter_load --path bank.lnlr --model <id> --json
+tachibana call compare '{"a": {"model": "<id>"}, "b": {"model": "<id>", "adapter": "bank.lnlr"}, "prompt": "The Wired is", "seed": 5}' --json
+tachibana call score '{"model": "<id>", "text": "…", "adapter": "bank.lnlr", "adapter_scale": 0.5}' --json
 ```
 
 | Op | What it does |

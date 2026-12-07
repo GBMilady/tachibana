@@ -315,7 +315,7 @@ pub fn run(models: &[(Entry, Arc<Model>)], datasets: &[Dataset], spec: &KvSpec, 
     }
     Ok(Some(KvReport {
         schema: SCHEMA.into(),
-        tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
         generated_utc: utc_now().0,
         spec: spec.clone(),
         cells,

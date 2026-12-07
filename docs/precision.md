@@ -1,6 +1,6 @@
 # Precision / quant suite
 
-`lain_eval::precision` answers four questions about a model, on the eval suite's datasets
+`tachibana::precision` answers four questions about a model, on the eval suite's datasets
 and with intervals:
 
 1. Which quantized component costs how many nats? (`precision::matrix`)
@@ -17,7 +17,7 @@ through the memory governor and call these functions with the caller's `spec`; t
 the MCP server and the TUI's lab view all run those ops.
 
 ```rust
-use lain_eval::precision::{matrix, report, whatif, kv};
+use tachibana::precision::{matrix, report, whatif, kv};
 
 let rep = report::run(&models, &datasets, &report::PrecisionSpec::default(), &cancel, &mut |p| { /* p.stage, p.tokens_done / p.tokens_total */ })?;
 if let Some(rep) = rep {            // None: cancelled

@@ -1,4 +1,4 @@
-//! The CHAT view: a multi-turn Lain-at-NAVI conversation driven by `lain_eval::chat`, with
+//! The CHAT view: a multi-turn Lain-at-NAVI conversation driven by `tachibana::chat`, with
 //! an editable STATE sidebar over the agent memory, the Lain token set, and the context.
 //!
 //! Tokens from the worker are queued and *revealed* on the UI tick (at once, or at the
@@ -10,14 +10,14 @@ use super::flag_view::{marker_style, turn_key, Mark, MARK_BAD, MARK_GOOD, MARK_O
 use super::mouse::{Hit, InputBox, Overlay, Scroll};
 use super::{cache_has, get_model, load_failed, App, Focus, JobKind, LineEdit, Msg, View};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use lain_eval::agent::{Kind, FLAG_LOCKED, FLAG_MODEL, FLAG_PINNED, MAX_ENTRIES, MAX_EPISODES, MOODS};
-use lain_eval::chat::{self, CardMode, ChatConfig, ChatEvent, Conversation, History, KvMode, KvState, RunParams, Stop, StopMode, CTX_PRESETS, N_SPECIALS, REPLY_PRESETS, STREAM_SINK_TOKENS};
-use lain_eval::config::ModelConfig;
-use lain_eval::model::Model;
-use lain_eval::ops::{guard, Ctx, SessionHold};
-use lain_eval::resources::{self, Overrides, Plan};
-use lain_eval::sample::{SampleParams, TokenStat};
-use lain_eval::tok::Utf8Stream;
+use tachibana::agent::{Kind, FLAG_LOCKED, FLAG_MODEL, FLAG_PINNED, MAX_ENTRIES, MAX_EPISODES, MOODS};
+use tachibana::chat::{self, CardMode, ChatConfig, ChatEvent, Conversation, History, KvMode, KvState, RunParams, Stop, StopMode, CTX_PRESETS, N_SPECIALS, REPLY_PRESETS, STREAM_SINK_TOKENS};
+use tachibana::config::ModelConfig;
+use tachibana::model::Model;
+use tachibana::ops::{guard, Ctx, SessionHold};
+use tachibana::resources::{self, Overrides, Plan};
+use tachibana::sample::{SampleParams, TokenStat};
+use tachibana::tok::Utf8Stream;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};

@@ -1,9 +1,9 @@
-//! Checkpoint watcher (`lain_eval::watch`) on the tiny fixture models, staged into a temp
+//! Checkpoint watcher (`tachibana::watch`) on the tiny fixture models, staged into a temp
 //! directory the way a training run would drop exports. Nothing is written outside the
 //! system temp directory.
 
-use lain_eval::model::{Model, QuantMode, Session};
-use lain_eval::watch::{self, GateStep, Readiness, Record, Status, StepCx, StepResult, StepStatus, WatchSpec};
+use tachibana::model::{Model, QuantMode, Session};
+use tachibana::watch::{self, GateStep, Readiness, Record, Status, StepCx, StepResult, StepStatus, WatchSpec};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -511,12 +511,12 @@ fn custom_gate_steps_and_spec_round_trip() {
 /// as `modeldiff` reads and loads it (the export under test is not loaded a second time).
 #[test]
 fn cost_follows_the_steps_and_the_exports_in_sight() {
-    use lain_eval::resources::{estimate_model, estimate_session};
+    use tachibana::resources::{estimate_model, estimate_session};
     let work = tmp("cost");
     let watch_dir = work.join("exports");
     std::fs::create_dir_all(&watch_dir).unwrap();
     let est = estimate_model(&source()).unwrap();
-    let cfg: lain_eval::config::ModelMeta = serde_json::from_str(&std::fs::read_to_string(source().join("config.json")).unwrap()).unwrap();
+    let cfg: tachibana::config::ModelMeta = serde_json::from_str(&std::fs::read_to_string(source().join("config.json")).unwrap()).unwrap();
     let session = estimate_session(&cfg.model_config, cfg.model_config.seq_len).total_bytes;
     let with_steps = |steps: Value| -> WatchSpec { serde_json::from_value(json!({"dirs": [watch_dir], "ledger": work.join("index.jsonl"), "once": true, "settle_ms": 0, "steps": steps})).unwrap() };
 
@@ -566,7 +566,7 @@ fn cost_follows_the_steps_and_the_exports_in_sight() {
 /// for again.
 #[test]
 fn admission_is_asked_export_by_export_and_a_refusal_waits_or_ends_the_run() {
-    use lain_eval::watch::WatchCost;
+    use tachibana::watch::WatchCost;
     use std::any::Any;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;

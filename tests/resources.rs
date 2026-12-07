@@ -1,7 +1,7 @@
 //! The memory governor against a fake machine (deterministic), plus the size estimates
 //! against the real models when the default models root exists (`$LAIN_MODELS_ROOT`, else
-//! `$HOME/LainModels`). Without it those tests print a `SKIP(models-root)` line, or fail
-//! under `LAIN_EVAL_REQUIRE_ROOT=1`; without `/usr/bin/time` the measured one prints
+//! the crate's `library/`). Without it those tests print a `SKIP(models-root)` line, or fail
+//! under `TACHIBANA_REQUIRE_ROOT=1`; without `/usr/bin/time` the measured one prints
 //! `SKIP(tool)`.
 //!
 //! The second half runs the ops layer over a fake machine and the fixture root
@@ -11,10 +11,10 @@
 
 mod common;
 
-use lain_eval::model::{Model, QuantMode, Session, FP32, QAT};
-use lain_eval::ops::{self, guard, jobs::JobState, Ctx, JobCtl};
-use lain_eval::registry::resolve_root;
-use lain_eval::resources::{
+use tachibana::model::{Model, QuantMode, Session, FP32, QAT};
+use tachibana::ops::{self, guard, jobs::JobState, Ctx, JobCtl};
+use tachibana::registry::resolve_root;
+use tachibana::resources::{
     estimate_config, estimate_model, estimate_session, human, process_rss_bytes, FixedProbe, Governor, GovernorConfig, Kind, Overrides, Plan, Policy, Probe, Scope, SystemInfo, Verdict, ENV_GUARD,
 };
 use serde_json::{json, Value};
@@ -339,7 +339,7 @@ fn verdicts_and_status_are_serde_types() {
 /// The real machine answers something sensible (no assertion on values the OS may not give).
 #[test]
 fn the_real_probe_runs() {
-    let gov = Governor::new(Arc::new(lain_eval::resources::SystemProbe), GovernorConfig::default(), None);
+    let gov = Governor::new(Arc::new(tachibana::resources::SystemProbe), GovernorConfig::default(), None);
     let s = gov.system();
     println!("system: {}", serde_json::to_string(&s).unwrap());
     if let (Some(total), Some(avail)) = (s.total_bytes, s.available_bytes) {
@@ -672,7 +672,7 @@ fn the_watcher_reserves_what_its_steps_hold() {
     probe.update(|s| s.available_bytes = Some(needed - 1));
     let err = call(&ctx, "watch", json!({"spec": spec("a.jsonl", full)})).unwrap_err();
     assert_eq!(guard::refusal(&err).unwrap_or_else(|| panic!("{err:#}")).shortfall_bytes, Some(1));
-    assert_eq!(lain_eval::watch::read_ledger(&dir.join("a.jsonl")).unwrap().0.len(), 2);
+    assert_eq!(tachibana::watch::read_ledger(&dir.join("a.jsonl")).unwrap().0.len(), 2);
     assert_eq!(ctx.governor.reserved_bytes(), 0);
     // the watcher loads outside the model cache
     assert!(call(&ctx, "models_loaded", json!({})).unwrap()["models"].as_array().unwrap().is_empty());
@@ -691,7 +691,7 @@ fn a_running_watcher_asks_export_by_export_and_waits_for_memory() {
     let exports = dir.join("exports");
     std::fs::create_dir_all(&exports).unwrap();
     let ledger = dir.join("ledger.jsonl");
-    let records = || lain_eval::watch::read_ledger(&ledger).unwrap().0;
+    let records = || tachibana::watch::read_ledger(&ledger).unwrap().0;
     let until = |what: &str, done: &dyn Fn() -> bool| {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !done() {
@@ -721,7 +721,7 @@ fn a_running_watcher_asks_export_by_export_and_waits_for_memory() {
     export("tiny-moe", &exports.join("step-2"));
     until("the second export to be recorded", &|| records().len() == 2);
     until("its reservation to be released", &|| ctx.governor.reserved_bytes() == 0);
-    assert!(records()[1].steps.iter().any(|s| s.step == "diff" && s.status != lain_eval::watch::StepStatus::Skipped), "{:?}", records()[1].steps);
+    assert!(records()[1].steps.iter().any(|s| s.step == "diff" && s.status != tachibana::watch::StepStatus::Skipped), "{:?}", records()[1].steps);
     // the watcher never used the model cache
     assert!(call(&ctx, "models_loaded", json!({})).unwrap()["models"].as_array().unwrap().is_empty());
 
@@ -745,7 +745,7 @@ fn what_if_and_capture_show_under_their_own_kind_in_resources() {
     let (r, seen) = kinds_while_running(&ctx, "precision_whatif", json!({"models": ["tiny-dense"], "spec": {"threads": 1, "quantizers": ["FP"], "bootstrap": {"resamples": 20}}}));
     assert!(r["report"].is_object());
     // one extra weight set for the one model
-    let extra = lain_eval::precision::whatif::extra_bytes(&Model::load(&tiny("tiny-dense")).unwrap()) as u64;
+    let extra = tachibana::precision::whatif::extra_bytes(&Model::load(&tiny("tiny-dense")).unwrap()) as u64;
     assert!(extra > 0);
     assert_eq!(seen["what_if"], json!({"count": 1, "bytes": extra, "pending_bytes": extra, "resident_bytes": 0}), "{seen:?}");
     assert!(!seen.contains_key("capture"));
@@ -893,8 +893,8 @@ fn preflight_plans_the_adapter_a_call_names_as_the_load_admits_it() {
 /// not fit is refused by name before a token is stepped.
 #[test]
 fn trace_ops_and_latent_capture_reserve_their_activation_buffers() {
-    use lain_eval::ops::interp_ops as io;
-    use lain_eval::{latent, trace};
+    use tachibana::ops::interp_ops as io;
+    use tachibana::{latent, trace};
     let (probe, ctx) = ctx_on(8 * GIB);
     let model = Arc::new(Model::load(&tiny("tiny-moe")).unwrap());
     let toks: Vec<u32> = (0..12).map(|i| 40 + i * 3).collect();
@@ -1135,12 +1135,12 @@ fn warnings_go_to_the_sink_that_is_set() {
 
 // ---- G2: measured peak RSS of real runs against what is reserved --------------------------------
 
-/// Runs `lain-eval-tui call <op> <args>` in a child process under `/usr/bin/time` and
+/// Runs `tachibana call <op> <args>` in a child process under `/usr/bin/time` and
 /// returns its peak resident set size in bytes and its stdout. `None` when the platform's
 /// `time` cannot tell.
 fn child_peak_rss(root: &Path, op: &str, a: &Value) -> Option<(u64, String)> {
     let flag = if cfg!(target_os = "macos") { "-l" } else { "-v" };
-    let out = std::process::Command::new("/usr/bin/time").arg(flag).arg(env!("CARGO_BIN_EXE_lain-eval-tui")).arg("--root").arg(root).args(["call", op]).arg(a.to_string()).output().ok()?;
+    let out = std::process::Command::new("/usr/bin/time").arg(flag).arg(env!("CARGO_BIN_EXE_tachibana")).arg("--root").arg(root).args(["call", op]).arg(a.to_string()).output().ok()?;
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{op} failed: {err}");
     // macOS: "<bytes>  maximum resident set size"; GNU time: "Maximum resident set size (kbytes): <n>"
@@ -1156,7 +1156,7 @@ fn child_peak_rss(root: &Path, op: &str, a: &Value) -> Option<(u64, String)> {
 }
 
 fn child_json(root: &Path, op: &str, a: &Value) -> Value {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lain-eval-tui")).arg("--root").arg(root).args(["call", op]).arg(a.to_string()).output().unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_tachibana")).arg("--root").arg(root).args(["call", op]).arg(a.to_string()).output().unwrap();
     assert!(out.status.success(), "{op} failed: {}", String::from_utf8_lossy(&out.stderr));
     serde_json::from_slice(&out.stdout).unwrap()
 }

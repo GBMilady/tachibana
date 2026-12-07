@@ -465,7 +465,7 @@ pub fn run_soft_tok(models: &[BulkModel], ds: &Dataset, spec: &SoftSpec, tokeniz
             .collect();
         let m = SoftManifest {
             schema: SCHEMA,
-            tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+            tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
             state,
             label: &spec.label,
             spec,

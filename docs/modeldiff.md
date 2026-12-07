@@ -1,4 +1,4 @@
-# Model diff (`lain_eval::modeldiff`)
+# Model diff (`tachibana::modeldiff`)
 
 "What changed between these two exports." A base export is compared with any number of
 others, one pair each.
@@ -7,7 +7,7 @@ It is the `model_diff` operation ([mcp.md](mcp.md)): a job op of the CLI, the MC
 and the TUI's lab view.
 
 ```bash
-lain-eval-tui model_diff --spec '{"base": "exports/step-1000", "others": ["exports/step-2000"]}' \
+tachibana model_diff --spec '{"base": "exports/step-1000", "others": ["exports/step-2000"]}' \
   --probe-dataset '{"kind": "builtin"}' --json
 ```
 
@@ -23,7 +23,7 @@ lain-eval-tui model_diff --spec '{"base": "exports/step-1000", "others": ["expor
 The op and the library are the same code:
 
 ```rust
-use lain_eval::modeldiff::{self, BehaviourSpec, DiffSpec};
+use tachibana::modeldiff::{self, BehaviourSpec, DiffSpec};
 let mut spec = DiffSpec::new("exports/step-1000", vec!["exports/step-2000".into()]);
 spec.behaviour = Some(BehaviourSpec::new(modeldiff::probe_docs_from(&dataset)));   // optional
 let report = modeldiff::run(&spec, &cancel, &mut |progress| {})?;                   // None = cancelled

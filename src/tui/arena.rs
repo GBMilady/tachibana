@@ -6,10 +6,10 @@ use super::mouse::{Hit, Overlay, Scroll, SlotPart};
 use super::ui::{self, bold, fit, lp_color, panel, piece, rfit, sp, st, AMBER, BG, BLUE, BLUE_DIM, CRIMSON, CRIMSON_DIM, IVORY, IVORY_DIM, RULE};
 use super::{cache_has, App, JobKind, Pane, Tok, View};
 use crossterm::event::{KeyCode, KeyEvent};
-use lain_eval::model::QuantMode;
-use lain_eval::ops::{self, JobCtl};
-use lain_eval::registry::Entry;
-use lain_eval::resources::human;
+use tachibana::model::QuantMode;
+use tachibana::ops::{self, JobCtl};
+use tachibana::registry::Entry;
+use tachibana::resources::human;
 use serde_json::{json, Value};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -108,7 +108,7 @@ pub struct MemWarn {
 /// The ask-first budget of the arena, on top of the memory governor: returns the numbers
 /// when the estimate exceeds `limit`, `None` when the run may start. The estimate is 2x the
 /// size of `model.safetensors` (FP32 plus the dequantized QAT copy) for each distinct model
-/// not yet loaded. It is off unless `LAIN_EVAL_MEM_LIMIT_MB` (or `App::mem_limit`) sets a
+/// not yet loaded. It is off unless `TACHIBANA_MEM_LIMIT_MB` (or `App::mem_limit`) sets a
 /// budget; whether a run fits the machine is the governor's call (`resources_preflight`
 /// before the run, `Ctx::load_with` for every load), and the dialog's answers set the
 /// governor's scopes (`App::mem_choose`).
@@ -128,9 +128,9 @@ pub fn mem_preflight(models: &[MemItem], limit: u64) -> Option<MemCheck> {
     (need > limit).then_some(MemCheck { need, limit, items })
 }
 
-/// The ask-first budget: `LAIN_EVAL_MEM_LIMIT_MB`, else none (the governor decides).
+/// The ask-first budget: `TACHIBANA_MEM_LIMIT_MB`, else none (the governor decides).
 pub fn default_mem_limit() -> u64 {
-    match std::env::var("LAIN_EVAL_MEM_LIMIT_MB").ok().and_then(|v| v.parse::<u64>().ok()) {
+    match std::env::var("TACHIBANA_MEM_LIMIT_MB").ok().and_then(|v| v.parse::<u64>().ok()) {
         Some(mb) => mb.saturating_mul(1 << 20),
         None => u64::MAX,
     }
@@ -524,7 +524,7 @@ impl App {
             MemPending::Lab { op, mut args } => {
                 if scope == MemScope::Run {
                     if let Some(o) = args.as_object_mut() {
-                        o.insert(lain_eval::resources::OVERRIDE_FIELD.into(), json!("off"));
+                        o.insert(tachibana::resources::OVERRIDE_FIELD.into(), json!("off"));
                     }
                 }
                 if let Some(op) = ops::find_op(op) {

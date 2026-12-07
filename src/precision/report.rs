@@ -161,7 +161,7 @@ pub fn run(models: &[(Entry, Arc<Model>)], datasets: &[Dataset], spec: &Precisio
     let gates = matrix.iter().flat_map(|m| m.cells.iter()).map(|c| GateRow { model_id: c.model_id.clone(), dataset: c.dataset.clone(), top_k: c.top_k, gate: c.gate_qat.clone() }).collect();
     Ok(Some(PrecisionReport {
         schema: SCHEMA.into(),
-        tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
         generated_utc: utc_now().0,
         spec: spec.clone(),
         models: models.iter().map(|(e, m)| summarize(e, m)).collect(),

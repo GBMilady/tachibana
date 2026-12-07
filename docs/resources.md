@@ -1,4 +1,4 @@
-# Memory governor (`lain_eval::resources`)
+# Memory governor (`tachibana::resources`)
 
 There is no limit on how many models are loaded or run in parallel. Before anything is
 loaded, opened or queued, the caller asks the governor whether the bytes it needs fit in what
@@ -8,7 +8,7 @@ the numbers, one paragraph of explanation, and the ways to override.
 ## Using it
 
 ```rust
-use lain_eval::resources::{self, Kind, Overrides, Plan, Policy};
+use tachibana::resources::{self, Kind, Overrides, Plan, Policy};
 
 let gov = resources::global();                       // real machine, env read once
 let est = resources::estimate_model(&model_dir)?;    // config.json + safetensors header only
@@ -69,8 +69,8 @@ fits     = needed + reserved-but-pending + headroom <= available + release credi
 | `warn` | ok | warn | warn |
 | `off` | ok | ok | ok |
 
-- Headroom: the larger of 2 GiB and 10 % of RAM, or `LAIN_EVAL_MEM_HEADROOM_MB`.
-- Safety factor on estimates: 1.10, or `LAIN_EVAL_MEM_SAFETY`.
+- Headroom: the larger of 2 GiB and 10 % of RAM, or `TACHIBANA_MEM_HEADROOM_MB`.
+- Safety factor on estimates: 1.10, or `TACHIBANA_MEM_SAFETY`.
 - Per-worker overhead: 4 MiB.
 - Counts are never limited, only bytes. More worker threads than cores, swap already in use
   and OS memory pressure are reported in `advice` and never change the verdict.
@@ -111,11 +111,11 @@ The most specific scope that is set wins:
 | batch job | `Overrides::job`, `mem_guard` in the job spec | everything the job starts |
 | session | a `SessionScope` from `Governor::session(label)`, passed in `Overrides::session` | while the handle lives (MCP connection, chat session, TUI run) |
 | process | `Governor::set_process_policy` | until exit |
-| environment | `LAIN_EVAL_MEM_GUARD=off\|warn\|enforce`, read when the governor is created | the whole process; `off` disables the guard completely |
+| environment | `TACHIBANA_MEM_GUARD=off\|warn\|enforce`, read when the governor is created | the whole process; `off` disables the guard completely |
 | default | `enforce` | |
 
 A more specific scope can also turn the guard back on (`enforce` for one call under
-`LAIN_EVAL_MEM_GUARD=off`). A session handle with no policy set defers to the next scope.
+`TACHIBANA_MEM_GUARD=off`). A session handle with no policy set defers to the next scope.
 
 ## What is measured
 
@@ -216,7 +216,7 @@ when freed blocks are used again, so it is a lower bound.
 `measured_peak_rss_of_model_diff_and_a_watcher_step_is_within_the_plans_need` (skipped
 without the default models root; the last one also needs `/usr/bin/time`, and runs the
 built binary). `the_env_switch_is_honoured` is the only test that sets
-`LAIN_EVAL_MEM_GUARD`. The second half of the file runs the ops layer over a fake machine
+`TACHIBANA_MEM_GUARD`. The second half of the file runs the ops layer over a fake machine
 and the fixture root: what `model_diff` and the watcher reserve, the kinds `resources`
 shows, the adapter in a call's preflight plan, the captures the trace ops and
 `latent_capture` reserve, a cancel that lands during admission, and the warning sink.

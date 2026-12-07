@@ -1,4 +1,4 @@
-# Bulk output, distillation dumps and the prompt matrix (`lain_eval::bulk`)
+# Bulk output, distillation dumps and the prompt matrix (`tachibana::bulk`)
 
 Three library tools over the same grid, **sides x sampling settings x seeds**, where a side is
 a model under a variant (`{"quant": "n64" | "fp32", "top_k": int?}`):

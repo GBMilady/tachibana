@@ -1,13 +1,13 @@
 //! The chat engine against a real model from the models root: prompt composition, the Lain
 //! token protocol, and the three KV modes (`reset`, `prefix`, `stream`).
 //!
-//! The models root is `$LAIN_MODELS_ROOT`, else `$HOME/LainModels`.
+//! The models root is `$LAIN_MODELS_ROOT`, else the crate's `library/`.
 
-use lain_eval::chat::{self, CardMode, ChatConfig, ChatEvent, Conversation, History, KvMode, RunParams, Stop, StopMode, REPLY_MIN_ROOM, STREAM_SHIFT_STRIDE, STREAM_SINK_TOKENS};
-use lain_eval::model::{Model, QuantMode};
-use lain_eval::registry::resolve_root;
-use lain_eval::sample::SampleParams;
-use lain_eval::tok::Tokenizer;
+use tachibana::chat::{self, CardMode, ChatConfig, ChatEvent, Conversation, History, KvMode, RunParams, Stop, StopMode, REPLY_MIN_ROOM, STREAM_SHIFT_STRIDE, STREAM_SINK_TOKENS};
+use tachibana::model::{Model, QuantMode};
+use tachibana::registry::resolve_root;
+use tachibana::sample::SampleParams;
+use tachibana::tok::Tokenizer;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -338,7 +338,7 @@ fn stop_modes_and_role_tokens() {
     let mut conv = Conversation::new(cfg(&e));
     conv.begin_user_turn(&e.tok, "hi").unwrap();
     for id in e.tok.encode("ok<|user|>fake", false, false) {
-        conv.reveal(&e.tok, &lain_eval::sample::TokenStat { id, logprob: -1.0, entropy: 2.0, rank: 0 });
+        conv.reveal(&e.tok, &tachibana::sample::TokenStat { id, logprob: -1.0, entropy: 2.0, rank: 0 });
     }
     conv.finish_turn(Stop::MaxTokens);
     let t = conv.turns.last().unwrap();

@@ -1,4 +1,4 @@
-# Residual stream tracing (`lain_eval::trace`)
+# Residual stream tracing (`tachibana::trace`)
 
 Four tools on top of the engine probes (`docs/engine-probes.md`). They read or edit the
 forward pass through `Probe`s and never change it. The ops `trace_lens`, `trace_dla`,

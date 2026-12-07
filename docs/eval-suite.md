@@ -1,6 +1,6 @@
 # Eval suite v2
 
-`lain_eval::eval::{data, score, stats, suite, compare}`. The v1 suite (`eval::eval_variant`,
+`tachibana::eval::{data, score, stats, suite, compare}`. The v1 suite (`eval::eval_variant`,
 `eval::Report`) is unchanged and still drives the TUI's eval view and the `eval` op. v2 is
 the `suite` op (a job; `spec` is the `SuiteSpec`) and `suite_compare` ([mcp.md](mcp.md)),
 run from the CLI, the MCP server and the TUI's lab view.
@@ -64,7 +64,7 @@ Every source becomes token-id documents; scoring needs no tokenizer.
 ## Running it
 
 ```rust
-use lain_eval::eval::suite::{self, SuiteSpec};
+use tachibana::eval::suite::{self, SuiteSpec};
 
 let spec: SuiteSpec = serde_json::from_str(r#"{
   "datasets": [{"kind": "shards", "dir": "shards/lain16k", "windows": 64},
@@ -99,7 +99,7 @@ let report = suite::assemble(parts, &datasets, &spec, seconds);
 ## Comparing two runs (`eval::compare`)
 
 ```rust
-let c = lain_eval::eval::compare::compare_files(&old_report, &new_report, &CompareSpec::default())?;
+let c = tachibana::eval::compare::compare_files(&old_report, &new_report, &CompareSpec::default())?;
 if c.regressed { /* c.rows[i].regressed, .delta, .ci95, .method */ }
 ```
 

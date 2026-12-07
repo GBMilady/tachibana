@@ -1,21 +1,21 @@
-//! Flag records, the ledger and the training exports (`lain_eval::flag`), against a real
+//! Flag records, the ledger and the training exports (`tachibana::flag`), against a real
 //! model from the models root.
 //!
-//! The models root is `$LAIN_MODELS_ROOT`, else `$HOME/LainModels`; without one (or without
+//! The models root is `$LAIN_MODELS_ROOT`, else the crate's `library/`; without one (or without
 //! a tokenizer and a model in it) every test here that needs it prints a `SKIP(models-root)`
-//! line and passes without running, or fails under `LAIN_EVAL_REQUIRE_ROOT=1`. Everything
+//! line and passes without running, or fails under `TACHIBANA_REQUIRE_ROOT=1`. Everything
 //! is written under the system temp dir.
 
 mod common;
 
-use lain_eval::chat::session::{SessionFile, TokenFile};
-use lain_eval::chat::{self, ChatConfig, ChatEvent, Conversation, KvMode, RunParams, StopMode};
-use lain_eval::flag::export::{self, ExportSpec};
-use lain_eval::flag::{self, ArenaFlagRequest, ChatFlagRequest, FlagRecord, GenerationFlagRequest, GenerationInput, GenerationRecord, Label, Ledger, ListFilter, ModelRef, Scope, TurnRecord, Verdict};
-use lain_eval::model::{Model, QuantMode};
-use lain_eval::registry::resolve_root;
-use lain_eval::sample::{SampleParams, TokenStat};
-use lain_eval::tok::Tokenizer;
+use tachibana::chat::session::{SessionFile, TokenFile};
+use tachibana::chat::{self, ChatConfig, ChatEvent, Conversation, KvMode, RunParams, StopMode};
+use tachibana::flag::export::{self, ExportSpec};
+use tachibana::flag::{self, ArenaFlagRequest, ChatFlagRequest, FlagRecord, GenerationFlagRequest, GenerationInput, GenerationRecord, Label, Ledger, ListFilter, ModelRef, Scope, TurnRecord, Verdict};
+use tachibana::model::{Model, QuantMode};
+use tachibana::registry::resolve_root;
+use tachibana::sample::{SampleParams, TokenStat};
+use tachibana::tok::Tokenizer;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
@@ -200,7 +200,7 @@ fn a_turn_record_carries_what_training_needs() {
 
     // everything below is read back from the ledger
     let rec = flag::get(&dir, &receipt.flag.id).unwrap();
-    assert!(rec.tool.starts_with("lain-eval-tui ") && rec.source == "mcp" && rec.created_utc.ends_with('Z'), "{} {}", rec.tool, rec.created_utc);
+    assert!(rec.tool.starts_with("tachibana ") && rec.source == "mcp" && rec.created_utc.ends_with('Z'), "{} {}", rec.tool, rec.created_utc);
     assert_eq!(rec.verdict.tags, vec!["off_voice".to_string(), "loop".to_string()]);
     assert_eq!((rec.verdict.note.as_deref(), rec.verdict.rating), (Some("drifts"), Some(5.0)));
     assert_eq!(rec.model.as_ref(), Some(&model));
@@ -346,7 +346,7 @@ fn a_folded_prompt_keeps_only_whole_turns_in_the_window() {
     let e = env_or_skip!();
     let mut c = ChatConfig::for_model(&e.model.cfg);
     c.kv_mode = KvMode::Stream;
-    c.history = lain_eval::chat::History::All;
+    c.history = tachibana::chat::History::All;
     c.ctx_cap = 128;
     c.reply_cap = 32;
     let mut conv = Conversation::new(c);
@@ -485,7 +485,7 @@ fn corrections_and_regenerates_become_simpo_pairs() {
         assert_eq!(&p_ids, logged);
         for side in ["chosen", "rejected"] {
             let ids = e.tok.encode(p[side].as_str().unwrap(), false, true);
-            assert!(ids.len() >= 2 && ids[ids.len() - 2] == lain_eval::tok::END, "{side} ends in <|end|><|eos|>");
+            assert!(ids.len() >= 2 && ids[ids.len() - 2] == tachibana::tok::END, "{side} ends in <|end|><|eos|>");
         }
     }
 
@@ -912,9 +912,9 @@ fn a_ledger_with_adapters_keeps_them_in_every_export_file() {
 
 #[test]
 fn the_adapter_of_a_saved_turn_reads_back_from_its_log_line() {
-    use lain_eval::chat::{adapter_log_line, parse_adapter_log_line, reference_checked, AdapterRun};
-    use lain_eval::flag::{adapter_from_log, AdapterRef};
-    use lain_eval::lora::WeightFmt;
+    use tachibana::chat::{adapter_log_line, parse_adapter_log_line, reference_checked, AdapterRun};
+    use tachibana::flag::{adapter_from_log, AdapterRef};
+    use tachibana::lora::WeightFmt;
     let run = |name: &str, fmt: WeightFmt, scale: f32| AdapterRun { name: name.into(), path: "bank.lnlr".into(), sha256: "ab".repeat(32), source: "lnlr".into(), weight_fmt: fmt, rank: 4, alpha: 8.0, targets: vec!["q".into()], scale, payload_bytes: 64 };
     // the line holds what pins the adapter, whatever the name looks like
     for (name, fmt, scale) in [("tiny__tiny-l1", WeightFmt::Fp32, 1.0), ("wired (v2), final", WeightFmt::Int8, 0.5), ("a) (b", WeightFmt::Q4_0, 2.0), ("", WeightFmt::Fp32, 0.0)] {

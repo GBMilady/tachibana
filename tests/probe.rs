@@ -2,14 +2,14 @@
 //! site, the steering edits, and per-component quantization plans.
 //!
 //! Tiny fixtures are self-contained. The real-model fixture needs the models root
-//! (`$LAIN_MODELS_ROOT`, else `$HOME/LainModels`) and is skipped without it, with a
-//! `SKIP(models-root)` line per test, or fails the test under `LAIN_EVAL_REQUIRE_ROOT=1`.
+//! (`$LAIN_MODELS_ROOT`, else the crate's `library/`) and is skipped without it, with a
+//! `SKIP(models-root)` line per test, or fails the test under `TACHIBANA_REQUIRE_ROOT=1`.
 
 mod common;
 
-use lain_eval::model::{AnySite, Edit, EditOp, ExtSite, KvQuant, LayerQuant, Model, Probe, QuantGrid, QuantMode, QuantPlan, Requant, Session, Site, Trace, When};
-use lain_eval::quant::WeightQuant;
-use lain_eval::registry::resolve_root;
+use tachibana::model::{AnySite, Edit, EditOp, ExtSite, KvQuant, LayerQuant, Model, Probe, QuantGrid, QuantMode, QuantPlan, Requant, Session, Site, Trace, When};
+use tachibana::quant::WeightQuant;
+use tachibana::registry::resolve_root;
 use safetensors::{Dtype, SafeTensors};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1084,7 +1084,7 @@ fn site_labels_parse() {
             assert_eq!(AnySite::parse(&site.label()), Some(AnySite::Base(site)));
             assert_eq!(AnySite::from(site).label(), site.label());
             // the names the tools built on the first pass use
-            for name in [lain_eval::trace::site_name(site), lain_eval::steer::site_name(site), lain_eval::latent::site_name(site)] {
+            for name in [tachibana::trace::site_name(site), tachibana::steer::site_name(site), tachibana::latent::site_name(site)] {
                 assert_eq!(Site::parse(&name), Some(site), "{name}");
             }
             assert_eq!(ExtSite::parse(&site.label()), None);

@@ -809,10 +809,10 @@ impl App {
                     Hit::Hint(code, mods) => self.on_key(KeyEvent::new(code, mods)),
                     Hit::MenuButton => self.menu = if self.menu.is_some() { None } else { Some(0) },
                     Hit::FlagTurn { turn, good } => {
-                        let label = if good { lain_eval::flag::Label::Good } else { lain_eval::flag::Label::Bad };
-                        self.flag_chat(lain_eval::flag::Scope::Reply, Some(turn), lain_eval::flag::Verdict::new(label));
+                        let label = if good { tachibana::flag::Label::Good } else { tachibana::flag::Label::Bad };
+                        self.flag_chat(tachibana::flag::Scope::Reply, Some(turn), tachibana::flag::Verdict::new(label));
                     }
-                    Hit::FlagPane { good, .. } => self.flag_pane(if good { lain_eval::flag::Label::Good } else { lain_eval::flag::Label::Bad }),
+                    Hit::FlagPane { good, .. } => self.flag_pane(if good { tachibana::flag::Label::Good } else { tachibana::flag::Label::Bad }),
                     Hit::ArenaWin(i) => self.arena_pick(i),
                     Hit::FlagRow(_) => {}
                     Hit::Lab(_) | Hit::Backdrop(_) | Hit::OverlayBody(_) | Hit::MenuItem(_) | Hit::PaletteItem(_) | Hit::MemChoice(_) | Hit::CtxItem(_) | Hit::Scrollbar { .. } => {}

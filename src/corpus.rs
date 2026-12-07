@@ -933,7 +933,7 @@ pub fn run_detailed(spec: &StageSpec, tok: &Tokenizer, models: &[(String, Arc<Mo
 
     let mut report = StageReport {
         schema: SCHEMA.into(),
-        tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
         generated_utc: crate::eval::utc_now().0,
         dry_run: spec.dry_run,
         cancelled,

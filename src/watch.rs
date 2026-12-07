@@ -1092,7 +1092,7 @@ impl Runner<'_> {
             previous: previous_idx.map(|i| self.records[i].key.clone()),
             artifacts: Some(artifacts.display().to_string()),
             seconds: t0.elapsed().as_secs_f64(),
-            tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+            tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
         };
         write_atomic(&artifacts.join("record.json"), serde_json::to_string_pretty(&record)?.as_bytes())?;
         self.records.push(record.clone());
@@ -1240,7 +1240,7 @@ fn run_inner<'a>(spec: &WatchSpec, steps: &'a [Box<dyn GateStep + 'a>], admit: O
     cancelled |= cancel.load(Ordering::Relaxed) && !spec.once;
     Ok(WatchReport {
         schema: SCHEMA.into(),
-        tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
         generated_utc: crate::eval::utc_now().0,
         ledger: ledger.display().to_string(),
         artifacts_dir: artifacts.display().to_string(),

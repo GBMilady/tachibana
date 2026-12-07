@@ -622,7 +622,7 @@ pub fn run(model: &Arc<Model>, model_sha256: Option<&str>, docs: &[Doc], spec: &
         ids.push(b'\n');
     }
     write_atomic(&out_dir.join("docs.jsonl"), &ids)?;
-    let tool = format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION"));
+    let tool = format!("tachibana {}", env!("CARGO_PKG_VERSION"));
     let exact = spec.quant == QuantPlan::FP32;
     // the thread count is not part of what the store holds
     let mut stored_spec = spec.clone();
@@ -715,7 +715,7 @@ pub fn write_store(out_dir: &Path, model_id: &str, vocab_size: usize, stream_dim
     write_atomic(&out_dir.join("docs.jsonl"), &ids)?;
     let meta = StoreMeta {
         schema: STORE_SCHEMA.into(),
-        tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
         model_id: model_id.to_string(),
         model_sha256: None,
         quant,

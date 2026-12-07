@@ -10,7 +10,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_lain-eval-tui");
+const BIN: &str = env!("CARGO_BIN_EXE_tachibana");
 const MODERN: &str = "2026-07-28";
 
 fn root() -> String {
@@ -46,7 +46,7 @@ impl Client {
 
     /// As `start_env`, with flags before the `mcp` command.
     fn start_with(modern: bool, flags: &[&str], env: &[(&str, &str)]) -> Self {
-        let mut child = Command::new(BIN).args(["--root", &root()]).args(flags).arg("mcp").env_remove("LAIN_EVAL_MEM_GUARD").envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("spawn the mcp server");
+        let mut child = Command::new(BIN).args(["--root", &root()]).args(flags).arg("mcp").env_remove("TACHIBANA_MEM_GUARD").envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("spawn the mcp server");
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let (tx, rx) = channel();
@@ -185,13 +185,13 @@ fn modern_session_end_to_end() {
     assert!(res["supportedVersions"].as_array().unwrap().contains(&json!(MODERN)));
     assert!(res["capabilities"]["tools"].is_object());
     assert!(res["ttlMs"].is_number() && res["cacheScope"].is_string());
-    assert_eq!(res["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "lain-eval-tui");
+    assert_eq!(res["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "tachibana");
 
     // the tool list is the ops registry
     let l = c.request("tools/list", json!({}));
     let tools = l["result"]["tools"].as_array().unwrap().clone();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    let ops: Vec<&str> = lain_eval::ops::OPS.iter().map(|o| o.name).collect();
+    let ops: Vec<&str> = tachibana::ops::OPS.iter().map(|o| o.name).collect();
     assert_eq!(names, ops, "tools/list is generated from ops::OPS, in order");
     for t in &tools {
         assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
@@ -376,7 +376,7 @@ fn modern_session_end_to_end() {
         ("trace_dla", json!({"model": "tiny-moe", "text": "The Wired is"})),
         ("trace_attn", json!({"model": "tiny-dense", "text": "The Wired is"})),
         ("steer_fit", json!({"model": "tiny-dense", "pos_texts": ["The Wired is"], "neg_texts": ["Present day"], "spec": {"site": "resid_post.0", "quant": "fp32", "positions": {"kind": "last"}}})),
-        ("latent_neighbors", json!({"model": "tiny-dense", "spec": lain_eval::latent::neighbors::NeighborSpec { space: lain_eval::latent::neighbors::Space::Embedding { projected: false }, query: lain_eval::latent::neighbors::Query::Token { token: 5 }, metric: lain_eval::latent::neighbors::Metric::Cosine, k: 3, quant: lain_eval::model::QuantPlan::FP32, exclude_query: false }})),
+        ("latent_neighbors", json!({"model": "tiny-dense", "spec": tachibana::latent::neighbors::NeighborSpec { space: tachibana::latent::neighbors::Space::Embedding { projected: false }, query: tachibana::latent::neighbors::Query::Token { token: 5 }, metric: tachibana::latent::neighbors::Metric::Cosine, k: 3, quant: tachibana::model::QuantPlan::FP32, exclude_query: false }})),
         // Cart-LoRA: a run under an adapter, and token IDs scored as given
         ("generate", json!({"model": "tiny-dense", "prompt": "The Wired is", "max_tokens": 8, "seed": 5, "per_token": true, "adapter": lora_fixture("tiny__tiny-l1.int8.lnlr"), "adapter_scale": 1.5})),
         ("score", json!({"model": "tiny-dense", "ids": [22, 322, 137, 143, 224], "per_token": true, "adapter": lora_fixture("tiny__tiny-l1.fp32.lnlr")})),
@@ -405,11 +405,11 @@ fn legacy_handshake_is_still_served() {
     let res = &init["result"];
     assert_eq!(res["protocolVersion"], "2025-06-18");
     assert!(res["capabilities"]["tools"].is_object());
-    assert_eq!(res["serverInfo"]["name"], "lain-eval-tui");
+    assert_eq!(res["serverInfo"]["name"], "tachibana");
     c.write_line(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string());
     assert!(c.request("ping", json!({}))["result"].is_object());
     let l = c.request("tools/list", json!({}));
-    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), lain_eval::ops::OPS.len());
+    assert_eq!(l["result"]["tools"].as_array().unwrap().len(), tachibana::ops::OPS.len());
     let m = c.tool("models", json!({})).unwrap();
     assert_eq!(m["models"].as_array().unwrap().len(), 2);
     // an unknown legacy version negotiates down to one the server speaks
@@ -431,7 +431,7 @@ fn tool_error(c: &mut Client, name: &str, arguments: Value) -> Value {
 #[test]
 fn memory_guard_over_mcp_refuses_with_structured_content_and_each_scope_overrides() {
     // an absurd headroom makes every plan short of memory on any machine
-    let starved = [("LAIN_EVAL_MEM_HEADROOM_MB", "1000000000")];
+    let starved = [("TACHIBANA_MEM_HEADROOM_MB", "1000000000")];
     let gen = |model: &str| json!({"model": model, "prompt": "The Wired is", "max_tokens": 4, "seed": 1});
     let mut c = Client::start_env(true, &starved);
     // every tool takes mem_guard
@@ -488,7 +488,7 @@ fn memory_guard_over_mcp_refuses_with_structured_content_and_each_scope_override
     assert_eq!(c.close(), 0);
 
     // disabled completely: the variable in the server's env block
-    let mut c = Client::start_env(false, &[starved[0], ("LAIN_EVAL_MEM_GUARD", "off")]);
+    let mut c = Client::start_env(false, &[starved[0], ("TACHIBANA_MEM_GUARD", "off")]);
     c.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "tests", "version": "0"}}));
     assert_eq!(c.tool("generate", gen("tiny-dense")).unwrap()["generated"], 4);
     assert_eq!(c.tool("resources", json!({})).unwrap()["effective_scope"], "environment");
@@ -549,16 +549,16 @@ fn schemas_come_from_the_registry_and_flag_ops_write_only_to_a_given_ledger() {
     // every tool's inputSchema is the registry's schema for that op, unchanged
     let l = c.request("tools/list", json!({}));
     let tools = l["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), lain_eval::ops::OPS.len());
+    assert_eq!(tools.len(), tachibana::ops::OPS.len());
     assert_eq!(tools.len(), 72, "the count in README.md and docs/mcp.md (the_docs_list_every_operation_of_the_registry reads both)");
-    for (t, op) in tools.iter().zip(lain_eval::ops::OPS) {
+    for (t, op) in tools.iter().zip(tachibana::ops::OPS) {
         assert_eq!(t["name"], op.name);
         // (a job op also takes the server's own `wait_ms`)
         let mut schema = t["inputSchema"].clone();
-        if op.kind == lain_eval::ops::OpKind::Job {
+        if op.kind == tachibana::ops::OpKind::Job {
             assert!(schema["properties"].as_object_mut().unwrap().remove("wait_ms").is_some(), "{}", op.name);
         }
-        let want = lain_eval::ops::op_schema(op);
+        let want = tachibana::ops::op_schema(op);
         assert!(schema == want, "{}: tools/list is not the registry's schema: {:?}", op.name, first_diff(&schema, &want, ""));
         assert_eq!(t["inputSchema"]["additionalProperties"], false, "{}", op.name);
         assert!(t["inputSchema"]["properties"]["mem_guard"]["enum"].is_array(), "{}", op.name);
@@ -781,7 +781,7 @@ fn doc(path: &str) -> String {
 /// memory governor, or says a wrapped tool has no op.
 #[test]
 fn the_docs_list_every_operation_of_the_registry() {
-    use lain_eval::ops::{OpKind, OPS};
+    use tachibana::ops::{OpKind, OPS};
     let (mcp, readme) = (doc("docs/mcp.md"), doc("README.md"));
     // rows of the op tables: "| `name` | sync | ..." / "| `name` | job | ..."
     let mut rows: Vec<(String, &str)> = Vec::new();
@@ -826,7 +826,7 @@ fn the_docs_list_every_operation_of_the_registry() {
     assert!(texts.len() >= 19, "{}", texts.len());
     let everywhere = [
         "68 operations",
-        "LainModels/lain-eval-tui",
+        "LainModels",
         "The sessions of its views are not reserved",
         "not their KV caches",
         "does not go through `Ctx`",
@@ -863,7 +863,7 @@ fn the_instructions_mention_adapters_and_only_name_tools_that_exist() {
     }
     assert!(text.contains("`adapter`") && text.contains("`adapter_scale`") && text.contains("`reference_checked`"), "{text}");
     // every op-like name in backticks is an op, or an argument / field the text explains
-    let ops: Vec<&str> = lain_eval::ops::OPS.iter().map(|o| o.name).collect();
+    let ops: Vec<&str> = tachibana::ops::OPS.iter().map(|o| o.name).collect();
     let fields = ["models", "sides", "wait_ms", "state", "result", "out_dir", "spec", "report", "scripted_reply", "mem_guard", "adapter", "adapter_scale", "reference_checked"];
     for name in text.split('`').skip(1).step_by(2) {
         assert!(ops.contains(&name) || fields.contains(&name), "the instructions name `{name}`, which is neither an op nor a known argument");

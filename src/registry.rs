@@ -9,7 +9,14 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// `--root`, else `$LAIN_MODELS_ROOT`, else `$HOME/LainModels`.
+/// The directory inside the crate that holds the models root: `manifest.json`, `models/`,
+/// `tokenizers/`, `reference/`, `eval_prompts.json`.
+pub const LIBRARY_DIR: &str = "library";
+
+/// `--root`, else `$LAIN_MODELS_ROOT`, else the crate's `library/`: looked for in the working
+/// directory, then beside each directory above the running executable (so
+/// `target/release/tachibana` finds it from anywhere). When there is none, the answer is
+/// `library` relative to the working directory, and the caller reports that it is missing.
 pub fn resolve_root(flag: Option<&str>) -> Result<PathBuf> {
     if let Some(r) = flag {
         return Ok(expand_home(r));
@@ -19,8 +26,22 @@ pub fn resolve_root(flag: Option<&str>) -> Result<PathBuf> {
             return Ok(expand_home(&r));
         }
     }
-    let home = std::env::var("HOME").context("neither --root, LAIN_MODELS_ROOT nor HOME is set")?;
-    Ok(Path::new(&home).join("LainModels"))
+    let here = PathBuf::from(LIBRARY_DIR);
+    if is_models_root(&here) {
+        return Ok(here);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let exe = exe.canonicalize().unwrap_or(exe);
+        if let Some(found) = exe.ancestors().skip(1).map(|d| d.join(LIBRARY_DIR)).find(|d| is_models_root(d)) {
+            return Ok(found);
+        }
+    }
+    Ok(here)
+}
+
+/// A directory that has a manifest or a `models/` directory.
+fn is_models_root(dir: &Path) -> bool {
+    dir.join("manifest.json").is_file() || dir.join("models").is_dir()
 }
 
 pub fn expand_home(p: &str) -> PathBuf {

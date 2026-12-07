@@ -1,0 +1,34 @@
+{
+  "prompts": [
+    {
+      "id": "wired_intro",
+      "category": "Wired / Prose",
+      "mode": "complete",
+      "text": "The Wired is not merely a network of computers; it is a second layer of reality where"
+    },
+    {
+      "id": "n64_silicon",
+      "category": "Technical / Systems",
+      "mode": "complete",
+      "text": "On a 1996 Nintendo 64, the 62.5 MHz Reality Signal Processor streams quantized neural weights from RDRAM into 4 KB scratchpad memory because"
+    },
+    {
+      "id": "story_logic",
+      "category": "Coherence / Narrative",
+      "mode": "complete",
+      "text": "Late at night, the hum of the power lines outside the bedroom window grew louder. She opened the terminal and typed"
+    },
+    {
+      "id": "science_qa",
+      "category": "Knowledge / Factual",
+      "mode": "complete",
+      "text": "In computer architecture, the primary difference between static RAM (SRAM) and dynamic RAM (DRAM) is that"
+    },
+    {
+      "id": "lain_navi_chat",
+      "category": "Lain-at-NAVI (SFT / Zero-Shot)",
+      "mode": "chat",
+      "text": "<|sys|>You are Lain Iwakura speaking directly through your NAVI terminal.<|end|>\n<|user|>are you still awake? it's 3am.<|end|>\n<|lain|>"
+    }
+  ]
+}

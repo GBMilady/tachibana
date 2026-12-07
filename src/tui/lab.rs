@@ -14,9 +14,9 @@ use super::mouse::{Hit, InputBox, LabHit, Scroll};
 use super::ui::{self, bold, fit, panel, rfit, sp, st, AMBER, AMBER_DIM, BG, BLUE, BLUE_DIM, CRIMSON, IVORY, IVORY_DIM, RULE};
 use super::{App, Focus, LineEdit};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use lain_eval::ops::jobs::{Job, JobState};
-use lain_eval::ops::{self, guard, Ctx, JobCtl, OpDef, OpKind};
-use lain_eval::resources::{human, SessionScope};
+use tachibana::ops::jobs::{Job, JobState};
+use tachibana::ops::{self, guard, Ctx, JobCtl, OpDef, OpKind};
+use tachibana::resources::{human, SessionScope};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -172,7 +172,7 @@ impl Browser {
         let mut b = Browser { dir: root.to_path_buf(), entries: Vec::new(), sel: 0, hidden: false, target, error: None, root: root.to_path_buf() };
         let mut select: Option<String> = None;
         if !t.is_empty() {
-            let p = lain_eval::registry::expand_home(t);
+            let p = tachibana::registry::expand_home(t);
             // a relative path that does not start in the working directory is one under the root
             let here = p.components().next().map(|c| Path::new(c.as_os_str()).exists()).unwrap_or(false);
             let p = if p.is_relative() && !here { root.join(&p) } else { p };
@@ -384,7 +384,7 @@ pub fn complete_path(text: &str) -> Option<String> {
         Some(i) => (&text[..=i], &text[i + 1..]),
         None => ("", text),
     };
-    let base = if dir.is_empty() { PathBuf::from(".") } else { lain_eval::registry::expand_home(dir) };
+    let base = if dir.is_empty() { PathBuf::from(".") } else { tachibana::registry::expand_home(dir) };
     let mut names: Vec<String> = std::fs::read_dir(&base).ok()?.filter_map(|e| e.ok()).filter_map(|e| e.file_name().into_string().ok().map(|n| if e.path().is_dir() { format!("{n}/") } else { n })).filter(|n| n.starts_with(stem) && (!n.starts_with('.') || stem.starts_with('.'))).collect();
     names.sort();
     let first = names.first()?.clone();
@@ -583,7 +583,7 @@ impl App {
     }
 
     /// The status-bar toggle: the process policy, default -> off -> enforce -> default.
-    /// (`warn` is not in the cycle. It can be set through `LAIN_EVAL_MEM_GUARD`, the
+    /// (`warn` is not in the cycle. It can be set through `TACHIBANA_MEM_GUARD`, the
     /// `resources_policy` op or a call's `mem_guard`; its warnings are shown on the status
     /// line, see `App::warnings_drain`.)
     pub(super) fn mem_cycle(&mut self) {
@@ -850,7 +850,7 @@ impl App {
 
     /// Opens a result file, or the `result.json` of a job directory.
     pub(super) fn lab_open_path(&mut self, path: &str) {
-        let p = lain_eval::registry::expand_home(path.trim());
+        let p = tachibana::registry::expand_home(path.trim());
         let file = if p.is_dir() { p.join("result.json") } else { p };
         match read_json(&file) {
             Ok(v) => {
@@ -992,7 +992,7 @@ impl App {
     }
 
     fn lab_save_form(&mut self, path: &str) {
-        let p = lain_eval::registry::expand_home(path.trim());
+        let p = tachibana::registry::expand_home(path.trim());
         let text = serde_json::to_string_pretty(&self.lab.form.file()).unwrap_or_default();
         let r = p.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&p, text + "\n"));
         self.status = match r {
@@ -1002,7 +1002,7 @@ impl App {
     }
 
     pub(super) fn lab_load_form(&mut self, path: &str) {
-        let p = lain_eval::registry::expand_home(path.trim());
+        let p = tachibana::registry::expand_home(path.trim());
         let v = match read_json(&p) {
             Ok(v) => v,
             Err(e) => {
@@ -1924,7 +1924,7 @@ mod tests {
     use super::super::lab_render::Widget;
     use super::super::View;
     use super::*;
-    use lain_eval::resources::{FixedProbe, Governor, GovernorConfig};
+    use tachibana::resources::{FixedProbe, Governor, GovernorConfig};
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
     use ratatui::style::Color;
@@ -1938,7 +1938,7 @@ mod tests {
 
     fn tmp(name: &str) -> PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);
-        let d = std::env::temp_dir().join(format!("lain-eval-tui-lab-items-{}-{name}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let d = std::env::temp_dir().join(format!("tachibana-lab-items-{}-{name}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -1951,7 +1951,7 @@ mod tests {
         let cfg = GovernorConfig { headroom_bytes: Some(0), safety_factor: 1.0, worker_overhead_bytes: 0, probe_ttl_ms: 0, ..Default::default() };
         let mut a = App::with_ctx(Ctx::open_with(root, Governor::new(probe, cfg, None)).unwrap()).unwrap();
         // nothing here writes a report: a path under the temp directory that is never made
-        a.report_dir = std::env::temp_dir().join(format!("lain-eval-tui-lab-items-{}-reports-unused", std::process::id()));
+        a.report_dir = std::env::temp_dir().join(format!("tachibana-lab-items-{}-reports-unused", std::process::id()));
         key(&mut a, KeyCode::Char('5'));
         assert_eq!(a.view, View::Lab);
         a
@@ -1977,10 +1977,10 @@ mod tests {
         text_of(&frame(a, w, h))
     }
 
-    /// `LAIN_EVAL_SHOW=items cargo test --bin lain-eval-tui tui::lab::tests -- --nocapture`
+    /// `TACHIBANA_SHOW=items cargo test --bin tachibana tui::lab::tests -- --nocapture`
     /// prints the screens these tests assert on.
     fn show(a: &mut App, what: &str) {
-        if std::env::var("LAIN_EVAL_SHOW").map(|v| v == "items").unwrap_or(false) {
+        if std::env::var("TACHIBANA_SHOW").map(|v| v == "items").unwrap_or(false) {
             println!("---- {what}\n{}", screen(a, 124, 30));
         }
     }

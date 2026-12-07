@@ -1,42 +1,53 @@
-# lain-eval-tui
+# tachibana
 
-Native Rust TUI (and headless CLI) to feel, compare and evaluate the Lain64 N64 language
-models exported to a models root: `manifest.json`, `models/<id>/{config.json,model.safetensors,golden_check.json}`,
-`tokenizers/lain16k.tok`, `eval_prompts.json`. `reference/lain_model.py` there is the ground
-truth this engine ports.
+A model lab for the Lain64 N64 language models: a native Rust engine matched against the
+PyTorch reference, behind a ratatui TUI, a headless CLI and an MCP server. It is for feeling,
+comparing, evaluating and probing small transformer architectures that have to run on a
+Nintendo 64: quantisation, speed and memory on the console are first-class numbers here.
+
+The models it works on ship in [`library/`](library/), the models root: `manifest.json`,
+`models/<id>/{config.json,model.safetensors,golden_check.json}`, `tokenizers/lain16k.tok`,
+`eval_prompts.json`, and `reference/lain_model.py`, the ground truth this engine ports.
+`library/tools/export_to_safetensors.py` writes that layout from `.pt` checkpoints in
+`library/checkpoints/`, which are not part of the repository.
 
 ```bash
 cargo build --release
-./target/release/lain-eval-tui              # TUI
-./target/release/lain-eval-tui list
-./target/release/lain-eval-tui bench        # tok/s: median and spread, FP32 and N64-QAT
-./target/release/lain-eval-tui eval --file my.jsonl
-./target/release/lain-eval-tui gen --model <id> --qat --prompt "..."
-./target/release/lain-eval-tui chat --model <id> --script turns.txt   # headless multi-turn chat
-./target/release/lain-eval-tui verify       # every model against its golden_check.json
-./target/release/lain-eval-tui mcp          # MCP server on stdio, for agent harnesses
+./target/release/tachibana              # TUI
+./target/release/tachibana list
+./target/release/tachibana bench        # tok/s: median and spread, FP32 and N64-QAT
+./target/release/tachibana eval --file my.jsonl
+./target/release/tachibana gen --model <id> --qat --prompt "..."
+./target/release/tachibana chat --model <id> --script turns.txt   # headless multi-turn chat
+./target/release/tachibana verify       # every model against its golden_check.json
+./target/release/tachibana mcp          # MCP server on stdio, for agent harnesses
 cargo test                                  # parity against the PyTorch reference and the C runtime
 ```
 
-The models root is `--root`, else `$LAIN_MODELS_ROOT`, else `$HOME/LainModels`.
+The models root is `--root`, else `$LAIN_MODELS_ROOT`, else the crate's `library/` (found from
+the working directory or from the binary's own location).
+
+`make test` runs the whole suite and passes when nothing fails outside
+`tests/known-failures.txt` (one test, with the reason, is listed there); a plain
+`cargo test --no-fail-fast` shows that test red.
 
 Testing: a test that needs the real models root and finds no root, tokenizer or model prints
 `SKIP(models-root): <file>::<test>: <what is missing>` and passes; with
-`LAIN_EVAL_REQUIRE_ROOT=1` it fails instead, naming what is missing. Count a run's skips with
+`TACHIBANA_REQUIRE_ROOT=1` it fails instead, naming what is missing. Count a run's skips with
 `cargo test --no-fail-fast -- --nocapture | grep -c 'SKIP('` (other classes never fail).
 
 ## Headless: operations, JSON and MCP
 
-Every operation lives once, in `lain_eval::ops`, as a function from a JSON argument object
+Every operation lives once, in `tachibana::ops`, as a function from a JSON argument object
 to a JSON result object. The CLI and the MCP server are both shells over that registry, so
 a harness can run everything unattended and get the same objects either way. Full reference:
 [docs/mcp.md](docs/mcp.md).
 
 ```bash
-lain-eval-tui <op> [flags] [--json]           # any of the 72 operations (lain-eval-tui --help lists them)
-lain-eval-tui call <op> '<json arguments>'    # the same, with arguments as JSON
-lain-eval-tui call --batch FILE               # one {"op", "arguments", "mem_guard"?} per line, in one process
-lain-eval-tui mcp [--root DIR]                # every op as an MCP tool
+tachibana <op> [flags] [--json]           # any of the 72 operations (tachibana --help lists them)
+tachibana call <op> '<json arguments>'    # the same, with arguments as JSON
+tachibana call --batch FILE               # one {"op", "arguments", "mem_guard"?} per line, in one process
+tachibana mcp [--root DIR]                # every op as an MCP tool
 ```
 
 The 72 operations (one `OpDef` each in `ops::OPS`; `tools/list` and `--help` are generated
@@ -64,7 +75,7 @@ variants. Nothing caps how many models are loaded or how many jobs and chat sess
 at once: the only brake is the memory guard, which refuses an action that would not fit
 without swapping and says how to override it (`--mem-guard warn|off` on a call or a job,
 before the command for the whole run, `resources_policy` until exit, or
-`LAIN_EVAL_MEM_GUARD=off`). See [docs/resources-policy.md](docs/resources-policy.md).
+`TACHIBANA_MEM_GUARD=off`). See [docs/resources-policy.md](docs/resources-policy.md).
 The TUI is under the same governor: every view loads its models through it and has its
 KV caches on its books (see [The memory guard in the TUI](#the-memory-guard-in-the-tui)).
 
@@ -106,15 +117,15 @@ KV caches on its books (see [The memory guard in the TUI](#the-memory-guard-in-t
 - The MCP server speaks protocol revision 2026-07-28 (per-request metadata,
   `server/discover`) and still answers the `initialize` handshake of 2025-11-25 and earlier.
 
-Example `.mcp.json` entry. `command` is the built binary, `target/release/lain-eval-tui`
+Example `.mcp.json` entry. `command` is the built binary, `target/release/tachibana`
 under the crate directory after `cargo build --release`; give its absolute path, since an
 MCP client does not start the server from the crate directory:
 
 ```json
 {
   "mcpServers": {
-    "lain-eval": {
-      "command": "<crate directory>/target/release/lain-eval-tui",
+    "tachibana": {
+      "command": "<crate directory>/target/release/tachibana",
       "args": ["mcp"]
     }
   }
@@ -169,9 +180,9 @@ it scores. The status line shows `MEM <policy> · <reserved> / <available>`.
   `Esc` cancel.
 - `Ctrl-G` in the lab, or a click on `MEM`, walks the until-exit policy: default → off →
   enforce → default.
-- Under policy `warn` (`LAIN_EVAL_MEM_GUARD=warn`, or `mem_guard: "warn"` in a lab form) a
+- Under policy `warn` (`TACHIBANA_MEM_GUARD=warn`, or `mem_guard: "warn"` in a lab form) a
   run that does not fit goes ahead and the warning is shown on the status line.
-- `LAIN_EVAL_MEM_LIMIT_MB=<MiB>` adds an ask-first budget to the arena, apart from the
+- `TACHIBANA_MEM_LIMIT_MB=<MiB>` adds an ask-first budget to the arena, apart from the
   governor: an arena run that would load more than that (twice the size of
   `model.safetensors` for each model not yet loaded) raises the same dialog before the
   governor is asked. Unset, only the governor decides. It applies to the TUI's arena
@@ -179,7 +190,7 @@ it scores. The status line shows `MEM <policy> · <reserved> / <available>`.
 
 ## Chat and the Lain token protocol
 
-The chat view (`c`) and `lain-eval-tui chat` run a multi-turn Lain-at-NAVI conversation the
+The chat view (`c`) and `tachibana chat` run a multi-turn Lain-at-NAVI conversation the
 way the cartridge would, with the whole 32-token special set live:
 
 | IDs | Tokens | What happens here |

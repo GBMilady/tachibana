@@ -1,18 +1,18 @@
 //! Flagging from the TUI: one key (or a click) marks the last chat reply, a playground
 //! generation or an arena winner, and a dialog covers scope, tags, note, rating and a
-//! corrected reply. Everything goes to one ledger (`lain_eval::flag`), `<root>/flags` unless
+//! corrected reply. Everything goes to one ledger (`tachibana::flag`), `<root>/flags` unless
 //! changed in the dialog or the chat sidebar.
 
 use super::mouse::{Hit, Overlay};
 use super::ui::{bold, fit, panel, sp, st, AMBER, BG, BLUE, CRIMSON, IVORY, IVORY_DIM};
 use super::{App, Focus, LineEdit, View};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use lain_eval::chat::Turn;
-use lain_eval::flag::export::{self, ExportSpec};
-use lain_eval::flag::{self, ArenaFlagRequest, ChatFlagRequest, FlagReceipt, FlagRecord, GenerationFlagRequest, GenerationInput, GenerationRecord, Label, Ledger, Scope, Verdict};
-use lain_eval::gen::{GenParams, StopReason};
-use lain_eval::registry;
-use lain_eval::sample::TokenStat;
+use tachibana::chat::Turn;
+use tachibana::flag::export::{self, ExportSpec};
+use tachibana::flag::{self, ArenaFlagRequest, ChatFlagRequest, FlagReceipt, FlagRecord, GenerationFlagRequest, GenerationInput, GenerationRecord, Label, Ledger, Scope, Verdict};
+use tachibana::gen::{GenParams, StopReason};
+use tachibana::registry;
+use tachibana::sample::TokenStat;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -108,7 +108,7 @@ impl FlagUi {
         let dir = if cfg!(test) {
             // tests never write under the models root
             static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            std::env::temp_dir().join(format!("lain-eval-tui-flags-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+            std::env::temp_dir().join(format!("tachibana-flags-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
         } else {
             flag::default_dir(root)
         };

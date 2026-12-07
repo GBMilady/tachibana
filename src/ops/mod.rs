@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
-pub const TOOL_NAME: &str = "lain-eval-tui";
+pub const TOOL_NAME: &str = "tachibana";
 pub const TOOL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // ---- errors ------------------------------------------------------------------------------

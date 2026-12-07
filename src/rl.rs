@@ -962,7 +962,7 @@ pub fn run(policies: &[Policy], judges: &[Policy], tok: &Tokenizer, contexts: &[
         // mark the directory as this run's before any new shard lands
         let m = Manifest {
             schema: SCHEMA.into(),
-            tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+            tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
             generated_utc: crate::eval::utc_now().0,
             fingerprint: fp.clone(),
             complete: false,
@@ -1055,7 +1055,7 @@ pub fn run(policies: &[Policy], judges: &[Policy], tok: &Tokenizer, contexts: &[
     let rejected = build_rejected(&results, spec.rejected_below);
     let mut report = RlReport {
         schema: SCHEMA.into(),
-        tool: format!("lain-eval-tui {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("tachibana {}", env!("CARGO_PKG_VERSION")),
         generated_utc: crate::eval::utc_now().0,
         spec: spec.clone(),
         policies: labels.clone(),

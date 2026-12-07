@@ -1,4 +1,4 @@
-//! lain-eval: a native evaluation engine for the Lain64 N64 language models.
+//! tachibana: a native evaluation engine for the Lain64 N64 language models.
 //!
 //! `reference/lain_model.py` in the models root is the ground truth; `model` ports its
 //! forward pass, `quant` its fake-quantization, `tok` the LNKT v1 tokenizer.

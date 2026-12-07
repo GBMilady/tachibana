@@ -1,10 +1,10 @@
 # Operations, CLI and MCP server
 
-`lain_eval::ops` holds one implementation of every operation, as a function from a JSON
+`tachibana::ops` holds one implementation of every operation, as a function from a JSON
 argument object to a JSON result object. Two thin shells sit on it:
 
-- the CLI: `lain-eval-tui <op> [flags]`, `lain-eval-tui call <op> '<json>'`;
-- the MCP server: `lain-eval-tui mcp`, where every operation is a tool.
+- the CLI: `tachibana <op> [flags]`, `tachibana call <op> '<json>'`;
+- the MCP server: `tachibana mcp`, where every operation is a tool.
 
 Both read the registry `ops::OPS` (name, summary, kind, JSON Schema, run function), so a
 tool and its subcommand cannot drift apart. `tests/mcp.rs` checks that `call <op> --json`
@@ -13,24 +13,25 @@ prints the same object the MCP tool returns.
 ## Starting the server
 
 ```bash
-lain-eval-tui mcp [--root DIR]
+tachibana mcp [--root DIR]
 ```
 
 Transport: stdio, one JSON-RPC 2.0 message per line. Only protocol messages go to stdout;
 logs go to stderr. End of input cancels running work and the process exits 0.
 
 Example `.mcp.json` entry (the root is `--root`, else `$LAIN_MODELS_ROOT`, else
-`$HOME/LainModels`). `command` is the built binary: `target/release/lain-eval-tui` under
+the crate's `library/`). `command` is the built binary: `target/release/tachibana` under
 the crate directory after `cargo build --release`. Give its absolute path; an MCP client
-does not start the server from the crate directory:
+does not start the server from the crate directory. The server finds the crate's
+`library/` from the binary's own location; set `LAIN_MODELS_ROOT` in `env` for another root:
 
 ```json
 {
   "mcpServers": {
-    "lain-eval": {
-      "command": "<crate directory>/target/release/lain-eval-tui",
+    "tachibana": {
+      "command": "<crate directory>/target/release/tachibana",
       "args": ["mcp"],
-      "env": { "LAIN_MODELS_ROOT": "${HOME}/LainModels" }
+      "env": {}
     }
   }
 }
@@ -215,7 +216,7 @@ false because there is no fingerprint to compare.
 
 ### Flag and capture
 
-The ops over `lain_eval::flag` ([flag.md](flag.md)): mark something a model produced as
+The ops over `tachibana::flag` ([flag.md](flag.md)): mark something a model produced as
 good or bad, with everything training needs to use it, and export a ledger of such flags
 to the files the training side reads. Each returns the library object unchanged under
 `report`. **`ledger`** (the ledger directory, holding `flags.jsonl`) is required on every
@@ -250,7 +251,7 @@ handed to `flag_generation` explicitly: the server keeps no "last generation".
 
 ### Cart-LoRA adapters
 
-The ops over `lain_eval::lora` ([lora.md](lora.md) has the rules and what is verified). An
+The ops over `tachibana::lora` ([lora.md](lora.md) has the rules and what is verified). An
 adapter is a file: an LNLR v1 image (FP32, INT8 or Q4_0 payload) or a safetensors LoRA
 state dict. Its canonical path is its key. An `adapter` argument on `generate`, `score`,
 `compare`, `chat_open` or `chat_edit {op: "set_adapter"}` names such a file; one that is
@@ -388,7 +389,7 @@ is in [resources-policy.md](resources-policy.md); in short:
 - **Overrides**, most specific first: `mem_guard` on a call; `mem_guard` on a job op (stored
   on the job, shown by `job_status`); `resources_policy {scope: "session"}` for this
   connection, or `chat_open {mem_guard}` for one chat session; `resources_policy {scope:
-  "process"}` until the server exits; `LAIN_EVAL_MEM_GUARD=warn|off` in the server's `env`
+  "process"}` until the server exits; `TACHIBANA_MEM_GUARD=warn|off` in the server's `env`
   block. `warn` runs and adds `resource_warning` to the result.
 - `resources` shows the books; `resources_preflight` asks without doing.
 - Beside models and sessions, the books hold what an op keeps while it runs: the traces of
@@ -399,12 +400,12 @@ is in [resources-policy.md](resources-policy.md); in short:
 ## CLI
 
 ```bash
-lain-eval-tui models --json
-lain-eval-tui generate --model <id> --prompt "The Wired is" --max-tokens 64 --per-token --fp32
-lain-eval-tui call score '{"model": "<id>", "text": "…", "per_token": true}' --json
-lain-eval-tui eval --models <id> --out runs/eval            # human table; artifacts under runs/eval/<job_id>/
-lain-eval-tui bench --repeats 5 --prompt-tokens 16 --prompt-tokens 256 --json
-lain-eval-tui verify                                         # exit 1 when a variant misses
+tachibana models --json
+tachibana generate --model <id> --prompt "The Wired is" --max-tokens 64 --per-token --fp32
+tachibana call score '{"model": "<id>", "text": "…", "per_token": true}' --json
+tachibana eval --models <id> --out runs/eval            # human table; artifacts under runs/eval/<job_id>/
+tachibana bench --repeats 5 --prompt-tokens 16 --prompt-tokens 256 --json
+tachibana verify                                         # exit 1 when a variant misses
 ```
 
 Flags are the argument names (`--max-tokens`, `--per-token`, `--models A --models B`);
@@ -417,15 +418,15 @@ Flags are the argument names (`--max-tokens`, `--per-token`, `--models A --model
 it is the policy of the whole run. A wrapped tool takes its spec as JSON:
 
 ```bash
-lain-eval-tui suite --models <id> --spec '{"threads": 4}' --json
-lain-eval-tui trace_lens --model <id> --text "The Wired is" --spec '{"k": 5}' --json
-lain-eval-tui --mem-guard warn eval --models <id> --out runs/eval
-lain-eval-tui call --batch jobs.jsonl          # one {"op", "arguments", "mem_guard"?} per line
-lain-eval-tui precision_kv --models <id> --datasets '{"kind": "builtin"}'    # a tagged shape is JSON
-lain-eval-tui chat_flag --session-file s.json --scope reply --label bad --tags loop,flat
-lain-eval-tui flags_export --out runs/flags-export                           # ledger: <root>/flags
-lain-eval-tui adapter_load --path bank.lnlr --model <id> --json              # header, scratch fit, reference_checked
-lain-eval-tui generate --model <id> --prompt "The Wired is" --adapter bank.lnlr --adapter-scale 1.5 --json
+tachibana suite --models <id> --spec '{"threads": 4}' --json
+tachibana trace_lens --model <id> --text "The Wired is" --spec '{"k": 5}' --json
+tachibana --mem-guard warn eval --models <id> --out runs/eval
+tachibana call --batch jobs.jsonl          # one {"op", "arguments", "mem_guard"?} per line
+tachibana precision_kv --models <id> --datasets '{"kind": "builtin"}'    # a tagged shape is JSON
+tachibana chat_flag --session-file s.json --scope reply --label bad --tags loop,flat
+tachibana flags_export --out runs/flags-export                           # ledger: <root>/flags
+tachibana adapter_load --path bank.lnlr --model <id> --json              # header, scratch fit, reference_checked
+tachibana generate --model <id> --prompt "The Wired is" --adapter bank.lnlr --adapter-scale 1.5 --json
 ```
 
 One CLI call is one process, so an adapter is loaded for that call only; `call --batch`

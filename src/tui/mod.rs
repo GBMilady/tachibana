@@ -15,15 +15,15 @@ mod ui;
 use anyhow::{bail, Result};
 use crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
-use lain_eval::eval::{self, EvalPrompt, Report, VariantResult};
-use lain_eval::chat::ChatEvent;
-use lain_eval::gen::{self, GenEvent, GenParams, Side, StopReason};
-use lain_eval::model::{Model, QuantMode};
-use lain_eval::ops::{guard, Ctx, SessionHold};
-use lain_eval::resources::{Governor, Overrides, Policy, SessionScope};
-use lain_eval::registry::{self, Entry, Support};
-use lain_eval::sample::{SampleParams, TokenStat};
-use lain_eval::tok::{Tokenizer, Utf8Stream};
+use tachibana::eval::{self, EvalPrompt, Report, VariantResult};
+use tachibana::chat::ChatEvent;
+use tachibana::gen::{self, GenEvent, GenParams, Side, StopReason};
+use tachibana::model::{Model, QuantMode};
+use tachibana::ops::{guard, Ctx, SessionHold};
+use tachibana::resources::{Governor, Overrides, Policy, SessionScope};
+use tachibana::registry::{self, Entry, Support};
+use tachibana::sample::{SampleParams, TokenStat};
+use tachibana::tok::{Tokenizer, Utf8Stream};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -402,7 +402,7 @@ pub struct App {
     /// Rows the N-way summary is scrolled down.
     pub arena_sum_scroll: usize,
     /// An ask-first budget on top of the memory governor: bytes an arena run may load
-    /// before the dialog comes up (`LAIN_EVAL_MEM_LIMIT_MB`; unset: the governor decides).
+    /// before the dialog comes up (`TACHIBANA_MEM_LIMIT_MB`; unset: the governor decides).
     pub mem_limit: u64,
     /// "Run anyway" until the arena view is left: the arena scope's policy is off.
     pub mem_session_ok: bool,
@@ -464,7 +464,7 @@ impl App {
         // one governor per TUI run: its process scope is "until this TUI exits"
         let governor = if cfg!(test) {
             // tests never depend on how much memory the machine has free right now
-            Governor::new(Arc::new(lain_eval::resources::FixedProbe::machine(256 << 30, 192 << 30, 8)), Default::default(), None)
+            Governor::new(Arc::new(tachibana::resources::FixedProbe::machine(256 << 30, 192 << 30, 8)), Default::default(), None)
         } else {
             Governor::from_env()
         };
@@ -503,7 +503,7 @@ impl App {
             help: false,
             help_scroll: 0,
             menu: None,
-            mouse_capture: std::env::var("LAIN_EVAL_MOUSE").map(|v| v != "0").unwrap_or(true),
+            mouse_capture: std::env::var("TACHIBANA_MOUSE").map(|v| v != "0").unwrap_or(true),
             regions: std::cell::RefCell::new(mouse::Regions::default()),
             arena_table_back: 0,
             eval_detail_scroll: 0,
@@ -1436,14 +1436,14 @@ pub fn run(root: PathBuf) -> Result<()> {
 #[cfg(test)]
 mod tests {
     //! Drives the app headless (ratatui `TestBackend`) against the real models root.
-    //! `cargo test --bin lain-eval-tui -- --nocapture` prints the rendered screens.
+    //! `cargo test --bin tachibana -- --nocapture` prints the rendered screens.
     use super::*;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
     fn app() -> App {
         let mut a = App::new(registry::resolve_root(None).unwrap()).unwrap();
-        a.report_dir = std::env::temp_dir().join(format!("lain-eval-tui-test-{}", std::process::id()));
+        a.report_dir = std::env::temp_dir().join(format!("tachibana-test-{}", std::process::id()));
         a
     }
 
@@ -1670,8 +1670,8 @@ mod tests {
     // ---- chat view ----------------------------------------------------------------------
 
     use super::chat_view::Field;
-    use lain_eval::agent::{FLAG_MODEL, FLAG_PINNED, MOODS};
-    use lain_eval::chat::{CardMode, KvMode, Stop};
+    use tachibana::agent::{FLAG_MODEL, FLAG_PINNED, MOODS};
+    use tachibana::chat::{CardMode, KvMode, Stop};
 
     fn ctrl(app: &mut App, c: char) {
         app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
@@ -3285,7 +3285,7 @@ mod tests {
     // ---- flags -------------------------------------------------------------------------
 
     use super::flag_view::{Mark, R_CANCEL, R_CORRECTED, R_LABEL, R_LEDGER, R_SCOPE, R_TAGS};
-    use lain_eval::flag::{self, Label, Ledger, Scope};
+    use tachibana::flag::{self, Label, Ledger, Scope};
 
     fn flags(a: &App) -> Vec<flag::FlagRecord> {
         let loaded = Ledger::at(&a.flag.dir).load().unwrap();
@@ -3472,7 +3472,7 @@ mod tests {
 
         // the ledger can be moved (to another temp dir); Cancel and a click outside close
         let first = a.flag.dir.clone();
-        let other = std::env::temp_dir().join(format!("lain-eval-tui-flags-moved-{}", std::process::id()));
+        let other = std::env::temp_dir().join(format!("tachibana-flags-moved-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&other);
         fkey(&mut a, 7);
         click(&mut a, &Hit::FlagRow(R_LEDGER));
@@ -3627,8 +3627,8 @@ mod tests {
     use super::lab_form::{self, Form, Kind};
     use super::lab_render::{self, Widget};
     use super::mouse::LabHit;
-    use lain_eval::ops::{self, JobCtl};
-    use lain_eval::resources::{FixedProbe, GovernorConfig};
+    use tachibana::ops::{self, JobCtl};
+    use tachibana::resources::{FixedProbe, GovernorConfig};
     use serde_json::{json, Value};
 
     const GIB: u64 = 1 << 30;
@@ -3641,7 +3641,7 @@ mod tests {
 
     fn lab_tmp(name: &str) -> PathBuf {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let d = std::env::temp_dir().join(format!("lain-eval-tui-lab-{}-{name}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let d = std::env::temp_dir().join(format!("tachibana-lab-{}-{name}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -4077,9 +4077,9 @@ mod tests {
     /// One fixture result per schema an adapter claims, each produced by the op itself on
     /// the hermetic root: (the report's schema, the result, the arguments).
     fn lab_fixtures(a: &App, dir: &std::path::Path) -> Vec<(String, Value, Value)> {
-        use lain_eval::latent::{direction, neighbors};
-        use lain_eval::steer::vector::{ApplySpec, FitSpec, Positions, SweepSpec};
-        use lain_eval::steer::{GenSpec, Quant};
+        use tachibana::latent::{direction, neighbors};
+        use tachibana::steer::vector::{ApplySpec, FitSpec, Positions, SweepSpec};
+        use tachibana::steer::{GenSpec, Quant};
         let ctx = &a.ctx;
         let toks = |t: &str| ctx.tok.encode(t, true, false);
         let texts = [TEXT_A, TEXT_B, "People say the network is only a medium"];
@@ -4120,9 +4120,9 @@ mod tests {
         run("latent_capture", json!({"model": "tiny-dense", "texts": texts, "spec": {"sites": ["embed", "resid_post.0"], "positions": "all", "threads": 2, "covariance": true}, "out_dir": store}));
         run("latent_stats", json!({"store": store}));
         run("latent_project", json!({"store": store, "spec": {"site": "resid_post.0", "components": 2, "points": 8, "seed": 1}}));
-        let ns = neighbors::NeighborSpec { space: neighbors::Space::Embedding { projected: false }, query: neighbors::Query::Token { token: 5 }, metric: neighbors::Metric::Cosine, k: 4, quant: lain_eval::model::QuantPlan::FP32, exclude_query: true };
+        let ns = neighbors::NeighborSpec { space: neighbors::Space::Embedding { projected: false }, query: neighbors::Query::Token { token: 5 }, metric: neighbors::Metric::Cosine, k: 4, quant: tachibana::model::QuantPlan::FP32, exclude_query: true };
         run("latent_neighbors", json!({"model": "tiny-dense", "spec": ns}));
-        let ds = direction::DirectionSpec { space: neighbors::Space::Store { site: "resid_post.0".into() }, terms: vec![direction::Term::Row { row: 1, weight: 1.0 }, direction::Term::Mean { weight: -1.0 }], metric: neighbors::Metric::Cosine, k: 2, lens_top: 4, hist_bins: 4, quant: lain_eval::model::QuantPlan::FP32, write_vector: None, label: None };
+        let ds = direction::DirectionSpec { space: neighbors::Space::Store { site: "resid_post.0".into() }, terms: vec![direction::Term::Row { row: 1, weight: 1.0 }, direction::Term::Mean { weight: -1.0 }], metric: neighbors::Metric::Cosine, k: 2, lens_top: 4, hist_bins: 4, quant: tachibana::model::QuantPlan::FP32, write_vector: None, label: None };
         run("latent_direction", json!({"model": "tiny-dense", "store": store, "spec": ds}));
         out
     }
@@ -4164,8 +4164,8 @@ mod tests {
             }
             a.lab_show(schema.to_string(), value.clone(), Some(args.clone()));
             let text = screen(&mut a, W, H);
-            if std::env::var("LAIN_EVAL_SHOW").map(|v| schema.contains(&v)).unwrap_or(false) {
-                // `LAIN_EVAL_SHOW=trace-lens cargo test --bin lain-eval-tui lab_renderers -- --nocapture`
+            if std::env::var("TACHIBANA_SHOW").map(|v| schema.contains(&v)).unwrap_or(false) {
+                // `TACHIBANA_SHOW=trace-lens cargo test --bin tachibana lab_renderers -- --nocapture`
                 for i in 0..names.len().saturating_sub(1) {
                     a.lab.result.as_mut().unwrap().set_tab(i);
                     println!("{}", screen(&mut a, 124, 26).lines().map(|l| l.chars().skip(63).collect::<String>()).collect::<Vec<_>>().join("\n"));
@@ -4556,7 +4556,7 @@ mod tests {
     /// What one session of a model costs at a context cap (0: its own context length).
     fn session_bytes(a: &App, id: &str, cap: usize) -> u64 {
         let cfg = a.entry(id).and_then(|e| e.cfg.as_ref()).unwrap();
-        lain_eval::resources::estimate_session(cfg, if cap == 0 { cfg.seq_len } else { cap }).total_bytes
+        tachibana::resources::estimate_session(cfg, if cap == 0 { cfg.seq_len } else { cap }).total_bytes
     }
 
     fn select_model(a: &mut App, id: &str) {
@@ -4569,7 +4569,7 @@ mod tests {
     /// cap, and the books, as they were.
     #[test]
     fn chat_session_is_reserved_at_its_cap_and_a_refused_raise_changes_nothing() {
-        use lain_eval::chat::CTX_PRESETS;
+        use tachibana::chat::CTX_PRESETS;
         let (probe, mut a) = lab_app(64 * GIB);
         let free = |n: u64| probe.update(|i| i.available_bytes = Some(n));
         let step_cap = |a: &mut App, right: bool| {
@@ -4587,7 +4587,7 @@ mod tests {
         a.chat.conv.cfg.reply_cap = 32;
         let sized = |a: &App, id: &str| {
             let cfg = a.entry(id).and_then(|e| e.cfg.clone()).unwrap();
-            move |cap: usize| lain_eval::resources::estimate_session(&cfg, cap).total_bytes
+            move |cap: usize| tachibana::resources::estimate_session(&cfg, cap).total_bytes
         };
         let (dense, moe) = (sized(&a, "tiny-dense"), sized(&a, "tiny-moe"));
         let cap0 = a.chat.conv.cfg.ctx_cap;
@@ -4959,7 +4959,7 @@ mod tests {
     fn a_warning_is_one_readable_status_line() {
         let probe = Arc::new(FixedProbe::machine(64 * GIB, 1 << 20, 8));
         let gov = Governor::new(probe.clone(), GovernorConfig::default(), Some(Policy::Warn));
-        let plan = lain_eval::resources::Plan::new("load tiny-dense").item(lain_eval::resources::Kind::Model, "tiny-dense", 3 * GIB);
+        let plan = tachibana::resources::Plan::new("load tiny-dense").item(tachibana::resources::Kind::Model, "tiny-dense", 3 * GIB);
         let v = gov.preflight(&plan, &Overrides::none());
         assert!(v.is_warn(), "{}", v.message());
         let line = warning_line(v.message());
