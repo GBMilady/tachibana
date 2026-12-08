@@ -6,7 +6,8 @@ how many chat sessions and RL environments are open. The only brake is the memor
 is opened or a job starts, the governor is asked whether the memory it needs is there
 without swapping. If it is not, the action is refused with the numbers and the ways to go
 ahead anyway. The check can be overridden for one call, for one batch job, for one session,
-until the process exits, or switched off completely.
+until the process exits, by an environment variable, or in the saved settings and their
+profiles.
 
 CPU is never a reason to refuse. When more worker threads are active than the machine has
 cores, results say `oversubscribed: true` and `bench` says `contended: true`; nothing is
@@ -64,7 +65,8 @@ held back. Use `bench {exclusive: true}` to make a benchmark wait for a quiet ma
   worker and a buffer).
 - A chat session's reservation always matches its context cap. Raising the cap is an
   admission like any other, under the overrides in force for the call (`mem_guard`, then
-  the chat session's own policy, then the connection's, the process's, the environment's):
+  the chat session's own policy, then the connection's, the process's, the environment's,
+  the settings'):
   refused, it leaves the session, its cap and its reservation as they were; under `warn`
   it goes ahead with `resource_warning`. Lowering the cap needs no room and releases at
   once.
@@ -118,7 +120,10 @@ runs) or finds it running; `running` is never reported after `cancelled`.
 The CLI runs a job op inline; it is admitted with the same plan, and refused the same way.
 
 Threads: an op that takes `threads` / `workers` and is not given one gets
-`cores / running jobs` (at least 1). Results do not depend on the thread count.
+`cores / running jobs` (at least 1), unless the setting `threads.default` says otherwise
+for a run that reads settings: `all` is every core, a number is that many, `auto` is the
+rule above ([settings.md](settings.md)). `resources` shows the count in force as
+`default_threads`. Results do not depend on the thread count.
 `suite {parallel_models: N}` scores N models at once and shares its thread setting among
 them (`threads / N`, at least one each). With `spec.threads` given, that is no more than
 the job reserved (one session per model and thread, and the workers); left out, the job
@@ -151,7 +156,9 @@ A refusal is a result, not a crash (the numbers below are an illustration):
 
 `resources` shows the machine probe, every reservation, the policy in force and where it
 comes from. `resources_preflight {op, arguments}` says what the governor would answer to a
-call, without loading or reserving anything. Its plan is `guard::plan_for`, the one a job
+call, without loading or reserving anything. In a run that reads settings the arguments
+are first filled as the call itself would be ([settings.md](settings.md)), so the plan is
+the plan of the call that would run. Its plan is `guard::plan_for`, the one a job
 is admitted with: every model the arguments name, one session per model and worker thread,
 the threads, and every adapter file they name (`adapter`, on the call or on a side;
 `adapter_load`'s `path`; `chat_edit {op: "set_adapter"}`), each as its load would ask for
@@ -165,12 +172,12 @@ preflight that says `ok` is not a promise: a load can still be refused for its b
 an op for its captures. In the other direction, the plan adds up at once what a sync op
 asks for step by step, each step with the earlier ones already on the books.
 
-## The five override scopes
+## The override scopes
 
 The most specific scope that is set wins, in either direction: an invocation can loosen a
 strict session, and it can enforce inside a process that is otherwise `off`
-(`Governor::effective_policy`: invocation, job, session, process, environment, default
-`enforce`).
+(`Governor::effective_policy`: invocation, job, session, process, environment, settings
+profile, saved settings, default `enforce`). There are seven scopes above the default.
 
 | Scope | CLI | MCP |
 |---|---|---|
@@ -178,17 +185,38 @@ strict session, and it can enforce inside a process that is otherwise `off`
 | **Batch job** | the same flag on a job op covers every load, session and worker the job starts; in `call --batch FILE` a `"mem_guard"` beside `"op"` covers that line | `mem_guard` on a job op is stored on the job, applied to everything it starts, and shown by `job_status` |
 | **Session** | `--mem-guard P` *before* the command: the whole run (one CLI process is one session; before `mcp` it is the starting policy of the connection) | `resources_policy {scope: "session", policy}` sets the policy of this connection; `chat_open {mem_guard}` / `chat_load {mem_guard}` give a chat session its own policy until `chat_close` (also `resources_policy {scope: "session", session_id, policy}`) |
 | **Until the process exits** | `{"op": "resources_policy", "arguments": {"scope": "process", "policy": "off"}}` as a line of `call --batch` | `resources_policy {scope: "process", policy}` |
-| **Disabled completely** | `TACHIBANA_MEM_GUARD=off` in the shell profile | the same variable in the server's `env` block in `.mcp.json` |
+| **Environment** | `TACHIBANA_MEM_GUARD=enforce\|warn\|off` in the shell profile | the same variable in the server's `env` block in `.mcp.json` |
+| **Settings profile** | `--profile NAME` before the command, when the profile sets `memory.policy` | `--profile NAME` in the server's `args` |
+| **Saved settings** | `--settings shared\|FILE` before the command, when the file's saved values set `memory.policy` | the same flag in the server's `args` |
 
 `policy` is `enforce`, `warn` or `off`; `clear` (or `null`) removes the override at that
-scope. There is no config file: the environment variable is the only persistent form.
+scope. The last three rows are the persistent forms. The environment variable applies to
+every run that sees it. The settings apply only to a run that reads them: the TUI reads
+its settings file by default, a headless run only when its command line says so
+([settings.md](settings.md)). They sit below the environment variable, so a variable set
+for one shell still wins over what is saved. `settings_set` refuses `memory.policy` and
+names `resources_policy`: the guard has one path for a session and one for a process.
+
+An assessment and `resources` name the scope that holds as `policy_scope` /
+`effective_scope`: `invocation`, `job`, `session`, `process`, `environment`, `profile`,
+`settings` or `default`. `resources` shows `status.policy.profile` or
+`status.policy.settings` only when a profile or the saved settings set the policy, so its
+output is unchanged for a run that reads no settings.
+
 `TACHIBANA_MEM_HEADROOM_MB` and `TACHIBANA_MEM_SAFETY` tune the headroom and the safety
-factor ([resources.md](resources.md)).
+factor ([resources.md](resources.md)). The settings `memory.headroom_mb` and
+`memory.safety` do the same for a run that reads settings, and apply where the variable is
+unset or does not parse.
+
+In the TUI the policy row of the Settings tab (Memory guard, Policy) is the saved value;
+the memory dialog's choices and `Ctrl-G` are the session and process scopes above it and
+are never saved ([tui.md](tui.md#the-memory-guard)).
 
 ### Where scopes coincide
 
 - A one-shot CLI call is an invocation, a session and a process at once: `--mem-guard off`
-  before or after the command, or `TACHIBANA_MEM_GUARD=off`, all let it run. They differ
+  before or after the command, `TACHIBANA_MEM_GUARD=off`, or a profile that sets
+  `memory.policy` to `off`, all let it run. They differ
   only in what is reported as `policy_scope`, and in `call --batch`, where the process
   outlives one line.
 - Over stdio one MCP connection is one server process, so the session scope and the

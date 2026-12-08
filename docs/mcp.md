@@ -13,11 +13,20 @@ prints the same object the MCP tool returns.
 ## Starting the server
 
 ```bash
-tachibana mcp [--root DIR]
+tachibana mcp [--root DIR] [--settings shared|FILE] [--profile NAME] [--settings-write]
 ```
 
 Transport: stdio, one JSON-RPC 2.0 message per line. Only protocol messages go to stdout;
 logs go to stderr. End of input cancels running work and the process exits 0.
+
+Started as `tachibana mcp`, the server reads no settings file: an argument a caller leaves
+out gets the operation's own default, on every machine. `--settings shared` (the user's
+settings file), `--settings FILE` and `--profile NAME` make it fill such arguments from
+saved settings or a profile, and every result that was filled says so
+([Every result](#every-result)). The flags go in the server's `args`, before or after
+`mcp`; no environment variable selects a file or a profile. `--settings-write` allows
+`settings_write` to write the settings file the TUI reads. The three modes, with a
+`.mcp.json` entry for each, are in [settings.md](settings.md#the-three-mcp-modes).
 
 Example `.mcp.json` entry (the root is `--root`, else `$LAIN_MODELS_ROOT`, else
 the crate's `library/`). `command` is the built binary: `target/release/tachibana` under
@@ -115,7 +124,8 @@ memory-governor reservation for its KV cache from `chat_open` to `chat_close`, s
 its context cap. `chat_edit {op: "set_config", args: {ctx_cap}}` re-sizes it: a raise asks
 the governor for the extra bytes like any admission (refused with `resource_refused`, or
 let through with `resource_warning`, under the same override scopes: `mem_guard` on the
-call, the chat session's own policy, the connection's, the process's, the environment's),
+call, the chat session's own policy, the connection's, the process's, the environment's,
+the settings' when the server reads any),
 and a refusal leaves the session and its cap as they were; lowering the cap releases the
 difference at once.
 
@@ -329,9 +339,29 @@ bytes, resident, holders}`.
   the wrapped library tools take no adapter. `adapter_route` reports; it attaches
   nothing, and no chat session routes per turn by itself.
 
-That is 72 operations: 18 from the first headless pass, 39 wrapped library tools, 6 for
-flag and capture, 5 for the governor and 4 for Cart-LoRA adapters. A new op is one `OpDef`
-line in `ops::OPS`, and `tools/list` and the CLI's `--help` follow from it.
+### Settings
+
+The ops over the settings ([settings.md](settings.md)): what this run reads, values for
+this connection only, and a settings file written at an explicit path.
+
+| Op | Kind | Arguments | Result (main fields) |
+|---|---|---|---|
+| `settings_get` | sync | none | `mode` (`builtin` / `shared` / `profile`), `profile`, `file`, `sha256`, `write_allowed`, `session`, `profiles`, `problems`, `settings [{key, name, group, type, range, default, scope, tip, value, source, from, read, settable, saved?, env?, flag?, fills?}]`, each with what its `type` adds: `minimum`, `maximum`, `step` (a number), `choices` (a choice), `words`, `only` (a word or a whole number), `default_place` (a directory) |
+| `settings_set` | sync | **`values`** (setting key to value; `null` clears), `scope?` (`"session"`) | `scope`, `set`, `cleared`, `session` |
+| `settings_write` | sync | **`path`**, `values?`, `profile?`, `extends?` (`builtin` / `shared`), `from?` (`"effective"`) | `path`, `sha256`, `created`, `written`, `removed`, `profile?`, `extends?` |
+
+- `settings_set` takes the settings a headless run reads. It refuses `memory.policy` and
+  names `resources_policy`, so the memory guard keeps one path; it refuses
+  `memory.headroom_mb`, `memory.safety` and `paths.models_root`, which configure the run
+  when it starts; and it refuses a setting only the TUI reads.
+- `settings_write` never picks a location: `path` is required. It updates an existing
+  settings file and refuses anything else at that path. The settings file the TUI reads is
+  refused unless the server was started with `--settings-write`.
+- Settings never change `tools/list`: the schemas and their defaults are the registry's.
+
+That is 75 operations: 18 from the first headless pass, 39 wrapped library tools, 6 for
+flag and capture, 5 for the governor, 4 for Cart-LoRA adapters and 3 for settings. A new op
+is one `OpDef` line in `ops::OPS`, and `tools/list` and the CLI's `--help` follow from it.
 
 `verify` is the `golden_check.json` comparison of `tests/parity.rs` as an operation
 (top-8 logit MAE < 1e-4, max error < 1e-3, identical argmax and top-5).
@@ -343,6 +373,15 @@ line in `ops::OPS`, and `tools/list` and the CLI's `--help` follow from it.
   `model_id`, `dir`, `weights_sha256`, `weights_bytes`.
 - A seed left out is drawn at random and always returned (`seed`, or `stats.seed` per chat
   turn), so any run can be replayed. Nothing else that affects results reads the clock.
+- `settings`, only when the run reads settings (`--settings`, `--profile`, or a
+  `settings_set` in this connection) and they changed something for this call:
+  `{mode, profile, file, sha256, applied}`, plus `session` (the names) when a value came
+  from `settings_set`. `applied` lists the arguments that were filled because the caller
+  left them out, under the argument's name and in its shape, and the settings in force
+  that are not arguments, by key (`threads.default`, `memory.policy`,
+  `memory.headroom_mb`, `memory.safety`, `paths.models_root`). An argument the caller gave
+  is not listed. A server started without those flags never adds the block: its results
+  are the same on every machine. See [settings.md](settings.md#what-a-result-reports).
 
 ### Jobs
 
@@ -390,7 +429,8 @@ is in [resources-policy.md](resources-policy.md); in short:
   on the job, shown by `job_status`); `resources_policy {scope: "session"}` for this
   connection, or `chat_open {mem_guard}` for one chat session; `resources_policy {scope:
   "process"}` until the server exits; `TACHIBANA_MEM_GUARD=warn|off` in the server's `env`
-  block. `warn` runs and adds `resource_warning` to the result.
+  block; then, for a server started with `--settings` or `--profile`, the profile's
+  `memory.policy` and the saved one. `warn` runs and adds `resource_warning` to the result.
 - `resources` shows the books; `resources_preflight` asks without doing.
 - Beside models and sessions, the books hold what an op keeps while it runs: the traces of
   `trace_lens`, `trace_dla`, `trace_attn` and `trace_patch` and the buffers of
@@ -415,7 +455,16 @@ Flags are the argument names (`--max-tokens`, `--per-token`, `--models A --model
 1 runtime failure, 2 usage error, 3 refused by the memory guard.
 
 `--mem-guard enforce|warn|off` after a command is that op's `mem_guard`; before the command
-it is the policy of the whole run. A wrapped tool takes its spec as JSON:
+it is the policy of the whole run. The settings flags (`--settings shared|FILE`,
+`--profile NAME`, `--no-settings`, `--settings-write`) also go before the command; without
+them a CLI call reads no settings file ([settings.md](settings.md#the-flags)):
+
+```bash
+tachibana --settings shared generate --model <id> --prompt "The Wired is" --json   # the result has a settings block
+tachibana --settings project.settings.json --profile agent-eval settings_get --json
+```
+
+A wrapped tool takes its spec as JSON:
 
 ```bash
 tachibana suite --models <id> --spec '{"threads": 4}' --json

@@ -535,6 +535,8 @@ pub fn resources_preflight(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
         return Err(bad("arguments must be an object"));
     }
     let inner = take_mem_guard(&mut arguments)?;
+    // the plan is for the call as it would run: with what this run's settings fill in
+    ctx.read_settings(|s| s.fill(op, &mut arguments));
     let mut ov = overrides_for(ctx, op, ctl, inner);
     if ov.session.is_none() {
         ov.session = current().session;

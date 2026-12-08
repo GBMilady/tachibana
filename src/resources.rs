@@ -12,7 +12,7 @@
 //! context cap ([`estimate_session`]).
 //!
 //! Policy is [`Policy::Enforce`] by default (an over-budget plan is refused). It can be
-//! changed at five scopes, the most specific one that is set wins:
+//! changed at seven scopes, the most specific one that is set wins:
 //!
 //! 1. the invocation (`Overrides::invocation`, a field on the request),
 //! 2. the batch job (`Overrides::job`, a field on the job spec, for everything the job starts),
@@ -21,7 +21,11 @@
 //! 4. the process (`Governor::set_process_policy`, until exit),
 //! 5. the environment (`TACHIBANA_MEM_GUARD=off|warn|enforce`, read when the governor is
 //!    created; `off` disables the guard completely unless a more specific scope turns it
-//!    back on).
+//!    back on),
+//! 6. the settings profile selected for the run, and
+//! 7. the saved settings, for a run that reads a settings file
+//!    (`Governor::apply_settings`: both sit below the environment and above the default,
+//!    as do the headroom and the safety factor a profile or the file sets).
 //!
 //! The governor only counts bytes. CPU oversubscription (more worker threads than cores) is
 //! reported as advice and never changes a verdict.
@@ -477,6 +481,10 @@ pub enum Scope {
     Session,
     Process,
     Environment,
+    /// The settings profile selected for the run.
+    Profile,
+    /// The saved settings, for a run that reads a settings file.
+    Settings,
     Default,
 }
 
@@ -488,6 +496,8 @@ impl Scope {
             Scope::Session => "the session",
             Scope::Process => "the process setting",
             Scope::Environment => "TACHIBANA_MEM_GUARD",
+            Scope::Profile => "the settings profile",
+            Scope::Settings => "the saved settings",
             Scope::Default => "the default",
         }
     }
@@ -779,14 +789,23 @@ impl Default for GovernorConfig {
 impl GovernorConfig {
     /// The default with `TACHIBANA_MEM_HEADROOM_MB` and `TACHIBANA_MEM_SAFETY` applied.
     pub fn from_env() -> Self {
+        Self::from_env_lookup(&|name| std::env::var(name).ok()).0
+    }
+
+    /// As `from_env`, from a lookup, and which of the two variables were set and readable
+    /// (headroom, safety): those outrank what the settings say (`Governor::apply_settings`).
+    pub fn from_env_lookup(env: &dyn Fn(&str) -> Option<String>) -> (Self, (bool, bool)) {
         let mut c = Self::default();
-        if let Some(mb) = std::env::var(ENV_HEADROOM_MB).ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+        let mut set = (false, false);
+        if let Some(mb) = env(ENV_HEADROOM_MB).and_then(|v| v.trim().parse::<u64>().ok()) {
             c.headroom_bytes = Some(mb * MIB);
+            set.0 = true;
         }
-        if let Some(f) = std::env::var(ENV_SAFETY).ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|f| f.is_finite() && *f > 0.0) {
+        if let Some(f) = env(ENV_SAFETY).and_then(|v| v.trim().parse::<f64>().ok()).filter(|f| f.is_finite() && *f > 0.0) {
             c.safety_factor = f;
+            set.1 = true;
         }
-        c
+        (c, set)
     }
     /// The larger of 2 GiB and 10 % of RAM unless fixed; the floor when RAM is unknown.
     pub fn headroom(&self, total: Option<u64>) -> u64 {
@@ -877,6 +896,11 @@ struct Inner {
     probe: Arc<dyn Probe>,
     cfg: Mutex<GovernorConfig>,
     env_policy: Option<Policy>,
+    /// Whether the environment fixed the headroom and the safety factor: the settings
+    /// then do not.
+    env_cfg: (bool, bool),
+    /// What a settings profile or the saved settings set (`apply_settings`).
+    settings: Mutex<SettingsLayer>,
     process_policy: Mutex<Option<Policy>>,
     state: Mutex<State>,
     scopes: Mutex<Vec<Weak<ScopeInner>>>,
@@ -1005,9 +1029,26 @@ pub struct SessionPolicy {
     pub policy: Option<Policy>,
 }
 
+/// What the settings layer hands the governor (`settings::Settings::governor_layer`): the
+/// policy a profile (`Scope::Profile`) or the saved settings (`Scope::Settings`) set, a
+/// fixed headroom in MiB and a safety factor. Each sits below the matching environment
+/// variable and above the built-in default.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SettingsLayer {
+    pub policy: Option<(Policy, Scope)>,
+    pub headroom_mb: Option<u64>,
+    pub safety: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PolicyStatus {
     pub default: Policy,
+    /// The policy of the settings profile selected for the run, when it sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Policy>,
+    /// The policy of the saved settings, for a run that reads a settings file that sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Policy>,
     pub environment: Option<Policy>,
     pub process: Option<Policy>,
     pub sessions: Vec<SessionPolicy>,
@@ -1058,17 +1099,29 @@ impl Governor {
 
     /// As `from_env`, with another probe.
     pub fn from_env_with(probe: Arc<dyn Probe>) -> Self {
-        let env = std::env::var(ENV_GUARD).ok().and_then(|v| Policy::parse(&v));
-        Self::new(probe, GovernorConfig::from_env(), env)
+        Self::from_env_lookup(probe, &|name| std::env::var(name).ok())
+    }
+
+    /// As `from_env_with`, with the environment as a lookup (a test passes its own).
+    pub fn from_env_lookup(probe: Arc<dyn Probe>, env: &dyn Fn(&str) -> Option<String>) -> Self {
+        let policy = env(ENV_GUARD).and_then(|v| Policy::parse(&v));
+        let (cfg, env_cfg) = GovernorConfig::from_env_lookup(env);
+        Self::build(probe, cfg, policy, env_cfg)
     }
 
     /// Everything explicit: no environment is read.
     pub fn new(probe: Arc<dyn Probe>, cfg: GovernorConfig, env_policy: Option<Policy>) -> Self {
+        Self::build(probe, cfg, env_policy, (false, false))
+    }
+
+    fn build(probe: Arc<dyn Probe>, cfg: GovernorConfig, env_policy: Option<Policy>, env_cfg: (bool, bool)) -> Self {
         Self {
             inner: Arc::new(Inner {
                 probe,
                 cfg: Mutex::new(cfg),
                 env_policy,
+                env_cfg,
+                settings: Mutex::new(SettingsLayer::default()),
                 process_policy: Mutex::new(None),
                 state: Mutex::new(State::default()),
                 scopes: Mutex::new(Vec::new()),
@@ -1078,8 +1131,38 @@ impl Governor {
         }
     }
 
+    /// The configuration in force: the one the governor was made with (or `set_config`
+    /// gave it), with the headroom and the safety factor of the settings layer laid over
+    /// it wherever the environment did not fix them.
     pub fn config(&self) -> GovernorConfig {
-        self.inner.cfg.lock().unwrap().clone()
+        let mut c = self.inner.cfg.lock().unwrap().clone();
+        let s = self.inner.settings.lock().unwrap();
+        if let (false, Some(mb)) = (self.inner.env_cfg.0, s.headroom_mb) {
+            c.headroom_bytes = Some(mb.saturating_mul(MIB));
+        }
+        if let (false, Some(f)) = (self.inner.env_cfg.1, s.safety.filter(|f| f.is_finite() && *f > 0.0)) {
+            c.safety_factor = f;
+        }
+        c
+    }
+
+    /// Sets what a settings profile or the saved settings say about the memory guard
+    /// (replacing what was set before; the default layer clears it). The policy applies
+    /// below the environment's; the headroom and the safety factor apply unless
+    /// `TACHIBANA_MEM_HEADROOM_MB` / `TACHIBANA_MEM_SAFETY` fixed them.
+    pub fn apply_settings(&self, layer: SettingsLayer) {
+        *self.inner.settings.lock().unwrap() = layer;
+    }
+
+    /// The settings layer as last applied.
+    pub fn settings_layer(&self) -> SettingsLayer {
+        self.inner.settings.lock().unwrap().clone()
+    }
+
+    /// Whether the environment fixed the headroom and the safety factor
+    /// (`TACHIBANA_MEM_HEADROOM_MB`, `TACHIBANA_MEM_SAFETY`), in that order.
+    pub fn env_fixed(&self) -> (bool, bool) {
+        self.inner.env_cfg
     }
 
     pub fn set_config(&self, cfg: GovernorConfig) {
@@ -1109,7 +1192,8 @@ impl Governor {
     }
 
     /// The policy that applies and the scope it came from: invocation, then job, then
-    /// session, then process, then environment, then the default (`Enforce`).
+    /// session, then process, then environment, then the settings profile, then the saved
+    /// settings, then the default (`Enforce`).
     pub fn effective_policy(&self, ov: &Overrides) -> (Policy, Scope) {
         if let Some(p) = ov.invocation {
             return (p, Scope::Invocation);
@@ -1125,6 +1209,9 @@ impl Governor {
         }
         if let Some(p) = self.inner.env_policy {
             return (p, Scope::Environment);
+        }
+        if let Some((p, scope)) = self.inner.settings.lock().unwrap().policy {
+            return (p, scope);
         }
         (Policy::Enforce, Scope::Default)
     }
@@ -1382,6 +1469,7 @@ impl Governor {
             .map(|s| SessionPolicy { id: s.id, label: s.label.clone(), policy: *s.policy.lock().unwrap() })
             .collect();
         let (effective, effective_scope) = self.effective_policy(&Overrides::none());
+        let layer = self.settings_layer();
         Status {
             process_rss_bytes: process_rss_bytes(),
             headroom_bytes: cfg.headroom(system.total_bytes),
@@ -1392,7 +1480,16 @@ impl Governor {
             threads_active: st.threads(),
             by_kind,
             reservations: st.entries.values().map(|e| e.info.clone()).collect(),
-            policy: PolicyStatus { default: Policy::Enforce, environment: self.inner.env_policy, process: self.process_policy(), sessions, effective, effective_scope },
+            policy: PolicyStatus {
+                default: Policy::Enforce,
+                profile: layer.policy.filter(|(_, s)| *s == Scope::Profile).map(|(p, _)| p),
+                settings: layer.policy.filter(|(_, s)| *s != Scope::Profile).map(|(p, _)| p),
+                environment: self.inner.env_policy,
+                process: self.process_policy(),
+                sessions,
+                effective,
+                effective_scope,
+            },
             system,
             config: cfg,
         }
@@ -1450,6 +1547,74 @@ mod tests {
         assert_eq!(c.headroom(Some(8 * GIB)), 2 * GIB);
         assert_eq!(c.headroom(None), 2 * GIB);
         assert_eq!(GovernorConfig { headroom_bytes: Some(GIB), ..c }.headroom(Some(64 * GIB)), GIB);
+    }
+
+    /// The whole chain, one link taken away at a time: invocation, job, session, process,
+    /// environment, settings profile, saved settings, the default.
+    #[test]
+    fn the_policy_chain_ends_in_profile_then_saved_settings_then_enforce() {
+        let probe = Arc::new(FixedProbe::machine(8 * GIB, 4 * GIB, 4));
+        let g = Governor::new(probe.clone(), GovernorConfig::default(), Some(Policy::Warn));
+        let scope = g.session("test");
+        scope.set_policy(Some(Policy::Off));
+        g.set_process_policy(Some(Policy::Warn));
+        g.apply_settings(SettingsLayer { policy: Some((Policy::Off, Scope::Profile)), ..Default::default() });
+        let mut ov = Overrides { invocation: Some(Policy::Enforce), job: Some(Policy::Warn), session: Some(scope.clone()) };
+        assert_eq!(g.effective_policy(&ov), (Policy::Enforce, Scope::Invocation));
+        ov.invocation = None;
+        assert_eq!(g.effective_policy(&ov), (Policy::Warn, Scope::Job));
+        ov.job = None;
+        assert_eq!(g.effective_policy(&ov), (Policy::Off, Scope::Session));
+        scope.set_policy(None);
+        assert_eq!(g.effective_policy(&ov), (Policy::Warn, Scope::Process));
+        g.set_process_policy(None);
+        assert_eq!(g.effective_policy(&ov), (Policy::Warn, Scope::Environment));
+        // without the environment: the profile, then the saved settings, then the default
+        let g = Governor::new(probe, GovernorConfig::default(), None);
+        g.apply_settings(SettingsLayer { policy: Some((Policy::Off, Scope::Profile)), ..Default::default() });
+        assert_eq!(g.effective_policy(&Overrides::none()), (Policy::Off, Scope::Profile));
+        assert_eq!((g.status().policy.profile, g.status().policy.settings), (Some(Policy::Off), None));
+        g.apply_settings(SettingsLayer { policy: Some((Policy::Warn, Scope::Settings)), ..Default::default() });
+        assert_eq!(g.effective_policy(&Overrides::none()), (Policy::Warn, Scope::Settings));
+        assert_eq!(serde_json::to_value(g.preflight(&Plan::new("p"), &Overrides::none()).report()).unwrap()["policy_scope"], "settings");
+        g.apply_settings(SettingsLayer::default());
+        assert_eq!(g.effective_policy(&Overrides::none()), (Policy::Enforce, Scope::Default));
+        // a governor nobody handed settings reports as before: no new member
+        let v = serde_json::to_value(g.status().policy).unwrap();
+        assert!(v.get("profile").is_none() && v.get("settings").is_none(), "{v}");
+        assert_eq!(serde_json::to_string(&Scope::Profile).unwrap(), "\"profile\"");
+    }
+
+    /// Headroom and safety factor: the environment, then the settings, then the built-in rule.
+    #[test]
+    fn headroom_and_safety_come_from_the_environment_then_the_settings() {
+        let probe = || Arc::new(FixedProbe::machine(64 * GIB, 32 * GIB, 8));
+        let layer = SettingsLayer { policy: None, headroom_mb: Some(512), safety: Some(1.5) };
+        // nothing in the environment: the settings apply, and clearing them restores the rule
+        let g = Governor::from_env_lookup(probe(), &|_| None);
+        assert_eq!((g.config().headroom_bytes, g.config().safety_factor, g.env_fixed()), (None, 1.10, (false, false)));
+        g.apply_settings(layer.clone());
+        assert_eq!((g.config().headroom_bytes, g.config().safety_factor), (Some(512 * MIB), 1.5));
+        assert_eq!(g.status().headroom_bytes, 512 * MIB);
+        g.apply_settings(SettingsLayer::default());
+        assert_eq!((g.config().headroom_bytes, g.config().safety_factor), (None, 1.10));
+        // both variables set: the settings change neither
+        let g = Governor::from_env_lookup(probe(), &|name| match name {
+            ENV_HEADROOM_MB => Some("100".into()),
+            ENV_SAFETY => Some("1.25".into()),
+            _ => None,
+        });
+        g.apply_settings(layer.clone());
+        assert_eq!((g.config().headroom_bytes, g.config().safety_factor, g.env_fixed()), (Some(100 * MIB), 1.25, (true, true)));
+        // one set, and one that does not parse: only the readable one outranks
+        let g = Governor::from_env_lookup(probe(), &|name| match name {
+            ENV_HEADROOM_MB => Some("lots".into()),
+            ENV_SAFETY => Some("1.25".into()),
+            ENV_GUARD => Some("warn".into()),
+            _ => None,
+        });
+        g.apply_settings(layer);
+        assert_eq!((g.config().headroom_bytes, g.config().safety_factor, g.env_policy()), (Some(512 * MIB), 1.25, Some(Policy::Warn)));
     }
 
     #[test]

@@ -1361,7 +1361,7 @@ fn every_op_of_the_wave_is_registered_listed_and_typed() {
             assert!(schema["properties"].get(r.as_str().unwrap()).is_some(), "{name}: required {r} is not a property");
         }
     }
-    assert_eq!(ops::OPS.len(), 18 + 39 + 5 + 6 + 4, "the count in README.md and docs/mcp.md: first pass, wrapped tools, governor, flags, adapters");
+    assert_eq!(ops::OPS.len(), 18 + 39 + 5 + 6 + 4 + 3, "the count in README.md and docs/mcp.md: first pass, wrapped tools, governor, flags, adapters, settings");
     // an unknown argument is a usage error on every one of them
     let ctx = roomy();
     for (name, _) in table {
@@ -2271,6 +2271,10 @@ fn good_arguments(ctx: &Arc<Ctx>, dir: &std::path::Path) -> Vec<Good> {
         good("adapters", json!({"model": "tiny-dense"})),
         good("adapter_route", json!({"prompt": "tell me about the wired", "affinity": 0, "wired_sync": 50, "session_id": chat, "model": "tiny-dense"})),
         good("adapter_unload", json!({"path": format!("{}/tests/fixtures/lora/tiny__tiny-l1.fp32.lnlr", env!("CARGO_MANIFEST_DIR"))})).either(&["path", "all"]),
+        // (null clears a session value: the context stays on its built-in settings for the other rows)
+        good("settings_get", json!({})),
+        good("settings_set", json!({"values": {"sampling.max_tokens": null}, "scope": "session"})),
+        good("settings_write", json!({"path": d("settings.json"), "values": {"sampling.temperature": 0.2}, "profile": "ci", "from": "effective"})),
     ]
 }
 

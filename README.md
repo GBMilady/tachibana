@@ -1,7 +1,8 @@
 # tachibana
 
 A model lab for the Lain64 N64 language models: a native Rust engine matched against the
-PyTorch reference, behind a ratatui TUI, a headless CLI and an MCP server. It is for feeling,
+PyTorch reference, behind a ratatui TUI, a headless CLI and an MCP server, all three over
+one registry of 75 operations. It is for feeling,
 comparing, evaluating and probing small transformer architectures that have to run on a
 Nintendo 64: quantisation, speed and memory on the console are first-class numbers here.
 
@@ -24,12 +25,23 @@ cargo build --release
 cargo test                                  # parity against the PyTorch reference and the C runtime
 ```
 
-The models root is `--root`, else `$LAIN_MODELS_ROOT`, else the crate's `library/` (found from
-the working directory or from the binary's own location).
+The models root is `--root`, else `$LAIN_MODELS_ROOT`, else the setting "Models root" for a
+run that reads settings, else the crate's `library/` (found from the working directory or
+from the binary's own location).
+
+The TUI keeps its settings (sampling defaults, chat defaults, paths, the memory guard, the
+theme) in one file in the user's configuration directory and saves to it from its Settings
+tab. A headless run reads that file only when its command line says so, so a pipeline is
+never changed by what somebody saved: [docs/settings.md](docs/settings.md).
 
 `make test` runs the whole suite and passes when nothing fails outside
 `tests/known-failures.txt` (one test, with the reason, is listed there); a plain
 `cargo test --no-fail-fast` shows that test red.
+
+`make check-docs` checks this file and `docs/` against the code (setting keys, flags,
+labels, counts, links), and `make docs` rewrites the blocks of the docs that are generated
+from it: the settings tables and the list of themes (`tools/gen_docs.py`,
+`tools/check_docs.py`).
 
 Testing: a test that needs the real models root and finds no root, tokenizer or model prints
 `SKIP(models-root): <file>::<test>: <what is missing>` and passes; with
@@ -44,13 +56,19 @@ a harness can run everything unattended and get the same objects either way. Ful
 [docs/mcp.md](docs/mcp.md).
 
 ```bash
-tachibana <op> [flags] [--json]           # any of the 72 operations (tachibana --help lists them)
+tachibana <op> [flags] [--json]           # any of the 75 operations (tachibana --help lists them)
 tachibana call <op> '<json arguments>'    # the same, with arguments as JSON
 tachibana call --batch FILE               # one {"op", "arguments", "mem_guard"?} per line, in one process
 tachibana mcp [--root DIR]                # every op as an MCP tool
+
+# settings flags, before the command (for mcp also after it); without them a headless run reads none
+tachibana --settings shared <op> ...      # fill arguments left out from the user's saved settings
+tachibana --settings FILE --profile NAME <op> ...   # from a settings file and one of its profiles
+tachibana --no-settings                   # the TUI on built-in defaults: nothing read, nothing saved
+tachibana mcp --settings-write            # this server may write the settings file the TUI reads
 ```
 
-The 72 operations (one `OpDef` each in `ops::OPS`; `tools/list` and `--help` are generated
+The 75 operations (one `OpDef` each in `ops::OPS`; `tools/list` and `--help` are generated
 from it, and each has a full JSON Schema: types, closed sets, required fields, defaults):
 
 | Group | Operations |
@@ -69,13 +87,14 @@ from it, and each has a full JSON Schema: types, closed sets, required fields, d
 | Jobs | `job_status`, `job_cancel`, `jobs` |
 | Memory governor | `resources`, `resources_policy`, `resources_preflight`, `models_loaded`, `model_unload` |
 | Cart-LoRA adapters | `adapter_load`, `adapters`, `adapter_unload`, `adapter_route` |
+| Settings | `settings_get`, `settings_set`, `settings_write` |
 
 `generate`, `compare`, `score`, `eval`, `suite` and `bench` take any number of models and
 variants. Nothing caps how many models are loaded or how many jobs and chat sessions run
 at once: the only brake is the memory guard, which refuses an action that would not fit
 without swapping and says how to override it (`--mem-guard warn|off` on a call or a job,
-before the command for the whole run, `resources_policy` until exit, or
-`TACHIBANA_MEM_GUARD=off`). See [docs/resources-policy.md](docs/resources-policy.md).
+before the command for the whole run, `resources_policy` until exit,
+`TACHIBANA_MEM_GUARD=off`, or the setting Memory guard, Policy). See [docs/resources-policy.md](docs/resources-policy.md).
 The TUI is under the same governor: every view loads its models through it and has its
 KV caches on its books (see [The memory guard in the TUI](#the-memory-guard-in-the-tui)).
 
@@ -108,7 +127,10 @@ KV caches on its books (see [The memory guard in the TUI](#the-memory-guard-in-t
 - A model argument is an ID or a directory with `config.json` and `model.safetensors`, so a
   training run's export can be evaluated where it lies.
 - Every result carries `schema`, `tool`, `generated_utc` and, when a model was involved, the
-  SHA-256 of its weights and of the tokenizer. A seed left out is drawn and returned.
+  SHA-256 of its weights and of the tokenizer. A seed left out is drawn and returned. A
+  run started with `--settings` or `--profile` adds a `settings` block to every result the
+  settings touched: the file, its SHA-256 and what was applied
+  ([docs/settings.md](docs/settings.md)).
 - `eval`, `bench`, `chat_script` and the long library tools are jobs, each on its own thread,
   any number at once. Over MCP they return a job status at once and
   are polled with `job_status` (`wait_ms` long poll), cancelled with `job_cancel`. `eval`
@@ -132,40 +154,74 @@ MCP client does not start the server from the crate directory:
 }
 ```
 
-## Keys
+## The TUI
 
-`↑ ↓` model · `Enter` run · `i` edit prompt · `[ ]` built-in prompts · `t T` temperature ·
-`p P` top-p · `m M` max tokens · `s S` seed (pins it) · `z` random seed every run ·
-`q` FP32 ↔ N64-QAT · `k` MoE top-k (native → 2 → 4) · `n` N64 speed simulation ·
-`h` logprob heat · `Tab` A/B arena (`a` / `b` assign slots) · `c` chat ·
-`e` eval suite (`f` add file, `x` clear) · `r` rescan models · `Esc` stop · `?` help ·
-`1`–`5` the five views (playground, arena, chat, eval suite, lab) · `F1` menu of the
-current view · `F2` mouse on / off · `Ctrl-C` quit.
+`tachibana` with no command opens the TUI. Full description, with frames at three sizes,
+every menu and every key: [docs/tui.md](docs/tui.md).
+
+```
+ ● NAVI tachibana   Model  Sampling  View  Playground  Flags  Tools  Help   ▸ Run
+  1 Playground  2 Arena       3 Chat        4 Eval        5 Lab         6 Settings
+```
+
+- **The menu bar** (`F1`, `F10`, or a click) lists everything the app can do, with each
+  entry's current value and key: Model, Sampling, View, a menu named after the view in
+  front, Flags, Tools, Help. The run button after the menus is the one filled control:
+  Run, Run both, Send, Run eval, Run op, and Stop while something runs (`Enter` and `Esc`).
+- **Six tabs**, `1` to `6`: Playground (one model, one prompt), Arena (two or more models
+  on the same prompt and seed, with a token-by-token comparison), Chat (multi-turn, with
+  the agent memory and the token protocol), Eval (the eval suite), Lab (every operation
+  behind a generated form) and Settings. A line under each tab reports its view (slots,
+  turns, eval progress, running jobs), and the memory guard's readout is at their right.
+- **The strip** above the status row holds the view's adjustable values (temperature,
+  top-p, max tokens, seed, precision, MoE top-k, pace, log-prob colours) and its
+  file-level actions. Click, right click and the wheel change a value.
+- **The status row** has the last message at the left and the keys of the focused pane at
+  the right; it always ends with `F1 menus` and `? explain`.
+- **`?` explains.** With anything focused, `?` opens a balloon that says what it is, its
+  value, its range and its keys (`F9` does the same while typing); resting the pointer on
+  a thing does too. `?` again opens the key reference.
+- **`Tab`** moves between the panes of a view; the focused pane shows a caret before its
+  title.
+- **Themes.** Eighteen, among them Copland (the default), Night, Silver (light), Classic
+  (the earlier look) and community palettes; View, Theme previews them. Colours are
+  roles, and no state is shown by colour alone: `NO_COLOR` draws with attributes and
+  words.
+- **The Settings tab** (`6`) lists every setting with where its value comes from. A change
+  there is applied and saved at once; a key or a control in a view changes the session
+  only ([docs/settings.md](docs/settings.md)).
+
+The keys that carry most of the work: `↑ ↓` model · `Enter` run · `Esc` stop · `i` edit
+the prompt · `[ ]` built-in prompts · `t T` temperature · `p P` top-p · `m M` max tokens ·
+`s S` seed (pins it) · `z` random seed every run · `q` FP32 / N64-QAT · `k` MoE top-k
+(native, 2, 4) · `n` pace the output at N64 speed · `h` colour tokens by log-prob ·
+`Space` model actions · `r` rescan models · `F5` / `F6` flag good / bad · `F8` export
+training files · `F2` mouse on / off · `Ctrl-G` memory guard until exit · `Ctrl-C` quit.
 
 `q` and `k` work mid-stream in the playground: the KV cache is re-primed from what is on
-screen under the new setting and generation continues. The arena runs both sides on the same
-prompt and seed in lockstep; the same model in both slots becomes k=2 vs k=4 for a MoE and
-FP32 vs N64-QAT otherwise.
+screen under the new setting and generation continues. The arena runs every slot on the
+same prompt and seed in lockstep; the same model in both slots becomes k=2 vs k=4 for a
+MoE and FP32 vs N64-QAT otherwise.
 
-Chat (`c`): the message box is focused. `Enter` send · `Ctrl-Y` send the text as Lain's
-reply (scripted, replaces the last reply) · `Ctrl-R` regenerate · `Ctrl-Z` undo the turn ·
-`Ctrl-T` token palette (the 32 specials and 26 moods) · `Tab` STATE sidebar · `Esc` stop /
-normal mode, where `[ ]` switch model, `v` raw reply, `x` context view, `m M` reply cap,
-`Ctrl-L` new conversation. In the sidebar: `↑ ↓` select, `← →` adjust (`- +` by 10 on bond),
-`Enter` edit / toggle / run, `a` add memory (`kind:key=value`), `d` delete, `p` pin, `1`–`9`
-jump to a section. The seed is random every turn in chat by default (shown on each reply's
-stats line); playground and arena default to a fixed seed.
+Chat (`3`, or `c`): the message box is focused. `Enter` send · `Ctrl-Y` send the text as
+Lain's reply (scripted, replaces the last reply) · `Ctrl-R` regenerate · `Ctrl-Z` undo the
+turn · `Ctrl-T` token palette (the 32 specials and 26 moods) · `Tab` towards the State
+panel · `Esc` stop / key mode, where `[ ]` switch model, `v` raw replies, `x` context
+view, `m M` reply cap, `Ctrl-L` new conversation. In the State panel: `↑ ↓` select, `← →`
+adjust, `Enter` edit / toggle / fold, `a` add memory (`kind:key=value`), `d` delete, `p`
+pin, `1`–`9` jump to a section. The seed is random every turn in chat by default (shown
+with each reply); playground and arena default to a fixed seed.
 
-### The LAB view
+### The Lab view
 
-`5` opens the lab: one generic front end for every operation of the registry. The op
-browser lists the 72 ops in groups (typing filters them), the form is generated from the
-op's JSON Schema, `Ctrl-R` runs it (job ops go to the JOBS panel, any number at once), and
-the result is drawn by a renderer chosen from its schema: heatmaps, bars, tables, a
-scatter, token strips, a JSON tree. An op added to `ops::OPS` appears there without a
-change to the view. A form is saved and loaded as a JSON file, and a result file or a
-job directory is reopened by path; nothing is written unless a path is given. Full
-description: [docs/tui-lab.md](docs/tui-lab.md).
+`5` opens the lab: one generic front end for every operation of the registry. The
+operations list has the 75 ops in 15 groups (typing filters them), the form is generated
+from the op's JSON Schema, `Ctrl-R` runs it (job ops go to the Jobs pane, any number at
+once), and the result opens on a summary and is then drawn by a renderer chosen from its
+schema: heatmaps, bars, tables, a scatter, token strips, a JSON tree. An op added to
+`ops::OPS` appears there without a change to the view. A form is saved and loaded as a
+JSON file, and a result file or a job directory is reopened by path; nothing is written
+unless a path is given. Full description: [docs/tui-lab.md](docs/tui-lab.md).
 
 ### The memory guard in the TUI
 
@@ -173,24 +229,25 @@ Every view loads its models through the memory governor, and its KV caches are o
 governor's books: one session per pane of a playground or arena run while the run lasts,
 the chat's session at its context cap from its first turn until the chat view is left or
 another model is selected, and whatever a lab op reserves. The eval view's loads are checked too; it reserves no session for the variant
-it scores. The status line shows `MEM <policy> · <reserved> / <available>`.
+it scores. The readout at the right of the tabs shows `<policy>  <reserved> / <available>`.
 
-- A load, session or job that would not fit is not started. A dialog shows the numbers
-  and asks: `1` run anyway (this run) · `2` this session (this view) · `3` until exit ·
-  `Esc` cancel.
-- `Ctrl-G` in the lab, or a click on `MEM`, walks the until-exit policy: default → off →
-  enforce → default.
-- Under policy `warn` (`TACHIBANA_MEM_GUARD=warn`, or `mem_guard: "warn"` in a lab form) a
-  run that does not fit goes ahead and the warning is shown on the status line.
-- `TACHIBANA_MEM_LIMIT_MB=<MiB>` adds an ask-first budget to the arena, apart from the
-  governor: an arena run that would load more than that (twice the size of
+- A load, session or job that would not fit is not started. A dialog (`Memory guard`)
+  shows the numbers and asks: `1` run anyway (this run) · `2` this session (this view) ·
+  `3` until exit · `Esc` cancel. None of the three is saved.
+- `Ctrl-G` in any view, a click on the readout, or Tools, "Memory guard until exit" walks
+  the until-exit policy: default, off, enforce, default.
+- The saved policy is Settings, Memory guard, Policy; `TACHIBANA_MEM_GUARD` outranks it.
+  Under policy `warn` (either of the two, or `mem_guard: "warn"` in a lab form) a run that
+  does not fit goes ahead and the warning is shown on the status row.
+- Settings, Arena, "Ask before loading more than" (or `TACHIBANA_MEM_LIMIT_MB=<MiB>`) adds
+  an ask-first budget to the arena, apart from the governor: an arena run that would load more than that (twice the size of
   `model.safetensors` for each model not yet loaded) raises the same dialog before the
-  governor is asked. Unset, only the governor decides. It applies to the TUI's arena
+  governor is asked. Off, only the governor decides. It applies to the TUI's arena
   only: not to the CLI, the MCP server or the other views.
 
 ## Chat and the Lain token protocol
 
-The chat view (`c`) and `tachibana chat` run a multi-turn Lain-at-NAVI conversation the
+The chat view (`3`) and `tachibana chat` run a multi-turn Lain-at-NAVI conversation the
 way the cartridge would, with the whole 32-token special set live:
 
 | IDs | Tokens | What happens here |
@@ -219,7 +276,8 @@ expected output). `src/chat.rs` holds the conversation engine:
   TinyStories path. Every mode keeps the card and drops the oldest whole turns until the
   reply budget (`<= ctx / 2`, `>= 32`) fits. `history: all` in `stream` instead sends every
   turn and lets the fold cut it, which removes the card (the turn says so).
-- **Context cap** can be set above the model's `seq_len` (up to 16384). The engine matches
+- **Context cap** can be set above the model's `seq_len` (`chat_open` takes up to 65536; the
+  chat view's presets stop at 16384). The engine matches
   the reference at 4096 tokens on the 512-token models, but the N64 runtime clamps to
   `seq_len`, so a larger cap is a what-if.
 - **Stop mode**: `<|eos|>`+`<|end|>` (reference `generate()`), `<|eos|>` only (what
@@ -255,8 +313,11 @@ cartridge's AUTO routing would pick for a turn, and attaches nothing.
 | `src/eval/`, `src/precision/`, `src/bulk/`, `src/modeldiff.rs`, `src/watch.rs`, `src/chat/`, `src/rl/`, `src/corpus/`, `src/trace/`, `src/steer/`, `src/latent/`, `src/flag.rs` | the library tools behind the wrapped ops, one doc each under `docs/` |
 | `src/ops/` | every operation as JSON in, JSON out: the registry the CLI and MCP share; job manager |
 | `src/mcp/` | MCP server on stdio (2026-07-28, plus the legacy handshake) |
+| `src/settings.rs` | the settings: one table of every setting, the settings file, profiles, and the one place a setting fills an operation's argument ([docs/settings.md](docs/settings.md)) |
 | `src/main.rs` | argument parsing and human rendering of the ops' results |
-| `src/tui/` | the ratatui app |
+| `src/tui/` | the ratatui app: the frame, the menus and the action table, one file per view, the themes ([docs/tui.md](docs/tui.md)) |
+| `tools/themes.json`, `tools/gen_themes.py` | the themes' colour values, and the script that writes the tables of `src/tui/theme.rs` from them |
+| `tools/gen_docs.py`, `tools/check_docs.py` | the generated blocks of the docs (from `settings_get --json` and `tools/themes.json`), and the check of the docs against the code |
 | `tools/gen_fixtures.py` | regenerates `tests/fixtures/` from the reference (needs torch) |
 
 Everything runs through `Session::step`, one token at a time, including the parity tests.

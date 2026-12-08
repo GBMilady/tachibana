@@ -1,5 +1,5 @@
 # tachibana: single entry points for people and agents.
-.PHONY: build test test-strict verify bench
+.PHONY: build test test-strict verify bench docs check-docs
 
 build:
 	cargo build --release
@@ -17,3 +17,15 @@ verify: build
 
 bench: build
 	target/release/tachibana bench
+
+# Rewrite the generated blocks of README.md and docs/ (the settings tables, the themes)
+# from the code: `settings_get --json` of the built binary and tools/themes.json.
+docs:
+	cargo build
+	python3 tools/gen_docs.py --bin target/debug/tachibana
+
+# Check README.md and docs/ against the code: the generated blocks, setting keys, flags,
+# labels, counts, links. Exit 1 on any finding.
+check-docs:
+	cargo build
+	python3 tools/check_docs.py --bin target/debug/tachibana

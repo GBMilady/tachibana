@@ -62,6 +62,11 @@ fn help_lists_every_operation_and_each_is_reachable() {
     for short in ["list", "gen", "chat", "bench", "eval", "verify", "score", "mcp", "call"] {
         assert!(help.contains(short), "--help mentions {short}");
     }
+    // the flags that say which settings a run reads, and that nothing else does
+    for flag in ["--settings shared|FILE", "--profile NAME", "--no-settings", "--settings-write"] {
+        assert!(help.contains(flag), "--help mentions {flag}");
+    }
+    assert!(help.contains("reads no settings file unless its own command line says so"));
 }
 
 #[test]

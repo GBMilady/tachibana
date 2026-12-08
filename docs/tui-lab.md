@@ -1,56 +1,139 @@
-# The LAB view
+# The Lab view
 
-The fifth view of the TUI (`5`, the **LAB** tab, or *Go to Lab* in the F1 menu) is one
-generic front end for every operation in `ops::OPS` ([mcp.md](mcp.md)): the eval suite, the
-precision suite, bulk generation and distillation, model diff, the checkpoint watcher, the
-chat lab, RL, the corpus stager, residual tracing, the neuron steerer, the latent explorer,
-the Cart-LoRA adapter ops, the flag ops, and the plain operations (`generate`, `score`,
-`bench`, the governor's own ops).
+The fifth view of the TUI (`5`, the Lab tab, View, Lab, or any group of the Tools menu) is
+one generic front end for every operation in `ops::OPS` ([mcp.md](mcp.md)): the eval
+suite, the precision suite, bulk generation and distillation, model diff, the checkpoint
+watcher, the chat lab, RL, the corpus stager, residual tracing, the neuron steerer, the
+latent explorer, the Cart-LoRA adapter ops, the flag ops, the settings ops, and the plain
+operations (`generate`, `score`, `bench`, the governor's own ops).
 
 There is no view per tool. The view reads the registry at run time: an op added to
 `ops::OPS` is listed, gets a form from its `inputSchema`, runs, and has its result drawn,
 without a change here. The view implements no tool logic; it only calls ops.
 
+The frame around it (menu bar, tabs, strip, status row, balloons) is described in
+[tui.md](tui.md). The lab at 120x36, at rest, on the test fixture's models root:
+
+<!-- The blocks between "snapshot:NAME" comments on this page (this frame, the table of
+groups) were taken from the app when the page was written; no tool in the tree rewrites
+them. tools/check_docs.py (make check-docs) checks the rest of the page. -->
+
+<!-- snapshot:frame-lab-120x36 -->
 ```
-┌ OPS ──────────┐┌ ARGUMENTS trace_lens sync ──┐┌ RESULT ───────────────────────────┐
-│ /trace▏       ││▾ arguments {4}              ││ lens  json                        │
-│ TRACE         ││    model* tiny-dense  model ││ model … quant FP32                │
-│  trace_lens   ││    text   The Wired   text  ││            0 <|… 1 The 2 ·W …     │
-│  trace_dla    ││    spec   {"k": 5}    json  ││ embed      …                      │
-│  trace_attn   ││    mem_guard enforce 1 of 3 ││ resid_mid.0 …                     │
-│  trace_patch  │├ JOBS 1 live / 3 ────────────┤│ …                                 │
-│               ││ bench  running ██░░ 2/6  3s ││ embed × 0  -6.74                  │
-└───────────────┘└─────────────────────────────┘└───────────────────────────────────┘
- ^R run  ^S save form  ^O load form  ^E raw JSON  ^P open result      MEM enforce · …
+ ● NAVI tachibana   Model  Sampling  View  Lab  Flags  Tools  Help   ▸ Run op
+  1 Playground  2 Arena       3 Chat        4 Eval        5 Lab         6 Settings                         Memory guard
+    Tiny dense    2 slots       no turns      not run       no jobs       default             enforce  0 MiB / 48.0 GiB
+──────────────────────────┬──────────────────────────────━━━━━━━━━━━━━━─────────────────────────────────────────────────
+ ▸ Operations  75         │  Arguments  models  returns at once      │  Result  models
+   type to filter         │▸ mem_guard  -                     1 of 3 │  not run    argument schema
+   Operations            █│  rescan     true                  yes/no │
+ ▸   models              █│                                          │  Run the op to see its result here.
+     model_info          █│                                          │
+     tokenize            █│                                          │
+     generate            █│                                          │
+     compare             █│                                          │
+     score               █│                                          │
+     verify              █│                                          │
+     eval             job█│                                          │
+     bench            job││                                          │
+     chat_script      job││                                          │
+     chat_open           ││                                          │
+     chat_send           ││                                          │
+     chat_state          ││                                          │
+     chat_edit           ││                                          │
+     chat_close          ││                                          │
+     job_status          ││                                          │
+     job_cancel          ││                                          │
+     jobs                ││                                          │
+   Eval suite            ││──────────────────────────────────────────│
+     suite            job││  List the models under the models root   │
+     suite_compare       ││  (rescans it): id, architecture,         │
+   Precision             ││  parameters, N64 speed and RAM metadata, │
+     precision_matrix job││  and whether each can be run.            │
+     precision_whatif job│├─ Jobs  none running ─────────────────────┤
+     precision_kv     job││  models returns at once: nothing queued  │
+     precision_report job││  ops marked job run here, side by side   │
+   Bulk and distill      ││                                          │
+ run   save form   load form   raw JSON   open result                         nothing is written unless a path is given
+ lab: 75 operations in 15 groups                    a-z filter   ↑↓ op   Enter form   Ctrl-R run   F1 menus   ? explain
 ```
+<!-- /snapshot:frame-lab-120x36 -->
 
-`Tab` / `Shift-Tab` cycle the four panes (ops, form, result, jobs); a click focuses the pane
-under the pointer; the wheel moves what is under it. `1`–`4` go to the other views from any
-pane that is not a text box.
+Four panes, each with a title and no box: **Operations** (with the number of ops),
+**Arguments** (the op, and `returns at once` or `runs as a job`), **Result** (what is
+shown, and its schema), **Jobs**. The pane that has the keyboard has the caret `▸` before
+its title.
 
-## Op browser
+| Width | Panes |
+|---|---|
+| 160 and up | operations, arguments, result, and jobs beside the result |
+| 100 to 159 | operations; arguments over jobs; result |
+| below 100 | arguments over jobs, and the result, half each; the operations list is a popup that is up while it has the keyboard (`Tab`, or a click on the op's name in the title of the form; `Enter` and `Esc` put it away; Lab, "Operations" opens it too). The first visit to the lab opens on it |
 
-Every op, grouped as [mcp.md](mcp.md) groups them: the operations, the wrapped library
-tools (split by the tool's doc: eval suite, precision, bulk · distill, model diff · watch,
-chat lab, RL, corpus, trace, steer, latent), the Cart-LoRA adapter ops under ADAPTERS
-(`adapter_load`, `adapters`, `adapter_unload`, `adapter_route`), and the memory governor.
-An op that fits none of the name rules is listed under OTHER TOOLS (today the flag ops
-other than `chat_flag`, which the `chat_` rule puts under CHAT LAB). Job ops are tagged
-`job`.
+`Tab` / `Shift-Tab` walk the four panes (operations, arguments, result, jobs) and then the
+strip; a click focuses the pane under the pointer; the wheel moves what is under it. `1`
+to `6` go to the views from any pane that is not a text box. Coming back from another
+view, the lab is in the pane it was left in. The strip holds the lab's buttons (`run`,
+`save form`, `load form`, `raw JSON`, `open result`) and, at its right end, the reminder
+`nothing is written unless a path is given`. Opened from a menu
+entry that names an operation (Model, "Model info…"; Tools, "Resources…"), the lab shows
+that op's form with the highlighted model filled in where the op takes one; opened from a
+group of the Tools menu, it lists that group's ops only, until a filter is typed or `Esc`
+or `Backspace` lists every op again.
+
+## Operations
+
+Every op, in fifteen groups: the operations of the first table of [mcp.md](mcp.md), the
+wrapped library tools split by the tool's doc, the adapter ops, the memory governor and
+the settings ops. An op that fits none of the name rules is listed under "Other tools"
+(today the flag ops other than `chat_flag`, which the `chat_` rule puts under "Chat lab").
+Job ops are tagged `job`.
+
+<!-- snapshot:lab-groups -->
+| Group | Operations |
+|---|---|
+| Operations | `models`, `model_info`, `tokenize`, `generate`, `compare`, `score`, `verify`, `eval` (job), `bench` (job), `chat_script` (job), `chat_open`, `chat_send`, `chat_state`, `chat_edit`, `chat_close`, `job_status`, `job_cancel`, `jobs` |
+| Eval suite | `suite` (job), `suite_compare` |
+| Precision | `precision_matrix` (job), `precision_whatif` (job), `precision_kv` (job), `precision_report` (job) |
+| Bulk and distill | `prompt_matrix` (job), `bulk_run` (job), `distill_dump` (job) |
+| Model diff and watch | `model_diff` (job), `watch` (job) |
+| Chat lab | `scenario` (job), `recall` (job), `gates` (job), `budget` (job), `chat_save`, `chat_load`, `chat_flag` |
+| RL | `rl_rollout` (job), `rl_env_open`, `rl_env_reset`, `rl_env_step`, `rl_env_close` |
+| Corpus | `corpus_stage` (job) |
+| Trace | `probe_sites`, `trace_lens`, `trace_dla`, `trace_attn`, `trace_patch` (job) |
+| Steer | `neuron_find` (job), `neuron_edit` (job), `steer_fit`, `steer_apply`, `steer_sweep` (job), `moe_router` (job) |
+| Latent | `latent_capture` (job), `latent_stats`, `latent_project`, `latent_neighbors`, `latent_direction` |
+| Adapters | `adapter_load`, `adapters`, `adapter_unload`, `adapter_route` |
+| Other tools | `flag_generation`, `flag_arena`, `flags_list`, `flags_get`, `flags_export` |
+| Memory governor | `resources`, `resources_policy`, `resources_preflight`, `models_loaded`, `model_unload` |
+| Settings | `settings_get`, `settings_set`, `settings_write` |
+<!-- /snapshot:lab-groups -->
 
 Typing filters (lowercase letters and `_`; `Backspace` deletes, `Esc` clears): first by op
 name, and by summary when no name matches. `↑ ↓` (PgUp, PgDn, Home, End, the wheel, a
-click) select. Selecting an op shows its summary and, in the result panel's `json` tab, the
-argument schema the form is built from. `Enter` goes to the form.
+click) select. Selecting an op shows its form; its description is the foot of the form
+while the form does not have the keyboard, and `?` on an op opens its balloon. Until the op is run
+the result pane says `Run the op to see its result here.` and its second tab, `argument
+schema`, shows the schema the form is built from. `Enter` goes to the form.
 
 ## Argument form
 
 Built from `ops::op_schema(op)` every time an op is selected (so it follows the registry),
-with what was typed for that op loaded back.
+with what was typed for that op loaded back. A row is the field's name, its value, and at
+the right end the kind of the field in words: `text`, `number`, `integer`, a range such as
+`1 or more`, `0 or more` or `0 to 2`, `yes/no`, `1 of 3` (a choice and how many there
+are), `model`, `models`, `path`, `group`, `variant`, `numbers`, `choices`, `a-b+c`,
+`list`, `json`. A group or a list shows its fold mark and what it holds (`▸ 2 fields`);
+one that holds nothing says `none` without a fold mark. Every row is an argument: the form
+has no row for itself.
+
+Under a rule, the foot of the form says what the selected field is (the schema's
+description) and how it is edited; while another pane has the keyboard it says what the op
+does. What does not fit there is in the row's balloon (`?`).
 
 | Schema | Field | Enter / click on the selected row |
 |---|---|---|
-| `string` | text | edit in the box under the form |
+| `string` | text | edit in a one-line box under the row's label |
 | `string` named `model` / `*_model` | model picker | the model list; the last row types an ID or a directory |
 | array of strings named `models` / `*_models` | multi-select model picker | `Space` toggles, `Enter` closes; any number |
 | `string` named `path`, `file`, `dir`, `store`, `out_dir`, `ledger`, `*_path`, `*_file`, `*_dir` …, or described as "A path: …" | path | edit; `Tab` completes files and directories from the file system; `b` (or `↓` while typing, or a right click) opens the [directory browser](#directory-browser) |
@@ -65,19 +148,18 @@ with what was typed for that op loaded back.
 | `array` of such variants that each have a numeric `weight` | a-b+c | edit as one line, `token:5 - token:9 + 2*token:12` (see below); each term is a variant group under it as well |
 | any other union, a map, `$ref`, `allOf`, an object without `properties` | raw JSON | edit as JSON (a union with `string` takes plain text too) |
 
-- A required field is marked `*`; an empty one is named in the status line and nothing
+- A required field is marked `*`; an empty one is named in the status row and nothing
   runs. An optional field that is not set is left out of the arguments: nothing is sent as
   `null` or `""`. An optional group nobody touched is left out whatever it would require.
 - A schema `default` is shown dimmed and is not sent until the field is set. `Del` puts a
   field back to its default (unset). A list is the exception: one whose default has items
   (`quants`, `stop`) is sent with them once the group it is in is sent.
-- **Raw JSON fallback.** `Ctrl-E` switches the selected field between its generated form
-  and raw JSON; on the first row it switches the whole argument object. Going back parses
+- **Raw JSON fallback.** `Ctrl-E` (the strip's `raw JSON`) switches the selected field
+  between its generated form and raw JSON; Lab, "Whole form: form or raw JSON" switches
+  the whole argument object. Going back parses
   the JSON into the fields; what a field cannot hold stays raw, and a key the schema does
   not list is kept as an extra raw field. This is how a wrapped tool's `spec` is edited
   while its schema is a loose object, and it keeps working when the schema becomes richer.
-- The selected row's keys are named in blue over its description when `Enter` is more than
-  typing a value.
 - **A sweep's scales and modes.** `steer_sweep` takes `spec.scales` (numbers) and
   `spec.quants` (`fp32`, `n64`): the first is a numbers row (`-4..4 step 2`), the second a
   choices row that `Enter` steps through `fp32 + n64` → `fp32` → `n64`. The op has no other
@@ -88,34 +170,26 @@ with what was typed for that op loaded back.
   `class_mean:action`, `vector:[0.1, -2]`; `mean` takes none), with an optional weight in
   front (`2*token:5`). A tag may be cut to a prefix no other tag has (`tok:5`). Every term is
   sent with its weight written out: `a - b + c` is weights `1, -1, 1`. A line that cannot be
-  read changes nothing: the status line says which term, and the box stays open. The sum
+  read changes nothing: the status row says which term, and the box stays open. The sum
   can go on to the steer ops: `spec.write_vector` (a path field) writes it as the
   steer-vector file `steer_apply` and `steer_sweep` read as `vector_path`.
   The rule is the schema's shape (a list of tagged variants with a `weight`), not the op.
-- **Save / load.** `Ctrl-S` writes `{"schema": "lain-eval/lab-form/v1", "op", "arguments"}`
-  to the path typed (the box offers a file under the system temp directory); `Ctrl-O` loads
+- **Save / load.** `Ctrl-S` (the strip's `save form`) writes `{"schema": "lain-eval/lab-form/v1", "op", "arguments"}`
+  to the path typed (the box offers a file under the system temp directory); `Ctrl-O` (`load form`) loads
   one, selects its op and fills the form. A bare argument object loads into the current op.
 
 ### Directory browser
 
 `b` on a path row (or a right click on it), and `↓` in any box that holds a path (a path
-field being typed, the save / load / open boxes), open a list of one directory:
-
-```
-┌ BROWSE out_dir ────────────────────────────┐
-│…/library/reports                           │
-│✓ use this directory                        │
-│↑ ../                                       │
-│▸ latent/                                   │
-│▸ sweeps/                                   │
-│  result.json                               │
-│Enter open · Space pick · ← up · . dotfiles…│
-└────────────────────────────────────────────┘
-```
+field being typed, the save / load / open boxes), open a list of one directory.
+It is a box titled `Browse  <field>`: the directory shown, a first row `✓ use this
+directory`, `↑ ../`, the entries (directories first, marked `▸`), and under a rule its
+keys.
 
 - It opens where the field's value points: that directory, or for a file its directory with
   the file selected, or for a path that does not exist yet the nearest directory above it.
-  An empty field opens the models root. A relative value is looked up from the working
+  An empty field opens the models root (or what Settings, Paths, "Where file browsers
+  open" names, in the Settings tab's own browser). A relative value is looked up from the working
   directory when its first part exists there, else from the models root.
 - `↑ ↓` PgUp PgDn Home End and the wheel move; `Enter` (`→`, a second click) opens a
   directory or picks a file; the first row picks the directory shown; `Space` picks the
@@ -133,8 +207,8 @@ field being typed, the save / load / open boxes), open a list of one directory:
 
 ## Running, and the jobs panel
 
-`Ctrl-R` (the `^R` button, the title bar's ▶ RUN OP, or *Run the selected op* in the menu)
-runs the op with the form's arguments, never on the UI thread:
+`Ctrl-R` (the strip's `run`, the run button `Run op`, or Lab, "Run the selected op") runs
+the op with the form's arguments, never on the UI thread:
 
 - a **sync** op runs on a worker thread through `ops::run_op`; its result opens in the
   result panel. While it runs it has a row in the jobs panel.
@@ -146,29 +220,49 @@ runs the op with the form's arguments, never on the UI thread:
 
 In the jobs panel: `Enter` (or a double click) opens a finished job's result, from the
 copy the job wrote (`artifacts.result` / `artifacts.json`, else
-`<out_dir>/<job_id>/result.json`) when there is one, else from memory; `c` (or the `✕` at
-the end of a live row) cancels a queued or running job (`job_cancel`). `Ctrl-P` opens any
+`<out_dir>/<job_id>/result.json`) when there is one, else from memory; `c` (or the `×` at
+the end of a live row) cancels a queued or running job (`job_cancel`). `Ctrl-P` (the strip's `open result`) opens any
 result file, or a job directory's `result.json`, by path: results of earlier runs reopen
 the same way. Nothing is written unless the form names an `out_dir`.
 
 Lab runs are not the view's "busy" state: the other views stay usable, and leaving the lab
-does not stop a job.
+does not stop a job. The Lab tab's info line counts them (`2 running`, `3 done`).
+
+When the app was started with settings (the TUI reads its settings file by default), a lab
+op is filled from them like any headless call that reads settings: an argument the form
+leaves unset can come from a saved shared value or the profile in use, and the result then
+carries a `settings` block ([settings.md](settings.md#what-a-result-reports)). The form
+itself keeps showing what was typed.
 
 ## Result renderers
 
-The renderer is chosen by the report's `schema` string: `report.schema` for a wrapped tool,
-else the result's own `schema`. A result becomes sections (the tabs at the top of the
-panel; `[` `]` or a click switch); the last one is always `json`, the result as a tree.
+A result becomes sections (the tabs at the top of the pane; `[` `]` or a click switch).
+
+- The first is always **`summary`**, and a result opens on it: `text` or `message` as a
+  wrapped paragraph; then every field that fits a line as a two-column list, in this
+  order: what was asked (the prompt, the variant), what came of it (counts, speeds, the
+  sampling values), the fields no list names, and last the model and the time; then
+  objects and arrays folded (`▸ provenance   2 fields`; a fold of a few words says them,
+  `▸ tool   tachibana 0.1.0`), unfolded in place by `Enter` or a second click. Numbers are
+  shown to four significant digits with the zeros after the last one dropped (`0.7`,
+  `7.73`). A wrapped tool's `report` fields come before what is around the report. The
+  schema is in the pane's title, not in the list. Rounding is for display only.
+- Then the sections of the **renderer** chosen by the report's `schema` string
+  (`report.schema` for a wrapped tool, else the result's own `schema`): the tables below.
+- The last is always **`json`**: the result as a tree, at full precision.
+
+A failure or an empty result is a message, not a summary. A re-query asked from a table
+row opens on the table it was asked from.
 
 | Widget | Keys and mouse |
 |---|---|
 | heatmap | arrows or a click move the cell cursor; the selected cell's detail is listed below |
-| signed bars with intervals | whiskers are the interval; `o` toggles given order / by size |
-| table | `o` sorts by the next column, `O` reverses, a click on a header sorts by it (again: reverses); the selected row's nested values are listed below; `←` `→` scroll the columns |
+| signed bars with intervals | whiskers are the interval; the sign is the side of the zero line and the number; `o` toggles given order / by size |
+| table | `o` sorts by the next column, `O` reverses, a click on a header sorts by it (again: reverses); the selected row's nested values are listed below; `←` `→` scroll the columns, and `◂` / `▸` at the header's edges say there are more |
 | braille scatter (ratatui `Canvas`) | arrows walk to the nearest point that way, a click picks the nearest point; `o` changes what the points are coloured by (class, document, layer); `a` adds another site |
 | selector line over a table | the table's rows as chips (the selected one lit; a click selects it) and the sections that hold the same rows another way (a click, or `q`, switches, on the same row) |
-| token strip | tokens coloured by logprob |
-| side-by-side text | the common prefix dimmed, `┆` at the divergence |
+| token strip | tokens in the theme's four log-probability steps; the legend names them, and without colour they are plain, underlined, bold and underlined, reversed |
+| side-by-side text | the common prefix dim, `┆` at the divergence |
 | JSON tree | `Enter` (or a click on the selected row) opens / closes a node; nodes below depth 2 start closed |
 
 | Report schema | Sections |
@@ -184,7 +278,7 @@ panel; `[` `]` or a click switch); the last one is always `json`, the result as 
 | `lain-eval/steer-find/v1` | sortable unit table, the selected unit's top examples as a token strip; dead-unit share per layer and expert share as bars |
 | `lain-eval/steer-edit/v1` | per quant: the CE panel (base, edited, delta with interval) over target-logit shift bars; base and edited text side by side |
 | `lain-eval/steer-apply/v1` | base and steered text side by side, per quant and prompt |
-| `lain-eval/steer-sweep/v1` | one dose-response table per mode in the report (`FP32`, `N64`), a row per scale, the scale first; over it the selector line: the scales as chips and the modes, `q` switching FP32 ↔ N64 on the same scale. The header carries the report's `exact` and `cross_mode` for that mode's rows; the selected row's sample is below. With both modes, `all rows` holds every row in one table |
+| `lain-eval/steer-sweep/v1` | one dose-response table per mode in the report (`FP32`, `N64`), a row per scale, the scale first; over it the selector line: the scales as chips and the modes, `q` switching between FP32 and N64 on the same scale. The header carries the report's `exact` and `cross_mode` for that mode's rows; the selected row's sample is below. With both modes, `all rows` holds every row in one table |
 | `lain-eval/latent-pca/v1` | scatter of PC1 x PC2 with a cursor (its token in context, its layer, and nearest points); `a` adds further sites of the same store, coloured by layer (below); scree bars |
 | `lain-eval/latent-stats/v1` | norm by layer as bars; the site table |
 | `lain-eval/latent-neighbors/v1` | neighbour table; `Enter` on a row queries again from that row (`latent_neighbors` with the same space, metric and k); `+` / `-` add the row to a direction (below) |
@@ -203,21 +297,25 @@ two. **Each site keeps its own PC1 x PC2** (one PCA per site, as the header says
 are two): the overlay compares shapes, not positions in one space. The same `seed` and
 `points` sample the same rows at every site, so a point of one layer has its counterpart
 in the others. A site already drawn is not added twice; a site the store does not hold
-leaves the plot as it is, with the op's error in the status line. The `json` tab stays the
+leaves the plot as it is, with the op's error in the status row. The `json` tab stays the
 first run's result. This needs the run's arguments, so it works on a result run from the
 lab, not on one opened from a file.
 
 **`a - b + c` from the neighbours.** In a neighbour table (`latent_neighbors`,
 `latent_direction`), `+` adds the selected row to the `latent_direction` form as a term
 with weight 1, `-` with weight -1: a token in the embedding space, a stored row in a store.
-The form becomes the one shown (the result stays), and the status line shows the sum so
+The form becomes the one shown (the result stays), and the status row shows the sum so
 far; `Ctrl-R` runs it. A direction form that has no terms yet takes `model`, `store` and
 the spec's space, site, metric, k and quant from the result the row is from.
 
 Not there: a projection of several sites on one shared basis (the op has no such
 parameter; it would be one PCA over the concatenated rows of the sites).
 
-`x` closes a result and shows the op's summary and schema again.
+`x` closes a result; the pane is then as before the run.
+
+The scatter tells its groups apart by colour and names every group in its legend; the
+cursor's group is given in words. Without colour the points of all groups look the same
+in the plot itself.
 
 ## Memory guard
 
@@ -226,17 +324,15 @@ Every load and every job passes the memory governor
 `ops::Ctx` as the lab: the playground, the arena, the chat and the eval suite call
 `Ctx::load_with`, so a model is counted once whichever view loaded it.
 
-**Status line.** `MEM <policy> (<where it comes from>) · <reserved> / <available>` from the
-`resources` op: in the lab at the right of the button line, in the other views at the right
-of the status line when the message leaves room. A click on it (or `Ctrl-G` in the lab)
-walks the until-exit policy: default → `off` → `enforce` → default. `warn` is not in that
-cycle; it is set with `TACHIBANA_MEM_GUARD=warn`, the `resources_policy` op or a form's
-`mem_guard`.
+**The readout and the dialog** are the frame's and the same in every view: the memory
+readout at the right of the tabs, `Ctrl-G`, and the dialog a refusal opens
+([tui.md](tui.md#the-memory-guard)). `warn` is set in Settings, Memory guard, with
+`TACHIBANA_MEM_GUARD=warn`, with the `resources_policy` op or as a form's `mem_guard`.
 
 **Warnings.** Under policy `warn` a load, session or job that does not fit goes ahead.
 While the TUI runs, the governor's warning is not written to stderr (it would land across
 the screen): `tui::run` points the ops layer's warning sink (`guard::set_warning_sink`) at
-the app, which shows it on the status line as `memory guard: <what> is short by <bytes>;
+the app, which shows it on the status row as `! memory guard: <what> is short by <bytes>;
 going ahead (policy warn), it may swap` (several in one pass: the last one and `(+N
 more)`). A worker's progress line (`loading …`, `generating`) does not replace it; any
 other status does (a key's feedback, a run finishing or failing). The sink is removed when
@@ -244,7 +340,7 @@ the TUI exits, and warnings go to stderr again.
 
 **The dialog.** A refused load, session or job (`error: "resource_refused"`) is not
 started, and a refused raise of the chat's context cap leaves the cap as it was. A dialog
-shows the governor's message and numbers (needs, available, headroom kept, short by,
+titled `Memory guard` says first what did not happen, then shows the governor's message and numbers (needs, available, headroom kept, short by,
 pending reservations, the policy and its scope) and four choices; it blocks until answered.
 For a cap raise the choices read *Raise anyway* (this change, this session, until exit).
 
@@ -257,10 +353,12 @@ For a cap raise the choices read *Raise anyway* (this change, this session, unti
 
 `↑ ↓` and `Enter`, or a click, choose as well. The `resources` op (run it from the lab)
 shows each scope: `session.policy`, `status.policy.process`, `effective_policy` and
-`effective_scope`. `TACHIBANA_MEM_GUARD` is the only persistent setting; the status line
-shows what it resolves to.
+`effective_scope`. The persistent forms are `TACHIBANA_MEM_GUARD` and, below it, the
+setting Memory guard, Policy (a profile's, then the saved one); the memory readout shows
+what they resolve to.
 
-The arena keeps an optional ask-first budget on top: with `TACHIBANA_MEM_LIMIT_MB` set, an
+The arena keeps an optional ask-first budget on top: with Settings, Arena, "Ask before
+loading more than" (or `TACHIBANA_MEM_LIMIT_MB`) set, an
 arena run that would load more than that (2x `model.safetensors` per model not yet loaded)
 raises the same dialog before the governor is asked. Unset, only the governor decides.
 
@@ -272,8 +370,8 @@ raises the same dialog before the governor is asked. Unset, only the governor de
   selected ([resources-policy.md](resources-policy.md) has the table). The eval view
   reserves no session for the variant it scores.
 - `mem_guard: "warn"` can be chosen in any op's form; the warning is shown on the status
-  line (above) and the result carries `resource_warning`.
-- A warning lives on the status line only: there is no list of earlier warnings to go
+  row (above) and the result carries `resource_warning`.
+- A warning lives on the status row only: there is no list of earlier warnings to go
   back to. For a lab run the full text stays in the result (`resource_warning.message`).
 - In the dialog, "this run" covers both the invocation scope (a sync op, a view's load) and
   the job scope (a job op): the TUI starts one run at a time from a form, so the two never
@@ -281,43 +379,45 @@ raises the same dialog before the governor is asked. Unset, only the governor de
 
 ## Keys
 
-The keys of the panes are rows of the keymap table (`src/tui/keymap.rs`), so the hints
-line and the `?` overlay list them, and the F1 menu lists those the table gives an entry
-(the `Ctrl` keys, `b`, `q`, `a`).
+The keys of the panes are rows of the action table (`src/tui/keymap.rs`), so the status
+row, the key reference (`?` twice) and the Lab menu list them from one source.
 
 | Where | Keys |
 |---|---|
-| any pane | `Tab` / `Shift-Tab` next / previous pane · `Ctrl-R` run · `Ctrl-S` / `Ctrl-O` save / load the form · `Ctrl-E` raw JSON for the selected field · `Ctrl-P` open a result file or job directory · `Ctrl-G` memory guard until exit · `1`–`5` views · `?` keys · `F1` menu |
-| ops | typing filters · `↑ ↓` PgUp PgDn Home End · `Enter` to the form · `Esc` clears the filter, then leaves the lab |
-| form | `↑ ↓` · `Enter` edit (a list of numbers or a sum: as one line), toggle, cycle, pick, fold · `Space` the same, but always folds a list · `←` previous choice · `+` add a list item · `Del` unset / remove · `b` directory browser (path rows) · `Esc` to the ops |
+| any pane | `Tab` / `Shift-Tab` next / previous pane · `Ctrl-R` run · `Ctrl-S` / `Ctrl-O` save / load the form · `Ctrl-E` raw JSON for the selected field · `Ctrl-P` open a result file or job directory · `Ctrl-G` memory guard until exit · `1` to `6` views · `?` explain (`F9` in a text box), again: all keys · `F1` menus |
+| operations | typing filters · `↑ ↓` PgUp PgDn Home End · `Enter` to the form · `Esc` clears the filter, then leaves the lab |
+| arguments | `↑ ↓` · `Enter` edit (a list of numbers or a sum: as one line), toggle, cycle, pick, fold · `Space` the same, but always folds a list · `←` previous choice · `+` add a list item · `Del` unset / remove · `b` directory browser (path rows) · `Esc` to the operations |
 | text box | `Enter` saves · `Esc` cancels · `Tab` completes a path · `↓` directory browser (a path) · paste works |
 | directory browser | `↑ ↓` PgUp PgDn Home End · `Enter` / `→` open a directory, pick a file · `Space` pick the selected row · `←` / `Backspace` up · a letter: next entry starting with it · `.` dotfiles · `~` models root · `Esc` close |
-| result | arrows · PgUp PgDn Home End · `[` `]` sections · `o` / `O` sort · `Enter` open · `Backspace` back · `x` close · `q` FP32 ↔ N64 (sweep) · `a` add a site (scatter) · `+` / `-` the row as a term (neighbour tables) |
+| result | arrows · PgUp PgDn Home End · `[` `]` sections · `o` / `O` sort · `Enter` open · `Backspace` back · `x` close · `q` FP32 / N64 (sweep) · `a` add a site (scatter) · `+` / `-` the row as a term (neighbour tables) |
 | jobs | `↑ ↓` · `Enter` open the result · `c` cancel |
 
-`b` (form), `↓` (text box), `q` and `a` (result) have rows in the keymap: each is on the
-hints line of its pane and in the `?` overlay, and `b`, `q` and `a` are in the F1 menu
-(*Browse for a path*, *Sweep: FP32 ↔ N64*, *Projection: add a site to the scatter*). A
-menu entry of one pane sends its key in that pane, since in the op browser a letter
-filters the ops; the pane then has the focus. The hint is shown for the pane, not for the
-row or result under the cursor: `b` on a row that is no path and `a` on a result that is
-no projection say so in the status line, and `q` on a result without a selector line does
-nothing. `+` / `-` in the
-result and the directory browser's own keys have no row: they are named where they apply
-(in the browser's last line, in the help line of `q`).
+The Lab menu has: Run the selected op (`Ctrl-R`), Operations (the keyboard to the
+operations list), Save the form… (`Ctrl-S`), Load a form… (`Ctrl-O`), Selected field: form
+or raw JSON (`Ctrl-E`), Whole form: form or raw JSON, Open a result file… (`Ctrl-P`),
+Browse for a path (`b`), Sweep: FP32 or N64 (`q`), Projection: add a site (`a`). A menu
+entry of one pane sends its key in that pane, since in the operations list a letter
+filters the ops; the pane then has the focus. The status row's keys are those of the
+pane, not of the row or result under the cursor: `b` on a row that is no path and `a` on a
+result that is no projection say so on the status row, and `q` on a result without a
+selector line does nothing. `+` / `-` in the result and the directory browser's own keys
+are named where they apply (in the browser's last line, in the key reference's line for
+`q`).
 
 Mouse: ops, form rows (a click selects, a click on the selected row is `Enter`, a right
-click steps a choice back and on a path row opens the directory browser), the buttons, job
-rows and their `✕`, section tabs, table headers, table / bar / tree rows, heatmap cells,
-scatter points, the selector line's chips, the model picker, the directory browser's rows
-(a click selects, a second one opens or picks) and the MEM segment are all recorded regions
-of the one mouse dispatcher (`Hit::Lab`).
+click steps a choice back and on a path row opens the directory browser), the strip's
+buttons, job rows and their `×`, section tabs, table headers, table / bar / tree rows,
+heatmap cells, scatter points, the selector line's chips, the model picker and the
+directory browser's rows (a click selects, a second one opens or picks) are all recorded
+regions of the one mouse dispatcher (`Hit::Lab`). The wheel scrolls every list; a
+scrollbar in the gutter shows where a list is and takes a click and a drag.
 
 ## Tests
 
 `cargo test --bin tachibana lab_` runs the lab's tests on the hermetic root
 (`tests/fixtures/root_tiny`) over a fixed memory probe; they write only under the system
-temp directory. `TACHIBANA_SHOW=<part of a schema> cargo test --bin tachibana
+temp directory. `cargo test --bin tachibana lab_frames -- --ignored --nocapture` prints the
+lab's frames at six sizes and with several results. `TACHIBANA_SHOW=<part of a schema> cargo test --bin tachibana
 lab_renderers -- --nocapture` prints that schema's sections as drawn.
 
 The tests of the form items above are in `src/tui/lab.rs` (`tui::lab::tests`): one per

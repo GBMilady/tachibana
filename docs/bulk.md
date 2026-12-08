@@ -152,6 +152,9 @@ and the entropy of `p_T`.
 - **Resume / determinism.** Each file is preallocated as `.part` and filled per document;
   a `.done` log lists finished documents. A rerun continues; the result is byte-identical
   for any worker count and after a resume (tested). Files of a different run are refused.
+  So is an `out_dir` that already holds a `manifest.json` which is not a soft-target
+  run's (a models root, another tool's output): the run would replace that manifest, so it
+  stops before writing anything and asks for a directory of its own.
 - **Consumer.** `train_lain.py --soft-targets <dump>` (training repo, `tools/train`:
   `SoftTargets`, `SoftTargetSet`, `open_soft_targets`; also `--soft-targets-weights` and
   `--soft-targets-tail {rest,uniform}`) reads these files in the `distill` stage in place

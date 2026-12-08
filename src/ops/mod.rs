@@ -18,11 +18,13 @@ pub mod lora_ops;
 pub mod model_ops;
 pub mod run_ops;
 pub mod schema;
+pub mod settings_ops;
 
 use crate::eval;
 use crate::model::{Model, QuantMode};
 use crate::registry::{self, Entry, Support};
 use crate::resources::{self, Governor, Overrides, Plan, Reservation, SessionScope};
+use crate::settings::{self, Applied, Settings, Source};
 use crate::tok::Tokenizer;
 use crate::variant;
 use anyhow::{anyhow, Context, Result};
@@ -32,7 +34,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::SystemTime;
 
 pub const TOOL_NAME: &str = "tachibana";
@@ -299,6 +301,10 @@ pub static OPS: &[OpDef] = &[
     OpDef { name: "adapters", summary: "The loaded Cart-LoRA adapters, in load order: header, resident bytes, users, governor reservation, scratch-buffer fit, and (with `model`) whether each fits that model.", kind: OpKind::Sync, schema: lora_ops::adapters_schema, run: lora_ops::adapters },
     OpDef { name: "adapter_unload", summary: "Drop a loaded Cart-LoRA adapter (or every unused one) and release its reservation. An adapter a chat session or a running op still uses stays.", kind: OpKind::Sync, schema: lora_ops::adapter_unload_schema, run: lora_ops::adapter_unload },
     OpDef { name: "adapter_route", summary: "Which adapter the cartridge's AUTO routing would pick for a user turn (keywords, bond gate, wired gate), over the loaded adapters or a lora_registry.json, with every bank's score. Nothing is attached.", kind: OpKind::Sync, schema: lora_ops::adapter_route_schema, run: lora_ops::adapter_route },
+    // ---- settings (settings_ops) ----
+    OpDef { name: "settings_get", summary: "The settings this run reads: the mode (builtin, shared or profile), the profile, the settings file and its SHA-256, and for every setting its value in force, where that comes from, its scope and whether this run reads it.", kind: OpKind::Sync, schema: settings_ops::settings_get_schema, run: settings_ops::settings_get },
+    OpDef { name: "settings_set", summary: "Set or clear settings for this session only (this MCP connection or CLI process), in memory. An argument a later call leaves out is filled from them and that call's result says so. Nothing is written.", kind: OpKind::Sync, schema: settings_ops::settings_set_schema, run: settings_ops::settings_set },
+    OpDef { name: "settings_write", summary: "Write a settings file at an explicit path: the given values, or what is in force now, as the file's values or as a named profile. No location is ever picked, and the settings file the TUI reads is refused unless the run was started with --settings-write.", kind: OpKind::Sync, schema: settings_ops::settings_write_schema, run: settings_ops::settings_write },
 ];
 
 pub fn find_op(name: &str) -> Option<&'static OpDef> {
@@ -312,6 +318,12 @@ pub fn find_op(name: &str) -> Option<&'static OpDef> {
 /// the job manager (the CLI runs it inline) is admitted here with the same plan the manager
 /// would use, so there is one admission rule for jobs. A governor refusal comes back as
 /// `guard::ResourceRefused`; a warning as `resource_warning` on the result.
+///
+/// Settings act here and nowhere else: before the op runs, arguments the caller left out
+/// are filled from the context's settings (`settings::Settings::fill`), and a result that
+/// settings touched carries a `settings` block saying which file, which profile and what
+/// was applied. A context on built-in settings (every one that was not handed others)
+/// fills nothing and adds nothing.
 pub fn run_op(ctx: &Ctx, name: &str, arguments: Value, ctl: &JobCtl) -> Result<Value> {
     let op = find_op(name).ok_or_else(|| bad(format!("unknown operation {name:?}")))?;
     run_def(ctx, op, arguments, ctl)
@@ -322,6 +334,7 @@ pub fn run_op(ctx: &Ctx, name: &str, arguments: Value, ctl: &JobCtl) -> Result<V
 /// (`JobManager::submit`), which is how a test runs an operation that is not registered.
 pub fn run_def(ctx: &Ctx, op: &OpDef, mut arguments: Value, ctl: &JobCtl) -> Result<Value> {
     let mem_guard = guard::take_mem_guard(&mut arguments)?;
+    let applied = ctx.fill_call(op, &mut arguments);
     let ov = guard::overrides_for(ctx, op, ctl, mem_guard);
     let _guard = ctx.enter(op.name);
     let _frame = guard::enter(ov.clone(), op.kind == OpKind::Job);
@@ -333,8 +346,22 @@ pub fn run_def(ctx: &Ctx, op: &OpDef, mut arguments: Value, ctl: &JobCtl) -> Res
             o.insert("oversubscribed".into(), json!(st.system.cores.map(|c| st.threads_active > c).unwrap_or(false)));
         }
     }
+    if let Some(applied) = applied {
+        ctx.report_settings(op, &ov, applied, &mut result);
+    }
     guard::attach_warnings(&mut result, guard::take_warnings());
     Ok(result)
+}
+
+/// The argument a filled call carries from `Ctx::prefill` to `run_def`: the number of the
+/// record of what was filled. It is taken off before the op sees its arguments; one that
+/// names no record is left in place, and the op refuses it as any unknown argument.
+pub const SETTINGS_TICKET: &str = "__settings_ticket";
+
+/// The ops that report the settings themselves: nothing is filled into them and their
+/// results carry no `settings` block.
+fn is_settings_op(op: &str) -> bool {
+    matches!(op, "settings_get" | "settings_set" | "settings_write")
 }
 
 /// An op's argument schema as callers see it: its own, plus the common `mem_guard`.
@@ -385,6 +412,16 @@ pub struct Ctx {
     exclusive_started: AtomicU64,
     /// Which shell runs the ops (`cli`, `mcp`): recorded as the `source` of a flag.
     origin: OnceLock<&'static str>,
+    /// The settings of this run: built-in unless the front end handed others in
+    /// (`set_settings`). Session values (`settings_set`) live in them.
+    settings: RwLock<Settings>,
+    /// `--settings-write`: `settings_write` may write the protected file.
+    settings_write: AtomicBool,
+    /// The settings file the TUI reads, which `settings_write` refuses to write.
+    protected_settings: Mutex<Option<PathBuf>>,
+    /// What `prefill` filled, by ticket, until `run_def` collects it.
+    tickets: Mutex<HashMap<u64, Applied>>,
+    next_ticket: AtomicU64,
 }
 
 struct Cached {
@@ -444,7 +481,7 @@ impl Drop for OpGuard<'_> {
 
 /// Ops that only read job state do not disturb a benchmark.
 fn is_passive(op: &str) -> bool {
-    matches!(op, "job_status" | "job_cancel" | "jobs" | "resources" | "resources_policy" | "resources_preflight" | "models_loaded" | "flags_list" | "flags_get" | "adapters" | "adapter_route")
+    matches!(op, "job_status" | "job_cancel" | "jobs" | "resources" | "resources_policy" | "resources_preflight" | "models_loaded" | "flags_list" | "flags_get" | "adapters" | "adapter_route") || is_settings_op(op)
 }
 
 impl Ctx {
@@ -482,7 +519,160 @@ impl Ctx {
             exclusive_waiting: AtomicUsize::new(0),
             exclusive_started: AtomicU64::new(0),
             origin: OnceLock::new(),
+            settings: RwLock::new(Settings::builtin()),
+            settings_write: AtomicBool::new(false),
+            protected_settings: Mutex::new(None),
+            tickets: Mutex::new(HashMap::new()),
+            next_ticket: AtomicU64::new(1),
         }))
+    }
+
+    /// As `open_with`, on the given settings (`set_settings`).
+    pub fn open_with_settings(root: PathBuf, governor: Governor, settings: Settings) -> Result<Arc<Self>> {
+        let ctx = Self::open_with(root, governor)?;
+        ctx.set_settings(settings);
+        Ok(ctx)
+    }
+
+    /// The settings of this run (a copy).
+    pub fn settings(&self) -> Settings {
+        self.settings.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Reads the settings of this run in place, without copying them.
+    pub fn read_settings<R>(&self, read: impl FnOnce(&Settings) -> R) -> R {
+        read(&self.settings.read().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// Makes `settings` the settings of this run: arguments left out are filled from them,
+    /// `default_threads` follows `threads.default`, and what they say about the memory
+    /// guard is handed to this context's governor, below the environment.
+    pub fn set_settings(&self, settings: Settings) {
+        let layer = settings.governor_layer();
+        *self.settings.write().unwrap_or_else(|p| p.into_inner()) = settings;
+        self.governor.apply_settings(layer);
+        self.jobs.wake();
+    }
+
+    /// Changes the settings of this run in place (a session value, a profile picked in the
+    /// TUI), then hands the governor what they now say.
+    pub fn update_settings<R>(&self, change: impl FnOnce(&mut Settings) -> R) -> R {
+        let (out, layer) = {
+            let mut st = self.settings.write().unwrap_or_else(|p| p.into_inner());
+            let out = change(&mut st);
+            (out, st.governor_layer())
+        };
+        self.governor.apply_settings(layer);
+        self.jobs.wake();
+        out
+    }
+
+    /// `--settings-write`: lets `settings_write` write the protected settings file.
+    pub fn allow_settings_write(&self, allow: bool) {
+        self.settings_write.store(allow, Ordering::SeqCst);
+    }
+
+    pub fn settings_write_allowed(&self) -> bool {
+        self.settings_write.load(Ordering::SeqCst)
+    }
+
+    /// Names the settings file the TUI reads, which `settings_write` then refuses to write
+    /// unless `allow_settings_write` was called. The binary sets it for every headless
+    /// run; a context nobody told has none.
+    pub fn protect_settings_file(&self, path: Option<PathBuf>) {
+        *self.protected_settings.lock().unwrap() = path;
+    }
+
+    pub fn protected_settings_file(&self) -> Option<PathBuf> {
+        self.protected_settings.lock().unwrap().clone()
+    }
+
+    fn cores(&self) -> usize {
+        self.governor.system().cores.or_else(|| std::thread::available_parallelism().ok().map(|n| n.get())).unwrap_or(1)
+    }
+
+    /// Fills the arguments a caller left out from this run's settings, ahead of `run_op`:
+    /// for a front end that needs the filled arguments before the op runs (the MCP server
+    /// plans a job's memory from them). What was filled travels with the arguments
+    /// (`SETTINGS_TICKET`) and is reported by the op's result as if `run_op` had filled it.
+    pub fn prefill(&self, op: &OpDef, arguments: &mut Value) {
+        if is_settings_op(op.name) || !arguments.is_object() {
+            return;
+        }
+        let applied = {
+            let st = self.settings.read().unwrap_or_else(|p| p.into_inner());
+            if st.is_plain() {
+                return;
+            }
+            st.fill_on(op, arguments, &|| self.cores())
+        };
+        if !applied.is_empty() {
+            // unique in this process, and not a number a caller would send by chance
+            let ticket = (self.next_ticket.fetch_add(1, Ordering::SeqCst) << 32) | (draw_seed() & 0xffff_ffff);
+            self.tickets.lock().unwrap().insert(ticket, applied);
+            arguments[SETTINGS_TICKET] = json!(ticket);
+        }
+    }
+
+    /// The fill step of `run_def`. `None` when settings have no part in this call.
+    fn fill_call(&self, op: &OpDef, arguments: &mut Value) -> Option<Applied> {
+        if is_settings_op(op.name) {
+            return None;
+        }
+        // what `prefill` filled for this call already
+        let earlier = match arguments.get(SETTINGS_TICKET).and_then(|t| t.as_u64()) {
+            Some(t) => self.tickets.lock().unwrap().remove(&t),
+            None => None,
+        };
+        if earlier.is_some() {
+            if let Some(o) = arguments.as_object_mut() {
+                o.remove(SETTINGS_TICKET);
+            }
+        }
+        let st = self.settings.read().unwrap_or_else(|p| p.into_inner());
+        if st.is_plain() && earlier.is_none() {
+            return None;
+        }
+        let mut applied = st.fill_on(op, arguments, &|| self.cores());
+        if let Some(e) = earlier {
+            applied.merge(e);
+        }
+        Some(applied)
+    }
+
+    /// Adds the `settings` block to a result: what was filled, and the settings in force
+    /// that are not arguments (`settings::START_KEYS`), each only when the settings value
+    /// is the one that holds for this call.
+    fn report_settings(&self, op: &OpDef, ov: &Overrides, mut applied: Applied, result: &mut Value) {
+        let st = self.settings();
+        // the default thread count, for an op that has no thread argument of its own
+        let schema = (op.schema)();
+        let has_threads = ["threads", "workers"].iter().any(|n| schema.get("properties").map(|p| p.get(*n).is_some()).unwrap_or(false));
+        if !has_threads {
+            if let Some((v, src)) = st.explicit(settings::key::THREADS) {
+                applied.note(settings::key::THREADS, v, &src);
+            }
+        }
+        // the memory guard: the policy when it is the settings' that decided, the headroom
+        // and the safety factor unless the environment fixed them
+        let (policy, scope) = self.governor.effective_policy(ov);
+        if matches!(scope, resources::Scope::Profile | resources::Scope::Settings) {
+            applied.note(settings::key::MEM_POLICY, json!(policy.label()), &Source::Saved);
+        }
+        let (layer, env_fixed) = (self.governor.settings_layer(), self.governor.env_fixed());
+        if let (false, Some(mb)) = (env_fixed.0, layer.headroom_mb) {
+            applied.note(settings::key::MEM_HEADROOM_MB, json!(mb), &Source::Saved);
+        }
+        if let (false, Some(f)) = (env_fixed.1, layer.safety) {
+            applied.note(settings::key::MEM_SAFETY, json!(f), &Source::Saved);
+        }
+        // the models root, unless --root or the environment named it
+        if let (v, Source::Profile(_) | Source::Saved) = st.lookup(settings::key::MODELS_ROOT) {
+            applied.note(settings::key::MODELS_ROOT, v, &Source::Saved);
+        }
+        if let (Some(block), Some(o)) = (st.block(&applied), result.as_object_mut()) {
+            o.insert("settings".into(), block);
+        }
     }
 
     /// Names the shell this context serves (`"cli"`, `"mcp"`); the first call wins.
@@ -781,10 +971,15 @@ impl Ctx {
     }
 
     /// Threads a job gets when the caller did not say: the cores divided among the jobs
-    /// running now, at least 1.
+    /// running now, at least 1. A run that reads settings follows `threads.default`
+    /// instead when it is set: every core, or a fixed number.
     pub fn default_threads(&self) -> usize {
-        let cores = self.governor.system().cores.or_else(|| std::thread::available_parallelism().ok().map(|n| n.get())).unwrap_or(1);
-        (cores / self.jobs.running().max(1)).max(1)
+        let wanted = self.settings.read().unwrap_or_else(|p| p.into_inner()).threads_default();
+        match wanted {
+            settings::Threads::N(n) => n.max(1),
+            settings::Threads::All => self.cores().max(1),
+            settings::Threads::Auto => (self.cores() / self.jobs.running().max(1)).max(1),
+        }
     }
 
     /// The referenced models, or every runnable one under the root when `refs` is empty.

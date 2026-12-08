@@ -1,14 +1,17 @@
-//! The CHAT view: a multi-turn Lain-at-NAVI conversation driven by `tachibana::chat`, with
-//! an editable STATE sidebar over the agent memory, the Lain token set, and the context.
+//! The chat view: a multi-turn Lain-at-NAVI conversation driven by `tachibana::chat`. The
+//! work column holds the transcript and the message section; the State panel (the agent
+//! memory, the context, the session's settings, the Lain token set) is a side column from
+//! 100 columns and a popup below; the token palette floats over both.
 //!
 //! Tokens from the worker are queued and *revealed* on the UI tick (at once, or at the
 //! model's `n64_tps` when N64 pacing is on). Tags execute at reveal time, so memory always
 //! reflects exactly what has been shown; a stop drops whatever is still queued.
 
-use super::ui::{bar, bold, draw_input, fit, panel, sp, st, wrap, wrap_words, AMBER, AMBER_DIM, BG, BLUE, BLUE_DIM, CRIMSON, CRIMSON_DIM, IVORY, IVORY_DIM};
-use super::flag_view::{marker_style, turn_key, Mark, MARK_BAD, MARK_GOOD, MARK_OFFER};
-use super::mouse::{Hit, InputBox, Overlay, Scroll};
-use super::{cache_has, get_model, load_failed, App, Focus, JobKind, LineEdit, Msg, View};
+use super::flag_view::{mark_role, mark_spans, turn_key, Mark, MARK_OFFER};
+use super::mouse::{Hit, InputBox, Overlay, Scroll, Tip};
+use super::theme::{fg, on, Role};
+use super::ui::{column_rule, fit, wrap, wrap_words};
+use super::{cache_has, get_model, glyph, inspector, keymap, load_failed, widgets, App, Cols, Focus, JobKind, LineEdit, Msg, View};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tachibana::agent::{Kind, FLAG_LOCKED, FLAG_MODEL, FLAG_PINNED, MAX_ENTRIES, MAX_EPISODES, MOODS};
 use tachibana::chat::{self, CardMode, ChatConfig, ChatEvent, Conversation, History, KvMode, KvState, RunParams, Stop, StopMode, CTX_PRESETS, N_SPECIALS, REPLY_PRESETS, STREAM_SINK_TOKENS};
@@ -17,18 +20,20 @@ use tachibana::model::Model;
 use tachibana::ops::{guard, Ctx, SessionHold};
 use tachibana::resources::{self, Overrides, Plan};
 use tachibana::sample::{SampleParams, TokenStat};
+use tachibana::settings::key;
 use tachibana::tok::Utf8Stream;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-/// An editable or actionable sidebar row.
+/// An editable or actionable row of the State panel.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Field {
     CtxCap,
@@ -63,20 +68,29 @@ pub enum Field {
     /// Episode by reverse index (0 = newest).
     Ep(usize),
     Tool(usize),
-    /// A section header of the sidebar: Enter or a click folds / unfolds it.
+    /// A section header of the State panel: Enter or a click folds / unfolds it.
     Section(usize),
 }
 
-/// Sections of the STATE sidebar, in their default order.
+/// Sections of the State panel, in their default order.
 pub const SECTIONS: usize = 9;
 pub const SEC_SESSION: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RowKind {
+    /// A section's header. Its value is empty, or says what a folded section holds.
     Header,
+    /// A value that can be edited, stepped or run.
     Field,
+    /// A value that is only reported.
     Info,
+    /// Words of explanation.
     Dim,
+    /// A placeholder: nothing there yet, or a token that was not used.
+    Faint,
+    /// The memory card as it will be fed.
+    Card,
+    /// A warning: drawn with `!`.
     Warn,
 }
 
@@ -85,6 +99,14 @@ pub struct Row {
     pub kind: RowKind,
     pub label: String,
     pub value: String,
+    /// A bar before the value: the part of it that is filled (the context in use).
+    pub bar: Option<f64>,
+    /// The setting a new conversation takes this value from (`settings::key`): what the
+    /// row's balloon explains.
+    pub setting: Option<&'static str>,
+    /// What the row's balloon says beyond the row itself (the rest of the last turn's
+    /// figures behind `last turn`).
+    pub more: Option<String>,
 }
 
 struct Finished {
@@ -146,17 +168,18 @@ pub struct ChatUi {
     /// session to keep.
     sess_dir: Option<PathBuf>,
     pub input: LineEdit,
-    /// Inline editor of the sidebar.
+    /// Inline editor of the State panel.
     pub edit: LineEdit,
     pub editing: Option<Field>,
     pub side_sel: usize,
     pub(super) side_scroll: usize,
-    /// Keep the selected sidebar row in view. The wheel clears it so the list can be
+    /// Keep the selected row of the State panel in view. The wheel clears it so the list can be
     /// scrolled away from the selection; moving the selection sets it again.
     pub(super) side_follow: bool,
-    /// Folded sections of the sidebar (by default-order index).
+    /// Folded sections of the State panel (by default-order index). Session starts folded:
+    /// its settings rarely change, and their defaults are in the Settings tab.
     pub collapsed: [bool; SECTIONS],
-    /// Show the SESSION section first.
+    /// Show the Session section first.
     pub session_top: bool,
     pub raw_view: bool,
     pub ctx_view: bool,
@@ -208,7 +231,10 @@ impl ChatUi {
             side_sel: 0,
             side_scroll: 0,
             side_follow: true,
-            collapsed: [false; SECTIONS],
+            // the session's settings and the three reference sections after them (token
+            // counts, what is not simulated, the log) start folded: the panel opens on what
+            // changes from turn to turn, without a scrollbar
+            collapsed: std::array::from_fn(|i| i >= SEC_SESSION),
             session_top: false,
             raw_view: false,
             ctx_view: false,
@@ -281,7 +307,7 @@ impl App {
         }
         self.view = View::Chat;
         self.focus = Focus::Prompt;
-        self.status = "chat: Enter sends · Tab opens the STATE sidebar · Ctrl-Y sends your text as Lain's reply (tests the tag protocol)".into();
+        self.status = "chat: Enter sends, Tab goes to the next pane, Ctrl-Y sends your text as Lain's reply".into();
     }
 
     pub(super) fn chat_busy(&self) -> bool {
@@ -562,11 +588,20 @@ impl App {
         self.status = "new conversation: transcript and KV cleared, memory kept".into();
     }
 
-    /// Moves the sidebar selection to a field (first match).
+    /// Moves the State panel's selection to a field (first match). A field inside a folded
+    /// section is found too: its section is unfolded for it (Session starts folded).
     #[cfg(test)]
     pub(super) fn chat_select(&mut self, f: &Field) -> bool {
-        let rows = side_rows(self);
-        match rows.iter().position(|r| r.field.as_ref() == Some(f)) {
+        let find = |app: &mut App| side_rows(app).iter().position(|r| r.field.as_ref() == Some(f));
+        let mut at = find(self);
+        for i in 0..SECTIONS {
+            if at.is_none() && self.chat.collapsed[i] {
+                self.chat.collapsed[i] = false;
+                at = find(self);
+                self.chat.collapsed[i] = at.is_some().then_some(false).unwrap_or(true);
+            }
+        }
+        match at {
             Some(i) => {
                 self.chat.side_sel = i;
                 true
@@ -575,7 +610,7 @@ impl App {
         }
     }
 
-    /// Saves an open inline sidebar edit (what Enter does). No-op otherwise.
+    /// Saves an open inline edit of the State panel (what Enter does). No-op otherwise.
     pub(super) fn chat_side_commit(&mut self) {
         if self.focus != Focus::SideEdit {
             return;
@@ -587,7 +622,7 @@ impl App {
         self.focus = Focus::Side;
     }
 
-    /// Wheel on a sidebar row's value: steps numbers and cycles. False when the row is not
+    /// Wheel on the value of a State row: steps numbers and cycles. False when the row is not
     /// of that kind.
     pub(super) fn chat_wheel_adjust(&mut self, row: usize, d: i32) -> bool {
         let rows = side_rows(self);
@@ -600,7 +635,7 @@ impl App {
         }
     }
 
-    /// Scrolls the sidebar list by `delta` rows without moving the selection.
+    /// Scrolls the State panel by `delta` rows without moving the selection.
     pub(super) fn chat_side_scroll(&mut self, delta: isize, max: usize) {
         self.chat.side_follow = false;
         self.chat.side_scroll = (self.chat.side_scroll.min(max) as isize + delta).clamp(0, max as isize) as usize;
@@ -703,7 +738,7 @@ impl App {
         }
     }
 
-    /// Enter on a sidebar row: open the inline editor, toggle, or run the action.
+    /// Enter on a State row: open the inline editor, toggle, or run the action.
     fn chat_activate(&mut self, f: Field) {
         if let Field::Section(i) = f {
             if let Some(c) = self.chat.collapsed.get_mut(i) {
@@ -852,6 +887,11 @@ impl App {
     /// (t p q k n h r e z s ?).
     pub(super) fn chat_key(&mut self, k: &KeyEvent) -> bool {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        // `Tab` and `Shift-Tab` are the shell's: its ring is message, transcript, State panel
+        // (below 100 columns the panel is a popup that is up while it has the keyboard)
+        if matches!(k.code, KeyCode::Tab | KeyCode::BackTab) && matches!(self.focus, Focus::Prompt | Focus::Normal | Focus::Side) {
+            return false;
+        }
         if ctrl && matches!(self.focus, Focus::Prompt | Focus::Normal) {
             match k.code {
                 KeyCode::Char('y') => {
@@ -889,7 +929,6 @@ impl App {
                         }
                     }
                     KeyCode::Enter => self.chat_send(),
-                    KeyCode::Tab => self.focus = Focus::Side,
                     KeyCode::PageUp => self.chat.scroll_back += 5,
                     KeyCode::PageDown => self.chat.scroll_back = self.chat.scroll_back.saturating_sub(5),
                     _ => self.chat.input.key(k),
@@ -939,7 +978,7 @@ impl App {
                 self.chat.side_sel = self.chat.side_sel.min(n - 1);
                 let field = rows.get(self.chat.side_sel).and_then(|r| r.field.clone());
                 match k.code {
-                    KeyCode::Esc | KeyCode::Tab => self.focus = Focus::Prompt,
+                    KeyCode::Esc => self.focus = Focus::Prompt,
                     KeyCode::Up => self.chat.side_sel = self.chat.side_sel.saturating_sub(1),
                     KeyCode::Down => self.chat.side_sel = (self.chat.side_sel + 1).min(n - 1),
                     KeyCode::PageUp => self.chat.side_sel = self.chat.side_sel.saturating_sub(10),
@@ -986,7 +1025,7 @@ impl App {
                         self.chat.session_top = !self.chat.session_top;
                         self.chat.side_sel = 0;
                         self.chat.side_scroll = 0;
-                        self.status = if self.chat.session_top { "SESSION settings moved to the top of the sidebar".into() } else { "sidebar sections in their default order".into() };
+                        self.status = if self.chat.session_top { "Session settings moved to the top of the State panel".into() } else { "State panel sections in their default order".into() };
                     }
                     KeyCode::Char('d') | KeyCode::Delete => {
                         if let Some(f) = &field {
@@ -1007,16 +1046,12 @@ impl App {
                     self.focus = Focus::Prompt;
                     true
                 }
-                KeyCode::Tab => {
-                    self.focus = Focus::Side;
-                    true
-                }
                 KeyCode::Esc => {
                     if self.chat_busy() {
                         self.chat_stop();
                         self.status = "stopped".into();
                     } else {
-                        self.view = View::Playground;
+                        self.switch_view(View::Playground);
                     }
                     true
                 }
@@ -1073,22 +1108,23 @@ impl App {
                 _ => false,
             },
             Focus::Path | Focus::LabForm | Focus::LabResult | Focus::LabJobs | Focus::LabEdit => false,
+            // the strip and the panes of other views: their keys are the app's
+            Focus::Output | Focus::Strip | Focus::Table | Focus::Detail | Focus::Settings | Focus::SettingsEdit => false,
         }
     }
 }
 
-// ---- sidebar rows ------------------------------------------------------------------------
+// ---- State panel rows --------------------------------------------------------------------
 
 fn header(n: &mut usize, title: String) -> Row {
-    // `n` counts sections in their default order; the shown number is set once the order
-    // and the folds are applied
-    let row = Row { field: Some(Field::Section(*n)), kind: RowKind::Header, label: title, value: String::new() };
+    // `n` counts sections in their default order
+    let row = Row { field: Some(Field::Section(*n)), kind: RowKind::Header, label: title, value: String::new(), bar: None, setting: None, more: None };
     *n += 1;
     row
 }
 
-/// Applies the section order (SESSION first on request) and the folds, and numbers the
-/// headers as shown.
+/// Applies the section order (Session first on request) and the folds. A folded section
+/// keeps its header, whose value then says what is folded away (`12 settings, folded`).
 fn arrange(rows: Vec<Row>, collapsed: &[bool; SECTIONS], session_top: bool) -> Vec<Row> {
     let mut blocks: Vec<(usize, Vec<Row>)> = Vec::new();
     for r in rows {
@@ -1108,12 +1144,20 @@ fn arrange(rows: Vec<Row>, collapsed: &[bool; SECTIONS], session_top: bool) -> V
         }
     }
     let mut out = Vec::new();
-    for (n, (id, mut block)) in blocks.into_iter().enumerate() {
-        let folded = collapsed.get(id).copied().unwrap_or(false);
-        let hidden = block.len() - 1;
-        let head = &mut block[0];
-        head.label = if folded { format!("▸ {} {} ({hidden})", n + 1, head.label) } else { format!("▾ {} {}", n + 1, head.label) };
-        if folded {
+    for (id, mut block) in blocks {
+        if collapsed.get(id).copied().unwrap_or(false) {
+            let hidden = block.len() - 1;
+            block[0].value = if id == SEC_SESSION {
+                format!("{} settings, folded", block.iter().filter(|r| r.kind == RowKind::Field).count())
+            } else {
+                format!("{hidden} {}, folded", if hidden == 1 { "row" } else { "rows" })
+            };
+            // a long title keeps its name alone, so that what is folded is said whole
+            if block[0].label.width() + block[0].value.width() > 34 {
+                if let Some(name) = block[0].label.split("  ").next() {
+                    block[0].label = name.to_string();
+                }
+            }
             block.truncate(1);
         }
         out.extend(block);
@@ -1122,14 +1166,29 @@ fn arrange(rows: Vec<Row>, collapsed: &[bool; SECTIONS], session_top: bool) -> V
 }
 
 fn field(f: Field, label: &str, value: String) -> Row {
-    Row { field: Some(f), kind: RowKind::Field, label: label.to_string(), value }
+    Row { field: Some(f), kind: RowKind::Field, label: label.to_string(), value, bar: None, setting: None, more: None }
 }
 
-fn info(kind: RowKind, text: String) -> Row {
-    Row { field: None, kind, label: String::new(), value: text }
+/// A row that only reports: a label and its value.
+fn info(label: &str, value: String) -> Row {
+    Row { field: None, kind: RowKind::Info, label: label.to_string(), value, bar: None, setting: None, more: None }
 }
 
-/// Every row of the STATE sidebar, top to bottom.
+/// A row of words across the panel, without a label.
+fn words(kind: RowKind, text: String) -> Row {
+    Row { field: None, kind, label: String::new(), value: text, bar: None, setting: None, more: None }
+}
+
+impl Row {
+    /// The same row, with the setting a new conversation takes this value from (its
+    /// balloon is the setting's own definition).
+    fn of(mut self, key: &'static str) -> Row {
+        self.setting = Some(key);
+        self
+    }
+}
+
+/// Every row of the State panel, top to bottom.
 pub fn side_rows(app: &mut App) -> Vec<Row> {
     let (seq_len, n64_tps, model_cfg) = match app.selected() {
         Some(e) => (e.cfg.as_ref().map(|c| c.seq_len), e.n64_tps, e.cfg.clone()),
@@ -1159,68 +1218,79 @@ pub fn side_rows(app: &mut App) -> Vec<Row> {
     let m = &conv.memory;
     let mut rows = Vec::new();
     let mut n = 0usize;
+    let none = || "-".to_string();
+    let turns = |n: usize| format!("{n} turn{}", if n == 1 { "" } else { "s" });
 
-    rows.push(header(&mut n, "IDENTITY · BOND · MOOD".into()));
+    rows.push(header(&mut n, "Identity, bond, mood".into()));
     rows.push(field(Field::Name, "name", if m.user_name.is_empty() { "? (unknown)".into() } else { m.user_name.clone() }));
-    rows.push(field(Field::Nick, "nick", if m.user_nick.is_empty() { "—".into() } else { m.user_nick.clone() }));
-    rows.push(info(RowKind::Info, format!("tier {}  (2·aff + trust = {})", m.tier().name(), m.affinity as i32 * 2 + m.trust as i32)));
+    rows.push(field(Field::Nick, "nick", if m.user_nick.is_empty() { none() } else { m.user_nick.clone() }));
+    rows.push(info("tier", format!("{}  (2·aff + trust = {})", m.tier().name(), m.affinity as i32 * 2 + m.trust as i32)));
     rows.push(field(Field::Aff, "affinity", format!("{:+}", m.affinity)));
     rows.push(field(Field::Trust, "trust", format!("{:+}", m.trust)));
     rows.push(field(Field::Play, "playful", format!("{:+}", m.playfulness)));
     rows.push(field(Field::Wired, "wired", format!("{}", m.wired_sync)));
-    rows.push(field(Field::Mood, "mood", format!("{} ({}/26)", conv.mood_name(), conv.mood + 1)));
+    rows.push(field(Field::Mood, "mood", format!("{} ({} of {})", conv.mood_name(), conv.mood + 1, MOODS.len())));
 
-    rows.push(header(&mut n, "CONTEXT".into()));
-    rows.push(info(RowKind::Dim, "card for the next turn:".into()));
+    rows.push(header(&mut n, "Context".into()));
+    rows.push(words(RowKind::Dim, "card for the next turn".into()));
     if card.is_empty() {
-        rows.push(info(RowKind::Info, "(no card)".into()));
+        rows.push(words(RowKind::Faint, "(no card)".into()));
     } else {
-        let bytes: Vec<char> = card.chars().collect();
-        for chunk in bytes.chunks(40) {
-            rows.push(info(RowKind::Info, chunk.iter().collect()));
+        let chars: Vec<char> = card.chars().collect();
+        for chunk in chars.chunks(40) {
+            rows.push(words(RowKind::Card, chunk.iter().collect()));
         }
     }
+    // The section holds what the next turn will be fed and what the last one cost. The
+    // other figures of the last turn are behind its row's balloon and, with the figures
+    // of the whole session, in the Session section.
     let last = conv.turns.iter().rev().find(|t| t.notice.is_none());
+    let mut figures: Vec<Row> = Vec::new();
     if let Some(t) = last {
         let s = &t.stats;
         let cap = s.ctx_cap.max(1);
         let used = if s.ctx_used > 0 { s.ctx_used } else { s.prompt_tokens + s.generated };
-        rows.push(info(RowKind::Info, format!("{} {}/{}", bar(used as f64 / cap as f64, 18), used.min(cap), cap)));
-        rows.push(info(RowKind::Info, format!("prompt {} = {} reused + {} fed", s.prompt_tokens, s.reused, s.fed)));
-        rows.push(info(RowKind::Info, format!("generated {} · window rolls {}", s.generated, s.shifts)));
-        rows.push(info(RowKind::Info, format!("turns in context {} · dropped {}", t.turns_in_context, t.turns_dropped)));
+        rows.push(Row { bar: Some(used as f64 / cap as f64), ..words(RowKind::Info, format!("{} of {} tokens", used.min(cap), cap)) });
+        figures.push(info("generated", format!("{}, window rolls {}", s.generated, s.shifts)));
+        figures.push(info("in context", format!("{}, {} dropped", turns(t.turns_in_context), t.turns_dropped)));
+        if s.generated > 0 && t.stop != Some(Stop::Scripted) {
+            figures.push(info("log-p", format!("{:.2} mean, entropy {:.2}", s.mean_logprob(), s.mean_entropy())));
+        }
+        let more = figures.iter().map(|r| format!("{}  {}", r.label, r.value)).collect::<Vec<_>>().join("\n");
+        rows.push(Row { more: Some(more), ..info("last turn", format!("{} prompt = {} reused + {} fed", s.prompt_tokens, s.reused, s.fed)) });
         if let Some((kept, cut)) = t.folded {
-            rows.push(info(RowKind::Warn, format!("folded: {STREAM_SINK_TOKENS} sinks + {kept} tail, cut {cut}")));
+            rows.push(words(RowKind::Warn, format!("folded: {STREAM_SINK_TOKENS} sinks + {kept} tail, cut {cut}")));
         }
         if t.card_dropped {
-            rows.push(info(RowKind::Warn, "card dropped: prompt would not fit".into()));
+            rows.push(words(RowKind::Warn, "card dropped: the prompt would not fit".into()));
         }
         if let Some(tps) = n64_tps.filter(|t| *t > 0.0) {
-            rows.push(info(RowKind::Info, format!("N64 est: TTFT {:.1}s · reply {:.1}s", s.fed as f64 / tps, s.generated as f64 / tps)));
-            rows.push(info(RowKind::Dim, format!("  (fed and generated tokens at {tps} tok/s)")));
+            rows.push(info("N64 est.", format!("first token {:.1} s, reply {:.1} s", s.fed as f64 / tps, s.generated as f64 / tps)));
         }
         if let Some(mc) = &model_cfg {
             let now = chat::n64_kv_bytes(mc, used.min(cap)) as f64 / 1024.0;
             let full = chat::n64_kv_bytes(mc, cap) as f64 / 1024.0;
-            rows.push(info(RowKind::Info, format!("N64 INT8 KV {now:.0} KiB · at cap {full:.0} KiB")));
+            rows.push(info("N64 KV", format!("{now:.0} KiB now, {full:.0} KiB at the cap")));
         }
         // what this session's FP32 KV cache has on the memory governor's books
         match c.reserved_bytes() {
             0 => {}
-            b => rows.push(info(RowKind::Info, format!("mem guard: {} reserved for KV", resources::human(b)))),
+            b => rows.push(info("reserved", format!("{} for the KV cache", resources::human(b)))),
         }
     } else {
-        rows.push(info(RowKind::Dim, "no turn yet".into()));
+        rows.push(words(RowKind::Faint, "no turn yet".into()));
     }
-    rows.push(info(RowKind::Info, format!("transcript {} turns · {} tokens", conv.turns.len(), transcript_tokens)));
+    if let Some(tps) = n64_tps.filter(|t| *t > 0.0) {
+        // the rate the N64 estimates above are made with, and the pace of `pace on`
+        figures.insert(0, info("N64 speed", format!("{tps:.1} tok/s")));
+    }
+    figures.push(info("transcript", format!("{}, {} tokens", turns(conv.turns.len()), transcript_tokens)));
+    figures.push(info("mood first", conv.mood_first_rate().map(|r| format!("{:.0} % of replies", r * 100.0)).unwrap_or_else(none)));
     let roles: usize = conv.turns.iter().map(|t| t.role_tokens).sum();
-    rows.push(info(
-        RowKind::Info,
-        format!("mood-first {} · role tokens in replies {}", conv.mood_first_rate().map(|r| format!("{:.0}%", r * 100.0)).unwrap_or_else(|| "—".into()), roles),
-    ));
+    figures.push(info("roles", format!("{roles} role tokens in replies")));
 
-    rows.push(header(&mut n, format!("MEMORY {}/{}", m.entries.len(), MAX_ENTRIES)));
-    rows.push(field(Field::AddMem, "+ add", "kind:key=value (a)".into()));
+    rows.push(header(&mut n, format!("Memory  {} of {}", m.entries.len(), MAX_ENTRIES)));
+    rows.push(field(Field::AddMem, "+ add", "kind:key=value".into()));
     for (i, e) in m.entries.iter().enumerate() {
         let mut flags = String::new();
         if e.flags & FLAG_PINNED != 0 {
@@ -1235,70 +1305,92 @@ pub fn side_rows(app: &mut App) -> Vec<Row> {
         rows.push(field(Field::Mem(i), e.kind.name(), format!("{}: {}  i{} v{:+}{}", e.key, e.text, e.importance, e.valence, flags)));
     }
 
-    rows.push(header(&mut n, format!("EPISODES {}/{}", m.episodes.len(), MAX_EPISODES)));
+    rows.push(header(&mut n, format!("Episodes  {} of {}", m.episodes.len(), MAX_EPISODES)));
     for (r, ep) in m.episodes.iter().rev().enumerate() {
         rows.push(field(Field::Ep(r), &format!("#{}", ep.turn_id), format!("{}{}", ep.summary, if ep.flags & 2 != 0 { "  <ep:>" } else { "" })));
     }
 
-    rows.push(header(&mut n, format!("TOOLS {}", m.tools.len())));
+    rows.push(header(&mut n, format!("Tools  {}", m.tools.len())));
     for (i, (k, v)) in m.tools.iter().enumerate() {
         rows.push(field(Field::Tool(i), k, v.clone()));
     }
-    rows.push(info(RowKind::Dim, "sim: chat_memory.c does not execute".into()));
-    rows.push(info(RowKind::Dim, "<tool:> yet; N64 prints it verbatim".into()));
 
-    rows.push(header(&mut n, "SESSION".into()));
+    rows.push(header(&mut n, "Session".into()));
     let beyond = seq_len.map(|s| cfg.ctx_cap > s).unwrap_or(false);
-    rows.push(field(Field::CtxCap, "ctx cap", format!("{}{}", cfg.ctx_cap, if beyond { "  > seq_len" } else { "" })));
+    rows.push(field(Field::CtxCap, "ctx cap", format!("{}{}", cfg.ctx_cap, if beyond { "  > seq_len" } else { "" })).of(key::CHAT_CTX_CAP));
     if beyond {
-        rows.push(info(RowKind::Warn, format!("beyond seq_len {}, not runnable on N64", seq_len.unwrap_or(0))));
+        rows.push(words(RowKind::Warn, format!("beyond seq_len {}, not runnable on N64", seq_len.unwrap_or(0))));
     }
-    rows.push(field(Field::KvMode, "kv mode", cfg.kv_mode.label().into()));
-    rows.push(field(Field::History, "history", cfg.history.label()));
+    rows.push(field(Field::KvMode, "kv mode", cfg.kv_mode.label().into()).of(key::CHAT_KV_MODE));
+    rows.push(field(Field::History, "history", cfg.history.label()).of(key::CHAT_HISTORY));
     let budget = cfg.reply_budget();
-    rows.push(field(Field::ReplyCap, "reply cap", if budget == cfg.reply_cap { format!("{}", cfg.reply_cap) } else { format!("{} (budget {budget})", cfg.reply_cap) }));
-    rows.push(field(Field::StopMode, "stop on", cfg.stop.label().into()));
-    rows.push(field(Field::Card, "card", cfg.card.label().into()));
-    rows.push(field(Field::Episodes, "|E: recall", on_off(cfg.episodes)));
-    rows.push(field(Field::Heuristics, "path A", format!("{} (user heuristics)", on_off(cfg.heuristics))));
-    rows.push(field(Field::TagExec, "path B", format!("{} (model tags)", on_off(cfg.exec_tags))));
-    rows.push(field(Field::ToolSim, "tool sim", on_off(cfg.sim_tools)));
-    rows.push(field(Field::AutoEpisode, "auto ep", on_off(cfg.auto_episode)));
-    rows.push(field(Field::SeedMode, "seed mode", if random { "random every turn".into() } else { "fixed".into() }));
+    rows.push(field(Field::ReplyCap, "reply cap", if budget == cfg.reply_cap { format!("{}", cfg.reply_cap) } else { format!("{} (budget {budget})", cfg.reply_cap) }).of(key::CHAT_REPLY_CAP));
+    rows.push(field(Field::StopMode, "stop on", cfg.stop.label().into()).of(key::CHAT_STOP));
+    rows.push(field(Field::Card, "card", cfg.card.label().into()).of(key::CHAT_CARD));
+    rows.push(field(Field::Episodes, "|E: recall", on_off(cfg.episodes)).of(key::CHAT_EPISODES));
+    rows.push(field(Field::Heuristics, "path A", format!("{} (user heuristics)", on_off(cfg.heuristics))).of(key::CHAT_HEURISTICS));
+    rows.push(field(Field::TagExec, "path B", format!("{} (model tags)", on_off(cfg.exec_tags))).of(key::CHAT_EXEC_TAGS));
+    rows.push(field(Field::ToolSim, "tool sim", on_off(cfg.sim_tools)).of(key::CHAT_SIM_TOOLS));
+    rows.push(field(Field::AutoEpisode, "auto ep", on_off(cfg.auto_episode)).of(key::CHAT_AUTO_EPISODE));
+    rows.push(field(Field::SeedMode, "seed mode", if random { "random every turn".into() } else { "fixed".into() }).of(key::CHAT_SEED_RANDOM));
     rows.push(field(Field::Seed, "seed", if random { format!("{seed} (last used)") } else { seed.to_string() }));
-    rows.push(field(Field::Prefill, "prefill", if cfg.prefill.is_empty() { "—".into() } else { cfg.prefill.clone() }));
-    rows.push(field(Field::System, "system", if cfg.system.is_empty() { "— (card alone)".into() } else { cfg.system.clone() }));
+    rows.push(field(Field::Prefill, "prefill", if cfg.prefill.is_empty() { none() } else { cfg.prefill.clone() }));
+    rows.push(field(Field::System, "system", if cfg.system.is_empty() { "- (card alone)".into() } else { cfg.system.clone() }).of(key::CHAT_SYSTEM));
     rows.push(field(Field::RawView, "raw view", on_off(c.raw_view)));
     rows.push(field(Field::NewBoot, "new boot", format!("boot {} → {}", m.current_boot, m.current_boot.wrapping_add(1))));
     rows.push(field(Field::ClearMemory, "clear mem", "wipe the agent memory".into()));
-    rows.push(info(RowKind::Info, format!("flags {flag_count} in the ledger · here {flag_good} good, {flag_bad} bad")));
-    rows.push(field(Field::FlagLedger, "flag dir", flag_dir));
+    // what the session has measured: the model's N64 rate, the last turn, the transcript
+    rows.extend(figures);
+    rows.push(info("flags", format!("{flag_count} in the ledger, here {flag_good} good, {flag_bad} bad")));
+    rows.push(field(Field::FlagLedger, "flag dir", flag_dir).of(key::FLAGS));
 
-    rows.push(header(&mut n, "TOKENS  id text  prompt/emitted".into()));
+    rows.push(header(&mut n, "Tokens  id, text, in prompt / emitted".into()));
     for id in 0..N_SPECIALS.min(tok.vocab_size()) {
         let text = String::from_utf8_lossy(&tok.pieces[id].text).into_owned();
         let (p, e) = (conv.in_prompt[id], conv.emitted[id]);
-        let kind = if p > 0 || e > 0 { RowKind::Info } else { RowKind::Dim };
-        rows.push(info(kind, format!("{id:>2} {:<14} {p:>4} / {e}", text)));
+        let kind = if p > 0 || e > 0 { RowKind::Info } else { RowKind::Faint };
+        rows.push(words(kind, format!("{id:>2} {:<14} {p:>4} / {e}", text)));
     }
 
-    rows.push(header(&mut n, "NOT SIMULATED".into()));
-    rows.push(info(RowKind::Dim, "chat_mood.c keyword valence drift".into()));
-    rows.push(info(RowKind::Dim, "Cart-LoRA (LNLR) routing".into()));
+    rows.push(header(&mut n, "Not simulated".into()));
+    rows.push(words(RowKind::Dim, "tools: chat_memory.c does not run".into()));
+    rows.push(words(RowKind::Dim, "<tool:> yet; the N64 prints it verbatim".into()));
+    rows.push(words(RowKind::Dim, "chat_mood.c keyword valence drift".into()));
+    rows.push(words(RowKind::Dim, "Cart-LoRA (LNLR) routing".into()));
 
-    rows.push(header(&mut n, "LOG".into()));
+    rows.push(header(&mut n, "Log".into()));
     if conv.log.is_empty() {
-        rows.push(info(RowKind::Dim, "nothing yet".into()));
+        rows.push(words(RowKind::Faint, "nothing yet".into()));
     }
     for l in conv.log.iter().rev().take(40).rev() {
-        rows.push(info(RowKind::Info, l.clone()));
+        rows.push(words(RowKind::Info, l.clone()));
     }
     arrange(rows, &c.collapsed, c.session_top)
 }
 
 // ---- rendering ---------------------------------------------------------------------------
 
-/// Reply text with `<…>` tags in amber and `<|…|>` control tokens in crimson.
+/// The State panel's column from 100 columns up, its rule included (section 4: inspect, 46).
+const STATE_W: u16 = 46;
+/// The State panel's box below 100 columns: as wide as the column, and its border.
+const POPUP_W: u16 = 48;
+/// The cells the speaker's name takes before a turn's text (`lain ▸ `); what a turn wraps to
+/// hangs under its text at this indent, and so does its stats row.
+const INDENT: usize = 7;
+/// The label column of a State row.
+const LABEL_W: usize = 10;
+
+fn put(f: &mut Frame, x: u16, y: u16, s: &str, style: Style, end: u16) -> u16 {
+    let area = f.area();
+    let end = end.min(area.right());
+    if y < area.y || y >= area.bottom() || x < area.x || x >= end {
+        return x;
+    }
+    f.buffer_mut().set_stringn(x, y, s, (end - x) as usize, style).0
+}
+
+/// Reply text as the model wrote it: `<…>` tags muted and `<|…|>` control tokens bold, so
+/// the protocol stands apart from the words without a hue of its own.
 fn raw_segs(raw: &str, out: &mut Vec<(String, Style)>) {
     let b = raw.as_bytes();
     let mut i = 0;
@@ -1310,10 +1402,10 @@ fn raw_segs(raw: &str, out: &mut Vec<(String, Style)>) {
                 if b[i + 1 + e] == b'>' {
                     let close = i + 1 + e + 1;
                     if plain < i {
-                        out.push((raw[plain..i].to_string(), st(IVORY)));
+                        out.push((raw[plain..i].to_string(), fg(Role::Text)));
                     }
                     let tag = &raw[i..close];
-                    out.push((tag.to_string(), if tag.starts_with("<|") { bold(CRIMSON) } else { st(AMBER) }));
+                    out.push((tag.to_string(), if tag.starts_with("<|") { fg(Role::Text).add_modifier(Modifier::BOLD) } else { fg(Role::Muted) }));
                     i = close;
                     plain = close;
                     continue;
@@ -1323,193 +1415,308 @@ fn raw_segs(raw: &str, out: &mut Vec<(String, Style)>) {
         i += 1;
     }
     if plain < b.len() {
-        out.push((raw[plain..].to_string(), st(IVORY)));
+        out.push((raw[plain..].to_string(), fg(Role::Text)));
     }
 }
 
-fn transcript_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+/// A clickable mark in the transcript: its line, its first cell and width in the text
+/// column, what a click does and what its balloon says.
+struct MarkAt {
+    row: usize,
+    x: u16,
+    w: u16,
+    hit: Hit,
+    tip: Tip,
+}
+
+#[derive(Default)]
+struct Transcript {
+    lines: Vec<Line<'static>>,
+    marks: Vec<MarkAt>,
+}
+
+impl Transcript {
+    /// Text under a speaker: the name leads the first line, the rest hangs under the text.
+    fn block(&mut self, name: Span<'static>, segs: &[(String, Style)], width: usize) {
+        for (i, l) in wrap_words(segs, width.saturating_sub(INDENT).max(1)).into_iter().enumerate() {
+            let mut spans = vec![if i == 0 { name.clone() } else { Span::styled(" ".repeat(INDENT), fg(Role::Text)) }];
+            spans.extend(l.spans);
+            self.lines.push(Line::from(spans));
+        }
+    }
+
+    /// The figures under a turn, at the indent of its text, two cells apart: on one row
+    /// when they fit, and going on to the next row when they do not, so none is dropped.
+    fn rows(&mut self, parts: Vec<Vec<Span<'static>>>, width: usize) {
+        let room = width.saturating_sub(INDENT);
+        let indent = || Span::styled(" ".repeat(INDENT), fg(Role::Text));
+        let mut spans = vec![indent()];
+        let mut used = 0;
+        for part in parts {
+            let w: usize = part.iter().map(|s| s.content.width()).sum();
+            if used > 0 && used + 2 + w > room {
+                self.lines.push(Line::from(std::mem::replace(&mut spans, vec![indent()])));
+                used = 0;
+            }
+            if used > 0 {
+                spans.push(Span::styled("  ", fg(Role::Text)));
+                used += 2;
+            }
+            spans.extend(part);
+            used += w;
+        }
+        self.lines.push(Line::from(spans));
+    }
+}
+
+/// A number with its unit: the value in text, the unit muted.
+fn num(n: String, unit: &str) -> Vec<Span<'static>> {
+    vec![Span::styled(n, fg(Role::Text)), Span::styled(unit.to_string(), fg(Role::Muted))]
+}
+
+fn transcript(app: &App, width: usize) -> Transcript {
     let c = &app.chat;
     let conv = &c.conv;
-    let mut segs: Vec<(String, Style)> = Vec::new();
+    let (text, muted) = (fg(Role::Text), fg(Role::Muted));
+    let mut t = Transcript::default();
+    t.lines.push(Line::default());
     if conv.turns.is_empty() {
-        segs.push((
-            "Multi-turn Lain-at-NAVI chat.\n\nEvery turn is composed as  <|sys|>[card]<|end|> <|user|>…<|end|> <|lain|>…  with the agent-memory card built from the STATE sidebar. User turns run the heuristic extractor (\"my name is …\", \"i like …\", \"remember that …\"); Lain's replies run the tag parser (<mood:…> <mem:…> <rel:…> <ep:…> <tool:…>).\n\nPhase 1 models are pretrained only and will not emit the tags. To test the protocol, type Lain's reply yourself and press Ctrl-Y, for example:\n  <mood:blush>h-hi...<mem:name=Kirt><rel:aff=+5>\n\nTab opens the sidebar: edit identity, bond, memories, context cap (512 … 16384), KV mode, card, stop tokens.".into(),
-            st(IVORY_DIM),
-        ));
-        return wrap_words(&segs, width);
+        t.lines.extend(wrap_words(&[("Type a message and press Send.".to_string(), fg(Role::Faint))], width));
+        return t;
     }
     let blink = (app.started.elapsed().as_millis() / 400) % 2 == 0;
     let offer = app.flag_offer_live();
-    for (i, t) in conv.turns.iter().enumerate() {
-        segs.push(("you ▸ ".into(), bold(BLUE)));
-        raw_segs(&t.user, &mut segs);
-        segs.push(("\n".into(), st(IVORY)));
-        if let Some(n) = &t.notice {
-            segs.push(("sys ▸ ".into(), bold(AMBER)));
-            segs.push((format!("{n}\n\n"), st(AMBER)));
+    let room = width.saturating_sub(INDENT);
+    for (i, turn) in conv.turns.iter().enumerate() {
+        let mut segs: Vec<(String, Style)> = Vec::new();
+        raw_segs(&turn.user, &mut segs);
+        t.block(Span::styled("you ▸  ", muted.add_modifier(Modifier::BOLD)), &segs, width);
+        t.lines.push(Line::default());
+        if let Some(n) = &turn.notice {
+            // the turn was not run: a refusal, said with its mark as well as its colour
+            let warn = fg(Role::Warn);
+            t.block(Span::styled("sys ▸  ", warn.add_modifier(Modifier::BOLD)), &[(format!("! {n}"), warn)], width);
+            t.lines.push(Line::default());
             continue;
         }
-        segs.push(("lain ▸ ".into(), bold(CRIMSON)));
-        if let Some(m) = t.mood {
-            segs.push((format!("[{}] ", MOODS[m.min(MOODS.len() - 1)]), st(AMBER)));
+        let mut segs: Vec<(String, Style)> = Vec::new();
+        if let Some(m) = turn.mood {
+            segs.push((format!("[{}] ", MOODS[m.min(MOODS.len() - 1)]), muted));
         }
         if c.raw_view {
-            raw_segs(&t.raw, &mut segs);
+            raw_segs(&turn.raw, &mut segs);
         } else {
-            segs.push((t.visible.clone(), st(IVORY)));
+            segs.push((turn.visible.clone(), text));
         }
-        if t.open {
-            segs.push((if blink { "▌".into() } else { " ".into() }, st(CRIMSON)));
-            segs.push(("\n".into(), st(IVORY)));
+        if turn.open {
+            segs.push((if blink { glyph::CURSOR } else { " " }.to_string(), fg(Role::Busy)));
+        }
+        t.block(Span::styled("lain ▸ ", fg(Role::Accent).add_modifier(Modifier::BOLD)), &segs, width);
+        if turn.open {
+            // where the stats row will be: what the reply is doing now
+            let mut parts: Vec<Vec<Span<'static>>> = Vec::new();
+            if let Some((done, total, reused)) = c.prime {
+                parts.push(vec![Span::styled(format!("priming {done} of {total}, {reused} reused"), muted)]);
+            } else {
+                parts.push(num(format!("{:.0}", c.mac_tps), " tok/s Mac"));
+                if !c.pending.is_empty() {
+                    parts.push(num(c.pending.len().to_string(), " queued"));
+                }
+            }
+            t.rows(parts, width);
+            t.lines.push(Line::default());
             continue;
         }
-        segs.push(("\n".into(), st(IVORY)));
-        let s = &t.stats;
-        let mut line = if t.stop == Some(Stop::Scripted) {
-            format!("  scripted reply (nothing generated; the prompt would be {} tokens)", s.prompt_tokens)
-        } else {
-            format!("  {} prompt = {} reused + {} fed · {} gen", s.prompt_tokens, s.reused, s.fed, s.generated)
-        };
-        if s.shifts > 0 {
-            line.push_str(&format!(" · {} rolls", s.shifts));
+        // the stats row: the flag marks lead it, then tokens, speed, seed and stop reason.
+        // Too long for one row, it goes on to a second: a turn keeps every one of them
+        let s = &turn.stats;
+        let mark = app.flag.marks.get(&turn_key(turn)).copied();
+        let set = mark.map(|m| m == Mark::Good);
+        let (mut marks, at) = mark_spans(set);
+        marks.push(Span::styled("  ", text));
+        let marks_w: usize = marks.iter().map(|s| s.content.width()).sum();
+        if room >= marks_w {
+            let row = t.lines.len();
+            t.marks.push(MarkAt { row, x: INDENT as u16 + at[0].0, w: at[0].1, hit: Hit::FlagTurn { turn: i, good: true }, tip: Tip::Action("flags.good") });
+            t.marks.push(MarkAt { row, x: INDENT as u16 + at[1].0, w: at[1].1, hit: Hit::FlagTurn { turn: i, good: false }, tip: Tip::Action("flags.bad") });
         }
-        if s.gen_seconds > 0.0 {
-            line.push_str(&format!(" · {:.0} tok/s", s.gen_tps()));
-        }
-        if let Some(stop) = t.stop.filter(|s| *s != Stop::Scripted) {
-            line.push_str(&format!(" · seed {} · {}", s.seed, stop.label(&app.tok)));
-        }
-        if s.generated > 0 && t.stop != Some(Stop::Scripted) {
-            line.push_str(&format!(" · lp {:.2} H {:.2}", s.mean_logprob(), s.mean_entropy()));
-        }
-        if t.turns_dropped > 0 {
-            line.push_str(&format!(" · {}/{} turns in ctx", t.turns_in_context, t.turns_in_context + t.turns_dropped));
-        }
-        if let Some((kept, cut)) = t.folded {
-            line.push_str(&format!(" · fold {STREAM_SINK_TOKENS}+{kept}, cut {cut}"));
-        }
-        if t.tags > 0 {
-            line.push_str(&format!(" · {} tags", t.tags));
-        }
-        if t.role_tokens > 0 {
-            line.push_str(&format!(" · {} role tokens!", t.role_tokens));
-        }
-        // the flag markers lead the stats line, so a click finds them wherever it wraps
-        let mark = app.flag.marks.get(&turn_key(t)).copied();
-        segs.push(("  ".into(), st(IVORY_DIM)));
-        segs.push((MARK_GOOD.into(), marker_style((mark == Some(Mark::Good)).then_some(BLUE))));
-        segs.push((" ".into(), st(IVORY_DIM)));
-        segs.push((MARK_BAD.into(), marker_style(matches!(mark, Some(Mark::Bad) | Some(Mark::Pair)).then_some(CRIMSON))));
-        segs.push((format!(" {}", line.trim_start()), st(IVORY_DIM)));
+        let mut parts: Vec<Vec<Span<'static>>> = vec![marks];
         if let Some(m) = mark {
-            segs.push((format!(" · {}", m.text()), bold(AMBER)));
+            parts.push(vec![Span::styled(m.text(), fg(mark_role(m == Mark::Good)).add_modifier(Modifier::BOLD))]);
         }
+        if turn.stop == Some(Stop::Scripted) {
+            parts.push(vec![Span::styled("scripted reply", muted)]);
+            parts.push(vec![Span::styled("its prompt would be ", muted), Span::styled(s.prompt_tokens.to_string(), text), Span::styled(" tokens", muted)]);
+        } else {
+            parts.push(num(s.generated.to_string(), " tokens"));
+            if s.gen_seconds > 0.0 {
+                parts.push(num(format!("{:.0}", s.gen_tps()), " tok/s"));
+            }
+            if let Some(stop) = turn.stop {
+                parts.push(vec![Span::styled("seed ", muted), Span::styled(s.seed.to_string(), text)]);
+                parts.push(vec![Span::styled(stop.label(&app.tok), muted)]);
+            }
+        }
+        if turn.role_tokens > 0 {
+            parts.push(vec![Span::styled(format!("! {} role tokens", turn.role_tokens), fg(Role::Warn))]);
+        }
+        if turn.tags > 0 {
+            parts.push(num(turn.tags.to_string(), " tags"));
+        }
+        // two more cells between the marks and the figures while all of it fits on one row
+        let all: usize = parts.iter().map(|v| v.iter().map(|s| s.content.width()).sum::<usize>()).sum::<usize>() + 2 * (parts.len() - 1);
+        if all > room {
+            parts[0].pop();
+        }
+        t.rows(parts, width);
         if offer && i + 1 == conv.turns.len() {
-            segs.push(("\n  ".into(), st(IVORY_DIM)));
-            segs.push((MARK_OFFER.into(), marker_style(Some(AMBER))));
-            segs.push((" the reply you replaced = rejected, yours = chosen".into(), st(AMBER)));
+            let w = MARK_OFFER.len();
+            if room >= w {
+                t.marks.push(MarkAt { row: t.lines.len(), x: INDENT as u16, w: w as u16, hit: Hit::Hint(KeyCode::F(3), KeyModifiers::NONE), tip: Tip::Action("flags.pair") });
+            }
+            t.rows(vec![vec![Span::styled(MARK_OFFER, text)], vec![Span::styled("the reply you replaced = rejected, yours = chosen", muted)]], width);
         }
-        segs.push(("\n\n".into(), st(IVORY_DIM)));
+        t.lines.push(Line::default());
     }
-    wrap_words(&segs, width)
+    // no blank row after the last turn
+    if t.lines.last().map(|l| l.spans.is_empty()).unwrap_or(false) {
+        t.lines.pop();
+    }
+    t
 }
 
 fn context_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let conv = &app.chat.conv;
-    let mut segs: Vec<(String, Style)> = Vec::new();
     if conv.last_prompt.is_empty() {
-        segs.push(("No prompt composed yet.".into(), st(IVORY_DIM)));
-        return wrap(&segs, width);
+        return wrap_words(&[("\nNo prompt composed yet.".to_string(), fg(Role::Faint))], width);
     }
-    segs.push((
-        format!("{} tokens as fed (underlined: the {STREAM_SINK_TOKENS} sink positions the stream mode pins)\n\n", conv.last_prompt.len()),
-        st(IVORY_DIM),
-    ));
+    // the words wrap at a space; the tokens after them wrap by the cell, as they were fed
+    let mut lines = wrap_words(&[(format!("\n{} tokens as fed (underlined: the {STREAM_SINK_TOKENS} sink positions the stream mode pins)\n", conv.last_prompt.len()), fg(Role::Muted))], width);
+    let mut segs: Vec<(String, Style)> = Vec::new();
     let mut utf8 = Utf8Stream::default();
     for (i, &id) in conv.last_prompt.iter().enumerate() {
         let special = app.tok.is_special(id);
         let text = if special { format!("{}{}", utf8.flush(), String::from_utf8_lossy(&app.tok.pieces[id as usize].text)) } else { utf8.push(app.tok.decode_token(None, id)) };
-        let mut style = if app.tok.is_control(id) { bold(CRIMSON) } else if special { st(AMBER) } else { st(IVORY) };
+        let mut style = if app.tok.is_control(id) { fg(Role::Text).add_modifier(Modifier::BOLD) } else if special { fg(Role::Muted) } else { fg(Role::Text) };
         if i < STREAM_SINK_TOKENS {
             style = style.add_modifier(Modifier::UNDERLINED);
         }
         segs.push((text, style));
     }
-    wrap(&segs, width)
+    lines.extend(wrap(&segs, width));
+    lines
 }
 
-fn draw_transcript(f: &mut Frame, app: &App, area: Rect) {
+/// The transcript in the work column `col` (its first cell is the margin, the next the
+/// caret column): a title row, then the turns from two cells right of the caret column to
+/// one cell before the gutter, which holds the scrollbar.
+///
+/// `reach` is the column where its clickable marks and its tips end: the column's own right
+/// edge, or the left edge of the State popup while that covers part of it.
+fn draw_transcript(f: &mut Frame, app: &App, col: Rect, reach: u16) {
     let c = &app.chat;
-    let busy = app.chat_busy();
-    let mut title = vec![sp(" ", st(IVORY))];
-    if c.ctx_view {
-        title.push(sp("CONTEXT ", bold(AMBER)));
-        title.push(sp("last prompt · x returns ", st(IVORY_DIM)));
+    let focused = app.focus == Focus::Normal;
+    let mut meta: Vec<Span<'static>> = Vec::new();
+    let name = if c.ctx_view {
+        meta.push(Span::styled("last prompt", fg(Role::Muted)));
+        "Context"
     } else {
-        title.push(sp("CHAT ", bold(AMBER)));
         match app.selected() {
             Some(e) => {
-                let k = app.eff_k(e).map(|k| format!(" · k={k}")).unwrap_or_default();
-                title.push(sp(format!("{} · {}{k} ", e.display_name, app.quant().label()), st(BLUE)));
+                let quant = app.quant().label();
+                meta.push(Span::styled(e.display_name.clone(), fg(Role::Text)));
+                meta.push(Span::styled(quant, fg(if quant == "FP32" { Role::Fp32 } else { Role::N64 })));
+                if let Some(k) = app.eff_k(e) {
+                    meta.push(Span::styled(format!("k={k}"), fg(Role::Text)));
+                }
             }
-            None => title.push(sp("no model ", st(CRIMSON))),
+            None => meta.push(Span::styled("no model", fg(Role::Faint))),
         }
         if c.raw_view {
-            title.push(sp("raw ", st(AMBER)));
+            meta.push(Span::styled("raw replies", fg(Role::Muted)));
         }
+        "Chat"
+    };
+    widgets::title_in(f, col.x + 1, col.y, col.width.saturating_sub(2), name, &meta, focused);
+    let text = Rect { x: col.x + 3, y: col.y + 1, width: col.width.saturating_sub(5), height: col.height.saturating_sub(1) };
+    {
+        let mut reg = app.regions.borrow_mut();
+        reg.pane(col, Focus::Normal);
+        reg.tip(Rect { x: col.x, y: col.y, width: reach.saturating_sub(col.x), height: 1 }, Tip::Action(if c.ctx_view { "chat.context" } else { keymap::ID_VIEWS[2] }));
     }
-    let block = panel(title, busy);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    if inner.height < 2 {
+    if text.width == 0 || text.height == 0 {
         return;
     }
-    let [text_area, foot] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
-    let lines = if c.ctx_view { context_lines(app, text_area.width as usize) } else { transcript_lines(app, text_area.width as usize) };
-    let h = text_area.height as usize;
-    let total_lines = lines.len();
-    let max_back = total_lines.saturating_sub(h);
+    // a line of the conversation is no longer than the longest output line (a setting)
+    let measure = (text.width as usize).min(app.measure.map(|m| m as usize).unwrap_or(usize::MAX).max(INDENT + 20));
+    let t = if c.ctx_view { Transcript { lines: context_lines(app, measure), marks: Vec::new() } } else { transcript(app, measure) };
+    let h = text.height as usize;
+    let total = t.lines.len();
+    let max_back = total.saturating_sub(h);
     let back = c.scroll_back.min(max_back);
-    let start = total_lines.saturating_sub(h + back);
-    app.regions.borrow_mut().scroll(text_area, Scroll::ChatTranscript(max_back));
-    if !c.ctx_view {
-        super::flag_view::register_transcript_markers(app, &lines, start, text_area);
-    }
-    f.render_widget(Paragraph::new(lines.into_iter().skip(start).take(h).collect::<Vec<Line>>()), text_area);
-    super::ui::scrollbar(f, app, area.x + area.width - 1, text_area.y, text_area.height, total_lines, h, start, Scroll::ChatTranscript(max_back));
-
-    // when the pane is narrow the footer keeps progress first, then the scroll mark, the
-    // N64 rate, and the settings summary last
-    let mut segs: Vec<(u8, Vec<Span<'static>>)> = Vec::new();
-    if let Some((done, total, reused)) = c.prime {
-        segs.push((0, vec![sp(format!("priming {done}/{total} (reused {reused}) "), bold(AMBER))]));
-    } else if busy {
-        segs.push((0, vec![sp(format!("{:.0} tok/s Mac ", c.mac_tps), bold(BLUE))]));
-        if !c.pending.is_empty() {
-            segs.push((1, vec![sp(format!("· {} queued ", c.pending.len()), st(AMBER))]));
+    let start = total.saturating_sub(h + back);
+    {
+        let mut reg = app.regions.borrow_mut();
+        reg.scroll(Rect { x: col.x, y: text.y, width: col.width, height: text.height }, Scroll::ChatTranscript(max_back));
+        for m in t.marks.iter().filter(|m| m.row >= start && m.row < start + h && m.x + m.w <= text.width && text.x + m.x + m.w <= reach) {
+            let r = Rect { x: text.x + m.x, y: text.y + (m.row - start) as u16, width: m.w, height: 1 };
+            reg.hit(r, m.hit.clone());
+            reg.tip(r, m.tip.clone());
         }
     }
-    if let Some(tps) = app.selected().and_then(|e| e.n64_tps) {
-        segs.push((3, vec![sp(format!("N64 {tps:.1} tok/s "), st(if app.n64_pace { AMBER } else { IVORY_DIM }))]));
-    }
-    let cfg = &c.conv.cfg;
-    segs.push((4, vec![sp(format!("· ctx {} · kv {} · card {}", cfg.ctx_cap, cfg.kv_mode.label(), cfg.card.label()), st(IVORY_DIM))]));
-    segs.push((5, vec![sp(format!(" · {} turns", c.conv.turns.len()), st(IVORY_DIM))]));
-    if back > 0 {
-        segs.push((2, vec![sp(format!(" · ↑{back}"), st(CRIMSON))]));
-    }
-    f.render_widget(Paragraph::new(Line::from(super::ui::fit_segments(segs, foot.width as usize))), foot);
+    f.render_widget(Paragraph::new(t.lines.into_iter().skip(start).take(h).collect::<Vec<Line>>()), text);
+    widgets::scrollbar(f, app, col.right() - 1, text.y, text.height, total, h, start, Scroll::ChatTranscript(max_back));
 }
 
-fn draw_side(f: &mut Frame, app: &mut App, area: Rect) {
+/// The message section at the foot of the work column: a header rule, and one row of text.
+/// `reach`: as for the transcript.
+fn draw_message(f: &mut Frame, app: &App, sec: Rect, reach: u16) {
+    let focused = app.focus == Focus::Prompt;
+    widgets::header(f, sec.x + 1, sec.y, sec.width.saturating_sub(1), "Message", &[], &[], focused);
+    let row = Rect { x: sec.x + 3, y: sec.y + 1, width: sec.width.saturating_sub(5), height: sec.height.saturating_sub(1).min(1) };
+    let skipped = widgets::text_row(f, &app.chat.input, focused, row, "type a message", Role::Surface);
+    let mut reg = app.regions.borrow_mut();
+    reg.pane(sec, Focus::Prompt);
+    let w = reach.saturating_sub(sec.x);
+    reg.tip(Rect { x: sec.x, y: sec.y, width: w, height: 1 }, Tip::Action(keymap::ID_RUN));
+    reg.hit(Rect { x: sec.x, y: row.y, width: w, height: row.height }, Hit::Input { which: InputBox::ChatMsg, x0: row.x, skipped });
+}
+
+/// The State panel. On the page (`popup` false) `rect` is its column, whose first cell is
+/// the caret column, and it has a title row, or a header rule when the sampling rows stand
+/// above it; in the popup below 100 columns `rect` is the inside of the box, on the raised
+/// surface, and the box carries the title.
+///
+/// A row: the caret column (the cursor's `▸` while the panel has the keyboard), the fold
+/// mark of a section, then the label and the value; the last cell is the scrollbar's. The
+/// cursor row is filled, so the selection shows without colour.
+fn draw_state(f: &mut Frame, app: &mut App, rect: Rect, popup: bool) {
     let rows = side_rows(app);
     let focused = matches!(app.focus, Focus::Side | Focus::SideEdit);
-    let block = panel(vec![sp(" STATE ", bold(AMBER)), sp(if focused { "editing " } else { "Tab to edit " }, st(IVORY_DIM))], focused);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    let h = inner.height as usize;
-    let w = inner.width as usize;
-    if h == 0 || w < 12 {
+    let bg = if popup { Role::Raised } else { Role::Surface };
+    let mut list = rect;
+    if !popup {
+        // from 160 columns the strip holds the view's buttons and the run settings stand
+        // here, above the panel, which keeps its header rule and six rows at least
+        let above = if app.layout.cols == Cols::Three {
+            let room = inspector::run_settings_rows(app).min(rect.height.saturating_sub(1 + 6));
+            inspector::run_settings(f, app, Rect { height: room, ..rect }, inspector::Head::Title)
+        } else {
+            0
+        };
+        if above > 0 {
+            widgets::header(f, rect.x, rect.y + above, rect.width, "State", &[], &[], focused);
+        } else {
+            widgets::title_in(f, rect.x, rect.y, rect.width, "State", &[], focused);
+        }
+        let mut reg = app.regions.borrow_mut();
+        reg.tip(Rect { x: rect.x, y: rect.y + above, width: rect.width, height: 1 }, Tip::Action("chat.state"));
+        list = Rect { x: rect.x, y: rect.y + above + 1, width: rect.width, height: rect.height.saturating_sub(above + 1) };
+        reg.pane(Rect { x: rect.x, y: rect.y + above, width: rect.width, height: rect.height.saturating_sub(above) }, Focus::Side);
+    }
+    let h = list.height as usize;
+    let w = list.width as usize;
+    if h == 0 || w < 3 + LABEL_W + 6 {
         return;
     }
     let n = rows.len();
@@ -1525,112 +1732,171 @@ fn draw_side(f: &mut Frame, app: &mut App, area: Rect) {
     let max_scroll = n.saturating_sub(h.min(n));
     app.chat.side_scroll = app.chat.side_scroll.min(max_scroll);
     let scroll = app.chat.side_scroll;
-    {
-        let mut reg = app.regions.borrow_mut();
-        reg.scroll(inner, Scroll::ChatSide(max_scroll));
-        for (line, i) in (scroll..n.min(scroll + h)).enumerate() {
-            reg.hit(Rect { x: inner.x, y: inner.y + line as u16, width: inner.width, height: 1 }, Hit::SideRow(i));
+    let x0 = list.x;
+    // the gutter is the scrollbar's; text ends one cell before it
+    let end = list.right() - 1;
+    let label_x = x0 + 3;
+    let value_x = label_x + LABEL_W as u16 + 1;
+    let vw = (end.saturating_sub(value_x)) as usize;
+    let mut reg = app.regions.borrow_mut();
+    reg.scroll(list, Scroll::ChatSide(max_scroll));
+    for (line, (i, r)) in rows.iter().enumerate().skip(scroll).take(h).enumerate() {
+        let y = list.y + line as u16;
+        let row_rect = Rect { x: x0, y, width: list.width, height: 1 };
+        reg.hit(row_rect, Hit::SideRow(i));
+        let editing = app.focus == Focus::SideEdit && app.chat.editing.is_some() && app.chat.editing == r.field;
+        let cursor = focused && i == sel;
+        // the cursor row is filled; while its value is typed the field is, and the row not
+        let rb = if cursor && !editing { Role::Sel } else { bg };
+        if rb == Role::Sel {
+            put(f, x0, y, &" ".repeat((end - x0) as usize), on(Role::Text, rb), end);
         }
-    }
-    let label_w = 10usize;
-    let mut lines: Vec<Line> = Vec::with_capacity(h);
-    let mut cursor: Option<(u16, u16)> = None;
-    for (i, r) in rows.iter().enumerate().skip(scroll).take(h) {
-        let selected = focused && i == sel;
-        let mark = sp(if selected { "▸ " } else { "  " }, bold(CRIMSON));
-        let line = match r.kind {
+        let strong = |role: Role| if cursor { on(Role::Text, rb).add_modifier(Modifier::BOLD) } else { on(role, rb) };
+        if cursor && r.kind != RowKind::Header {
+            put(f, x0, y, glyph::CARET, on(Role::Focus, rb).add_modifier(Modifier::BOLD), end);
+        }
+        match r.kind {
             RowKind::Header => {
-                let text = format!("{} ", r.label);
-                let pad = w.saturating_sub(2 + text.chars().count());
-                Line::from(vec![mark, sp(text, bold(AMBER)), sp("─".repeat(pad), st(CRIMSON_DIM))])
+                let folded = !r.value.is_empty();
+                put(f, x0 + 1, y, if folded { glyph::CARET } else { glyph::DOWN }, on(Role::Muted, rb), end);
+                let x = put(f, label_x, y, &r.label, on(Role::Text, rb).add_modifier(Modifier::BOLD), end) + 1;
+                // the rule runs to the edge of the column; a folded section says what it holds
+                let note = if folded { format!(" {} ", r.value) } else { String::new() };
+                let rule_end = list.right().saturating_sub(note.width() as u16).max(x);
+                let x = put(f, x, y, &glyph::RULE.repeat((rule_end - x) as usize), on(Role::Rule, rb), list.right());
+                put(f, x, y, &note, on(Role::Faint, rb), list.right());
             }
-            RowKind::Field => {
-                let editing = app.focus == Focus::SideEdit && app.chat.editing.is_some() && app.chat.editing == r.field;
-                let vw = w.saturating_sub(2 + label_w + 1);
-                if editing {
-                    // show the tail of the edit buffer so the cursor stays visible
-                    let text = &app.chat.edit.text;
-                    let before: String = text[..app.chat.edit.cursor].replace('\n', "⏎");
-                    let chars: Vec<char> = before.chars().collect();
-                    let skip = chars.len().saturating_sub(vw.saturating_sub(1));
-                    let shown: String = chars[skip..].iter().collect::<String>() + &text[app.chat.edit.cursor..].replace('\n', "⏎");
-                    cursor = Some((inner.x + (2 + label_w + 1 + chars.len() - skip).min(w.saturating_sub(1)) as u16, inner.y + (i - scroll) as u16));
-                    Line::from(vec![mark, sp(fit(&r.label, label_w), bold(AMBER)), sp(" ", st(IVORY)), sp(fit(&shown, vw), Style::default().fg(BG).bg(IVORY))])
-                } else {
-                    Line::from(vec![
-                        mark,
-                        sp(fit(&r.label, label_w), st(if selected { AMBER } else { IVORY_DIM })),
-                        sp(" ", st(IVORY)),
-                        sp(fit(&r.value, vw), if selected { bold(IVORY) } else { st(IVORY) }),
-                    ])
+            RowKind::Field if editing => {
+                put(f, label_x, y, &fit(&r.label, LABEL_W), on(Role::Text, bg).add_modifier(Modifier::BOLD), end);
+                // an edited field is on the raised surface; in the popup, which is raised, on the page's
+                let well = if popup { Role::Surface } else { Role::Raised };
+                widgets::text_row(f, &app.chat.edit, true, Rect { x: value_x, y, width: vw as u16, height: 1 }, "", well);
+            }
+            _ if !r.label.is_empty() => {
+                let add = r.field == Some(Field::AddMem);
+                put(f, label_x, y, &fit(&r.label, LABEL_W), strong(if add { Role::Text } else { Role::Muted }), end);
+                put(f, value_x, y, fit(&r.value, vw).trim_end(), strong(if add { Role::Faint } else { Role::Text }), end);
+                if let Some(key) = r.setting {
+                    reg.tip(row_rect, Tip::Setting(key));
+                } else if let Some(more) = &r.more {
+                    reg.tip(row_rect, Tip::Text(format!("{}  {}\n{more}", r.label, r.value)));
+                } else if r.value.width() > vw {
+                    reg.tip(row_rect, Tip::Text(format!("{}: {}", r.label, r.value)));
                 }
             }
-            RowKind::Info | RowKind::Dim | RowKind::Warn => {
-                let color = match r.kind {
-                    RowKind::Dim => IVORY_DIM,
-                    RowKind::Warn => CRIMSON,
-                    _ => BLUE,
+            _ => {
+                let mut x = label_x;
+                if let Some(frac) = r.bar {
+                    const BAR_W: usize = 18;
+                    let filled = ((frac.clamp(0.0, 1.0) * BAR_W as f64).round() as usize).min(BAR_W);
+                    x = put(f, x, y, &glyph::FULL.repeat(filled), on(Role::Bar, rb), end);
+                    x = put(f, x, y, &glyph::EMPTY.repeat(BAR_W - filled), on(Role::Rule, rb), end) + 2;
+                }
+                let role = match r.kind {
+                    RowKind::Dim => Role::Muted,
+                    RowKind::Faint => Role::Faint,
+                    RowKind::Warn => Role::Warn,
+                    RowKind::Card => Role::Dense,
+                    _ => Role::Text,
                 };
-                Line::from(vec![mark, sp(fit(&r.value, w.saturating_sub(2)), st(color))])
+                let words = if r.kind == RowKind::Warn { format!("! {}", r.value) } else { r.value.clone() };
+                let room = (end.saturating_sub(x)) as usize;
+                put(f, x, y, fit(&words, room).trim_end(), strong(role), end);
+                if words.width() > room {
+                    reg.tip(row_rect, Tip::Text(words));
+                }
             }
-        };
-        lines.push(line);
+        }
     }
-    f.render_widget(Paragraph::new(lines), inner);
-    super::ui::scrollbar(f, app, area.x + area.width - 1, inner.y, inner.height, n, h, scroll, Scroll::ChatSide(max_scroll));
-    if let Some(pos) = cursor {
-        f.set_cursor_position(pos);
+    drop(reg);
+    widgets::scrollbar(f, app, end, list.y, list.height, n, h, scroll, Scroll::ChatSide(max_scroll));
+    if popup {
+        widgets::fill(f, Rect { x: end, y: list.y, width: 1, height: list.height }, Role::Raised);
     }
 }
 
+/// The State panel as a popup, below 100 columns: a box over the right of the body while
+/// the panel has the keyboard. A click outside it lands on what is there (the message, the
+/// transcript), which takes the focus and so closes it; what the box covers takes no click.
+fn draw_state_popup(f: &mut Frame, app: &mut App, rect: Rect) {
+    let inner = widgets::boxed(f, rect, "State", Role::Muted);
+    {
+        let mut reg = app.regions.borrow_mut();
+        reg.hit(rect, Hit::OverlayBody(Overlay::Palette));
+        reg.pane(rect, Focus::Side);
+        reg.tip(Rect { x: rect.x, y: rect.y, width: rect.width, height: 1 }, Tip::Action("chat.state"));
+    }
+    draw_state(f, app, inner, true);
+}
+
+/// The token palette: a box in the middle of the body, one row per special token and mood.
 fn draw_palette(f: &mut Frame, app: &App, area: Rect) {
     let items = palette_items(app);
     let w = 44u16.min(area.width.saturating_sub(4));
-    let h = 24u16.min(area.height.saturating_sub(2));
+    let h = (items.len() as u16 + 2).min(area.height);
     let rect = Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h };
-    f.render_widget(Clear, rect);
-    let block = panel(vec![sp(" LAIN TOKEN SET ", bold(AMBER)), sp("Enter or click inserts ", st(IVORY_DIM))], true);
-    let inner = block.inner(rect);
-    f.render_widget(block, rect);
+    let inner = widgets::boxed(f, rect, "Token palette", Role::Muted);
     let rows = inner.height as usize;
+    if rows == 0 {
+        return;
+    }
     let sel = app.chat.palette_sel.min(items.len().saturating_sub(1));
     let first = if sel >= rows { sel + 1 - rows } else { 0 };
+    let end = inner.right().saturating_sub(1);
     {
         let mut reg = app.regions.borrow_mut();
         reg.hit(f.area(), Hit::Backdrop(Overlay::Palette));
         reg.hit(rect, Hit::OverlayBody(Overlay::Palette));
+        reg.tip(Rect { x: rect.x, y: rect.y, width: rect.width, height: 1 }, Tip::Action("chat.palette"));
         reg.scroll(f.area(), Scroll::Palette);
         for (line, i) in (first..items.len().min(first + rows)).enumerate() {
             reg.hit(Rect { x: inner.x, y: inner.y + line as u16, width: inner.width, height: 1 }, Hit::PaletteItem(i));
         }
     }
-    let lines: Vec<Line> = items
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(rows)
-        .map(|(i, (label, _))| {
-            let special = i < N_SPECIALS;
-            let style = if i == sel { Style::default().fg(BG).bg(AMBER) } else { st(if special { IVORY } else { BLUE_DIM }) };
-            Line::from(sp(fit(&format!(" {label}"), inner.width as usize), style))
-        })
-        .collect();
-    f.render_widget(Paragraph::new(lines), inner);
-    super::ui::scrollbar(f, app, rect.x + rect.width - 1, inner.y, inner.height, items.len(), rows, first, Scroll::Palette);
+    for (line, (i, (label, _))) in items.iter().enumerate().skip(first).take(rows).enumerate() {
+        let y = inner.y + line as u16;
+        let bg = if i == sel { Role::Sel } else { Role::Raised };
+        if i == sel {
+            put(f, inner.x, y, &" ".repeat(inner.width as usize), on(Role::Text, bg), inner.right());
+            put(f, inner.x, y, glyph::CARET, on(Role::Focus, bg).add_modifier(Modifier::BOLD), end);
+        }
+        // the specials in text, the ready-made mood tags muted
+        let style = if i == sel { on(Role::Text, bg).add_modifier(Modifier::BOLD) } else { on(if i < N_SPECIALS { Role::Text } else { Role::Muted }, bg) };
+        put(f, inner.x + 2, y, label, style, end);
+    }
+    widgets::scrollbar(f, app, end, inner.y, inner.height, items.len(), rows, first, Scroll::Palette);
+    widgets::fill(f, Rect { x: end, y: inner.y, width: 1, height: inner.height }, Role::Raised);
 }
 
-pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
-    let side_w: u16 = if area.width >= 120 { 48 } else { 40 };
-    let [left, side] = Layout::horizontal([Constraint::Min(30), Constraint::Length(side_w)]).areas(area);
-    let [transcript, input] = Layout::vertical([Constraint::Min(5), Constraint::Length(3)]).areas(left);
-    draw_transcript(f, app, transcript);
-    draw_side(f, app, side);
-    let label = vec![sp(" MESSAGE ", bold(AMBER)), sp("Enter send · Ctrl-Y as Lain · Ctrl-T tokens ", st(AMBER_DIM))];
-    // the sidebar editor owns the cursor while it is open
-    let focused = app.focus == Focus::Prompt;
-    let skipped = draw_input(f, label, &app.chat.input, focused, input, "click or press i to type a message");
-    app.regions.borrow_mut().hit(input, Hit::Input { which: InputBox::ChatMsg, x0: input.x + 1, skipped });
+/// The chat in the body: the work column (transcript, then the message section) and, from
+/// 100 columns, the State panel as a side column behind a column rule. Below 100 columns
+/// the State panel is a popup while it has the keyboard (section 4: a view keeps its work
+/// column and at most one side column).
+pub fn draw(f: &mut Frame, app: &mut App, body: Rect) {
+    if body.width < 20 || body.height < 4 {
+        return;
+    }
+    let narrow = app.layout.cols == Cols::TwoNarrow;
+    let side_w = if narrow { 0 } else { STATE_W.min(body.width / 2) };
+    let work = Rect { x: body.x, y: body.y, width: body.width - side_w, height: body.height };
+    if side_w > 0 {
+        column_rule(f, work.right(), body);
+    }
+    // below 100 columns the State panel is a box over the right of the body
+    let popup = (narrow && matches!(app.focus, Focus::Side | Focus::SideEdit)).then(|| {
+        let w = POPUP_W.min(body.width.saturating_sub(4));
+        Rect { x: body.right() - w, y: body.y, width: w, height: body.height }
+    });
+    let reach = popup.map(|r| r.x).unwrap_or(work.right());
+    let msg_h = 2;
+    draw_transcript(f, app, Rect { height: work.height - msg_h, ..work }, reach);
+    draw_message(f, app, Rect { y: work.bottom() - msg_h, height: msg_h, ..work }, reach);
+    if side_w > 0 {
+        draw_state(f, app, Rect { x: work.right() + 1, y: body.y, width: side_w - 1, height: body.height }, false);
+    } else if let Some(rect) = popup {
+        draw_state_popup(f, app, rect);
+    }
     if app.focus == Focus::Palette {
-        draw_palette(f, app, area);
+        draw_palette(f, app, body);
     }
 }

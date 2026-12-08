@@ -212,26 +212,32 @@ For the hashes to be on every turn and not only on the flag, a chat op can also 
 
 ## TUI
 
-The ledger is `<root>/flags` unless changed (the `ledger` row of the flag dialog, or
-`flag dir` at the end of the SESSION section of the chat sidebar; `~/` expands). Every
-status line that reports a flag names the ledger file. Hashing the weights is left until
+The ledger is `<root>/flags` unless changed: the setting Paths, "Flag ledger directory"
+(`paths.flags`, [settings.md](settings.md)), the `ledger` row of the flag dialog, or
+`flag dir` at the end of the Session section of the chat's State panel (`~/` expands).
+Every status message that reports a flag names the ledger file. Hashing the weights is left until
 the first flag and cached.
 
 | Where | Key | Mouse | What is written |
 |---|---|---|---|
-| chat | `F5` / `F6` (any focus), `g` / `b` in key mode | `[+]` / `[-]` at the head of a reply's stats line (any reply, not only the last) | `reply` scope, good / bad |
-| chat | `F7` (any focus), `f` in key mode; menu "Flag…" | rows of the dialog: a click cycles a choice (right click: back), starts typing in a text row, runs a button; a click outside closes | the dialog's scope (`reply` with a turn, `window`, `conversation`), label, tags, note, rating, corrected reply |
-| chat | `F3`, after `Ctrl-Y` replaced a reply | `[F3 record pair]` under the replaced turn | `reply` scope, bad, with the turn as it was before the replacement and `corrected_reply` = the text typed: original = rejected, replacement = chosen. Nothing is written unless asked, and the offer goes away with the turn |
-| playground | `F5` / `F6`, `g` / `b` in key mode | `[+]` / `[-]` on the bottom border of the output | kind `generation` (tag `live_retune` when `q` / `k` changed the setting mid-stream) |
-| arena | `F5`, `w` in key mode: the focused slot wins | `[win]` on the bottom border of a pane | kind `arena`: every slot of the last run, the winner, one preference per other slot |
-| all views | `F8`; menu "Export flags"; the dialog's Export row | | `export::export` into `<ledger>/export` |
+| chat | `F5` / `F6` (any focus), `g` / `b` in key mode | `+ good` / `- bad` at the head of a reply's row of figures (any reply, not only the last) | `reply` scope, good / bad |
+| chat | `F7` (any focus), `f` in key mode; Flags, "Flag with a note…" | rows of the dialog: a click cycles a choice (right click: back), starts typing in a text row, runs a button; a click outside closes | the dialog's scope (`reply` with a turn, `window`, `conversation`), label, tags, note, rating, corrected reply |
+| chat | `F3`, after `Ctrl-Y` replaced a reply | `record pair` under the replaced turn | `reply` scope, bad, with the turn as it was before the replacement and `corrected_reply` = the text typed: original = rejected, replacement = chosen. Nothing is written unless asked, and the offer goes away with the turn |
+| playground | `F5` / `F6`, `g` / `b` in key mode | `+ good` / `- bad` at the right of the output's title row (and in the third column from 160 columns) | kind `generation` (tag `live_retune` when `q` / `k` changed the setting mid-stream) |
+| arena | `F5`, `w` in key mode: the focused slot wins | `winner` in the foot of a pane; the winner's pane then shows `◆ winner` | kind `arena`: every slot of the last run, the winner, one preference per other slot |
+| all views | `F8`; Flags, "Export training files"; the dialog's Export row | | `export::export` into `<ledger>/export` |
 
 In the dialog: `↑ ↓` select, `← →` change, `Enter` types into a text row or runs a button,
 `g` / `b` set the label, `r` / `w` / `c` the scope, `Ctrl-S` saves from anywhere, `Esc`
-closes. A flagged turn shows `flagged good` / `flagged bad` / `pair recorded` on its stats
-line and its marker lit; the sidebar shows the ledger's record count and the good / bad
-count of the current conversation. Every action is a row of the key table
-(`src/tui/keymap.rs`), so the menu and the help overlay list it. Under `cfg(test)` the
+closes. The dialog is a box titled `Flag`: its fields, a rule, then its three actions with
+their keys (`Ctrl-S` Save flag, `F8` Export training files, `Esc` Cancel); the choice in
+force is marked (`● reply  ○ window  ○ conversation`), and a path too long for its row is
+given whole in the row's balloon. A flagged turn shows `flagged good` / `flagged bad` /
+`pair recorded` after its marks, and the mark that was set is bold; the State panel shows
+the ledger's record count and the good / bad count of the current conversation. Every
+action is a row of the action table (`src/tui/keymap.rs`), so the Flags menu, the status
+row, the balloons and the key reference list it from one source. Flags, "Browse the
+ledger…" opens the Lab on `flags_list`. Under `cfg(test)` the
 ledger defaults to a directory under the system temp dir.
 
 ## Exports (`flag::export`)

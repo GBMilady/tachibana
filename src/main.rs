@@ -10,6 +10,7 @@ mod tui;
 use anyhow::Result;
 use tachibana::ops::{self, bad, guard, Ctx, JobCtl, Note, OpDef, OpKind};
 use tachibana::registry;
+use tachibana::settings::{self, Settings, Source};
 use tachibana::variant::{parse_quant, quant_name, Accept};
 use serde_json::{json, Map, Value};
 use std::io::Write;
@@ -26,6 +27,12 @@ USAGE
 
   --root DIR   models root (else $LAIN_MODELS_ROOT, else ./library)
   --json       print the operation's result object and nothing else on stdout
+
+SETTINGS (before the command; for mcp also after it)
+  --settings shared|FILE   read the user's settings file (shared) or FILE
+  --profile NAME           use that profile of the file (the user's file unless --settings FILE)
+  --no-settings            built-in defaults only: nothing is read, nothing is saved
+  --settings-write         a headless run may write the settings file the TUI reads
 
 SHORT FORMS (human output)
   list                                           models found under <root>/models
@@ -63,6 +70,7 @@ fn help() -> String {
         s.push_str(&format!("  {:<20} {}{}\n", op.name, first, kind));
     }
     s.push_str("\nMemory guard: every load, session and job is checked against free memory; nothing else limits how many run at once.\n  --mem-guard enforce|warn|off  after a command: that call (a job: everything it starts); before it: the whole run\n  TACHIBANA_MEM_GUARD=warn|off  always; `resources` shows the policy in force, `resources_policy` sets it until exit\n  call --batch FILE             one {\"op\", \"arguments\", \"mem_guard\"?} per line, run in order in one process (- = stdin)\n");
+    s.push_str("\nSettings: the TUI reads and writes <config>/tachibana/settings.json ($XDG_CONFIG_HOME, else ~/.config). A headless run\n(a command, call, mcp) reads no settings file unless its own command line says so; no environment variable does.\n  --settings shared|FILE, --profile NAME   arguments left out are filled from the saved shared values or the profile;\n                                           the result then carries a `settings` block (file, SHA-256, what was applied)\n  settings_get                             what this run reads, and every setting with its value and where it comes from\n");
     s.push_str("\nExit codes: 0 success, 1 runtime failure, 2 usage error, 3 refused by the memory guard.\n");
     s
 }
@@ -167,7 +175,8 @@ fn flags_to_args(op: &OpDef, a: &mut Args) -> Result<Value> {
             key = "files".into();
         }
         let Some(prop) = props.get(&key) else {
-            return Err(bad(format!("{}: unknown flag {flag} (arguments: {})", op.name, props.keys().map(|k| format!("--{}", k.replace('_', "-"))).collect::<Vec<_>>().join(" "))));
+            let hint = if SETTINGS_FLAGS.contains(&flag.as_str()) { format!("; {flag} goes before the command") } else { String::new() };
+            return Err(bad(format!("{}: unknown flag {flag} (arguments: {}){hint}", op.name, props.keys().map(|k| format!("--{}", k.replace('_', "-"))).collect::<Vec<_>>().join(" "))));
         };
         let ty = prop.get("type");
         let ty_is = |t: &str| ty.map(|x| x == t || x.as_array().map(|a| a.iter().any(|y| y == t)).unwrap_or(false)).unwrap_or(false);
@@ -236,7 +245,8 @@ const AUTO_MESSAGES: [&str; 8] = [
     "it is late. what are you doing right now?",
 ];
 
-/// `gen` keeps its flags and defaults (FP32 unless `--qat`, seed 42).
+/// `gen` keeps its flags and defaults (FP32 unless `--qat`, seed 42). Only what was typed
+/// is set here; `short_defaults` adds the rest after the settings had their turn.
 fn gen_args(a: &mut Args) -> Result<Value> {
     let model = a.value("--model")?.ok_or_else(|| bad("gen needs --model ID"))?;
     let chat = a.flag("--chat");
@@ -248,19 +258,69 @@ fn gen_args(a: &mut Args) -> Result<Value> {
     }
     let prompt = a.value("--prompt")?.unwrap_or_else(|| if chat { "are you still awake? it's 3am.".into() } else { "The Wired is not merely a network of computers; it is".into() });
     o.insert("prompt".into(), json!(prompt));
-    o.insert("temperature".into(), json!(a.parsed::<f32>("--temp")?.unwrap_or(0.7)));
-    o.insert("top_p".into(), json!(a.parsed::<f32>("--top-p")?.unwrap_or(0.9)));
-    o.insert("max_tokens".into(), json!(a.parsed::<usize>("--max")?.unwrap_or(128)));
-    o.insert("seed".into(), json!(a.parsed::<u64>("--seed")?.unwrap_or(42)));
+    if let Some(t) = a.parsed::<f32>("--temp")? {
+        o.insert("temperature".into(), json!(t));
+    }
+    if let Some(p) = a.parsed::<f32>("--top-p")? {
+        o.insert("top_p".into(), json!(p));
+    }
+    if let Some(n) = a.parsed::<usize>("--max")? {
+        o.insert("max_tokens".into(), json!(n));
+    }
+    if let Some(seed) = a.parsed::<u64>("--seed")? {
+        o.insert("seed".into(), json!(seed));
+    }
     let mut variant = Map::new();
-    variant.insert("quant".into(), json!(if a.flag("--qat") { "n64" } else { "fp32" }));
+    if a.flag("--qat") {
+        variant.insert("quant".into(), json!("n64"));
+    }
     if let Some(k) = a.parsed::<usize>("--k")? {
         variant.insert("top_k".into(), json!(k));
     }
-    o.insert("variant".into(), Value::Object(variant));
+    if !variant.is_empty() {
+        o.insert("variant".into(), Value::Object(variant));
+    }
     o.insert("per_token".into(), json!(true));
     a.done()?;
     Ok(Value::Object(o))
+}
+
+/// The defaults of the short forms, for what neither a typed flag nor the settings gave:
+/// `gen` samples at 0.7 / 0.9 for 128 tokens with seed 42 on FP32, `chat` at 0.7 / 0.9 on
+/// N64-QAT, `bench` with seed 42. Without settings this is all of them, as it always was.
+fn short_defaults(cmd: &str, op: &OpDef, arguments: &mut Value) {
+    let Some(o) = arguments.as_object_mut() else { return };
+    let mut default = |name: &str, v: Value| {
+        if o.get(name).map(|x| x.is_null()).unwrap_or(true) {
+            o.insert(name.to_string(), v);
+        }
+    };
+    let quant = match cmd {
+        "gen" => {
+            default("temperature", json!(0.7f32));
+            default("top_p", json!(0.9f32));
+            default("max_tokens", json!(128));
+            default("seed", json!(42));
+            Some("fp32")
+        }
+        "chat" => {
+            default("temperature", json!(0.7f32));
+            default("top_p", json!(0.9f32));
+            Some("n64")
+        }
+        _ => {
+            if op.name == "bench" && cmd != "call" {
+                default("seed", json!(42));
+            }
+            None
+        }
+    };
+    if let Some(quant) = quant {
+        default("variant", json!({}));
+        if let Some(v) = o.get_mut("variant").and_then(|v| v.as_object_mut()) {
+            v.entry("quant").or_insert(json!(quant));
+        }
+    }
 }
 
 /// `chat` keeps its flags: a script file, or `--auto N` canned messages (default 4).
@@ -289,17 +349,25 @@ fn chat_args(a: &mut Args) -> Result<Value> {
     let mut o = Map::new();
     o.insert("model".into(), json!(model));
     o.insert("config".into(), Value::Object(config));
-    o.insert("temperature".into(), json!(a.parsed::<f32>("--temp")?.unwrap_or(0.7)));
-    o.insert("top_p".into(), json!(a.parsed::<f32>("--top-p")?.unwrap_or(0.9)));
+    if let Some(t) = a.parsed::<f32>("--temp")? {
+        o.insert("temperature".into(), json!(t));
+    }
+    if let Some(p) = a.parsed::<f32>("--top-p")? {
+        o.insert("top_p".into(), json!(p));
+    }
     if let Some(s) = a.parsed::<u64>("--seed")? {
         o.insert("seed".into(), json!(s));
     }
     let mut variant = Map::new();
-    variant.insert("quant".into(), json!(if a.flag("--fp32") { "fp32" } else { "n64" }));
+    if a.flag("--fp32") {
+        variant.insert("quant".into(), json!("fp32"));
+    }
     if let Some(k) = a.parsed::<usize>("--k")? {
         variant.insert("top_k".into(), json!(k));
     }
-    o.insert("variant".into(), Value::Object(variant));
+    if !variant.is_empty() {
+        o.insert("variant".into(), Value::Object(variant));
+    }
     a.done()?;
     match (&script, auto) {
         (Some(path), None) | (Some(path), Some(0)) => {
@@ -660,6 +728,154 @@ fn batch(ctx: &Arc<Ctx>, file: &str) -> Result<i32> {
     Ok(worst)
 }
 
+/// The flags that say which settings a run reads. They are read from the command line and
+/// from nowhere else: no environment variable selects a settings file or a profile.
+const SETTINGS_FLAGS: [&str; 4] = ["--settings", "--profile", "--no-settings", "--settings-write"];
+
+#[derive(Default)]
+struct SettingsFlags {
+    /// `--settings shared|FILE`.
+    file: Option<String>,
+    /// `--profile NAME`.
+    profile: Option<String>,
+    /// `--no-settings`.
+    none: bool,
+    /// `--settings-write`.
+    write: bool,
+}
+
+impl SettingsFlags {
+    /// Takes one settings flag off the front of the arguments; false when the front is
+    /// something else.
+    fn take_front(&mut self, a: &mut Args) -> Result<bool> {
+        let Some(flag) = a.rest.first().cloned() else { return Ok(false) };
+        match flag.as_str() {
+            "--settings" | "--profile" => {
+                if a.rest.len() < 2 {
+                    return Err(bad(if flag == "--settings" { "--settings needs a value: shared, or a settings file" } else { "--profile needs a profile name" }));
+                }
+                let v = a.rest.remove(1);
+                a.rest.remove(0);
+                if flag == "--settings" {
+                    self.file = Some(v);
+                } else {
+                    self.profile = Some(v);
+                }
+            }
+            "--no-settings" => {
+                a.rest.remove(0);
+                self.none = true;
+            }
+            "--settings-write" => {
+                a.rest.remove(0);
+                self.write = true;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Takes the settings flags from anywhere in what is left (after `mcp`, which has no
+    /// arguments of its own).
+    fn take_all(&mut self, a: &mut Args) -> Result<()> {
+        if let Some(v) = a.value("--settings")? {
+            self.file = Some(v);
+        }
+        if let Some(v) = a.value("--profile")? {
+            self.profile = Some(v);
+        }
+        self.none |= a.flag("--no-settings");
+        self.write |= a.flag("--settings-write");
+        Ok(())
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.none && (self.file.is_some() || self.profile.is_some()) {
+            return Err(bad("--no-settings excludes --settings and --profile"));
+        }
+        if self.file.as_deref().map(|f| f.trim().is_empty()).unwrap_or(false) {
+            return Err(bad("--settings needs a value: shared, or a settings file"));
+        }
+        Ok(())
+    }
+
+    /// The file the flags name: the user's own for `shared` (or no `--settings`), which
+    /// may not exist yet; else the given one.
+    fn path(&self) -> Result<(std::path::PathBuf, bool)> {
+        match self.file.as_deref() {
+            None | Some(settings::SHARED) => {
+                let path = settings::user_path().ok_or_else(|| bad("there is no configuration directory to look in (XDG_CONFIG_HOME, HOME and APPDATA are unset): give --settings FILE"))?;
+                Ok((path, false))
+            }
+            Some(file) => Ok((registry::expand_home(file), true)),
+        }
+    }
+
+    /// The settings of a headless run: built-in defaults unless the command line asked for
+    /// a file or a profile. A file that cannot be read whole, a value in it that cannot
+    /// be read, or a profile it does not have is a usage error; the file is left alone.
+    fn headless(&self) -> Result<Settings> {
+        self.check()?;
+        if self.none || (self.file.is_none() && self.profile.is_none()) {
+            return Ok(Settings::builtin_headless());
+        }
+        let (path, must_exist) = self.path()?;
+        let st = Settings::load_headless(&path, self.profile.as_deref(), must_exist)?;
+        for p in st.problems() {
+            eprintln!("settings: {}", p.message);
+        }
+        Ok(st)
+    }
+
+    /// The settings of the TUI: the user's file (or `--settings FILE`) with every scope
+    /// read and saves going back to it; `--no-settings` is the built-in defaults with no
+    /// save target. A file that cannot be read does not stop the TUI: it starts on the
+    /// built-in defaults with no save target (so the file is left as it is) and shows the
+    /// reason on its status line; the same lines go to stderr, where they are still to be
+    /// read after the TUI has given the terminal back.
+    fn tui(&self) -> Result<Settings> {
+        self.check()?;
+        if self.write {
+            return Err(bad("--settings-write is for a headless run (a command or mcp); the TUI writes its own settings file"));
+        }
+        if self.none {
+            return Ok(Settings::builtin());
+        }
+        let st = match self.path() {
+            Ok((path, _)) => Settings::load_or_refuse(&path, self.profile.as_deref()),
+            // nowhere to look and nothing asked for: built-in defaults, nothing saved
+            Err(_) if self.file.is_none() && self.profile.is_none() => Settings::builtin(),
+            Err(e) => return Err(e),
+        };
+        for p in st.problems() {
+            eprintln!("settings: {}", p.message);
+        }
+        Ok(st)
+    }
+}
+
+/// Resolves the models root (`--root`, the environment, the settings, `library/`) and
+/// records in the settings what outranks them, so `settings_get` and the Settings tab can
+/// say where a value comes from.
+fn root_of(root_flag: Option<&str>, st: &mut Settings) -> Result<std::path::PathBuf> {
+    st.capture_env(&|name| std::env::var(name).ok());
+    if let Some(flag) = root_flag {
+        st.outrank(settings::key::MODELS_ROOT, json!(flag), Source::CommandLine);
+    }
+    let (root, _) = registry::resolve_root_from(root_flag, st.models_root().as_deref()).map_err(|e| bad(format!("{e:#}")))?;
+    Ok(root)
+}
+
+/// The context of a headless run on its settings. `settings_write` may not write the
+/// settings file the TUI reads unless `--settings-write` was given, in every mode.
+fn open(root: std::path::PathBuf, st: Settings, flags: &SettingsFlags) -> Result<Arc<Ctx>> {
+    let ctx = Ctx::open(root)?;
+    ctx.set_settings(st);
+    ctx.protect_settings_file(settings::user_path());
+    ctx.allow_settings_write(flags.write);
+    Ok(ctx)
+}
+
 fn real_main() -> Result<i32> {
     let mut a = Args { rest: std::env::args().skip(1).collect() };
     if a.rest.iter().any(|x| x == "--help" || x == "-h") {
@@ -668,35 +884,48 @@ fn real_main() -> Result<i32> {
     }
     let root_flag = a.value("--root")?;
     let json_out = a.flag("--json");
-    let root = registry::resolve_root(root_flag.as_deref()).map_err(|e| bad(format!("{e:#}")))?;
-    // `--mem-guard P` before the command is the policy of this whole run (the session scope);
-    // after the command it is that op's `mem_guard` argument
-    let session_guard = if a.rest.first().map(|x| x == "--mem-guard").unwrap_or(false) {
-        a.rest.remove(0);
-        if a.rest.is_empty() {
-            return Err(bad("--mem-guard needs a value: enforce, warn or off"));
+    // before the command: the settings flags, and `--mem-guard P`, the policy of this
+    // whole run (the session scope; after the command it is that op's `mem_guard` argument)
+    let mut flags = SettingsFlags::default();
+    let mut session_guard = None;
+    loop {
+        if flags.take_front(&mut a)? {
+            continue;
         }
-        let v = a.rest.remove(0);
-        Some(tachibana::resources::Policy::parse(&v).ok_or_else(|| bad(format!("--mem-guard must be enforce, warn or off, got {v:?}")))?)
-    } else {
-        None
-    };
+        if a.rest.first().map(|x| x == "--mem-guard").unwrap_or(false) {
+            a.rest.remove(0);
+            if a.rest.is_empty() {
+                return Err(bad("--mem-guard needs a value: enforce, warn or off"));
+            }
+            let v = a.rest.remove(0);
+            session_guard = Some(tachibana::resources::Policy::parse(&v).ok_or_else(|| bad(format!("--mem-guard must be enforce, warn or off, got {v:?}")))?);
+            continue;
+        }
+        break;
+    }
     let cmd = if a.rest.first().map(|x| !x.starts_with('-')).unwrap_or(false) { Some(a.rest.remove(0)) } else { None };
     let Some(cmd) = cmd else {
         if session_guard.is_some() {
             return Err(bad("--mem-guard before a command sets the policy of a headless run; the TUI follows TACHIBANA_MEM_GUARD"));
         }
         a.done()?;
-        tui::run(root)?;
+        // the last step before the TUI, after every argument has been checked: its settings
+        let mut st = flags.tui()?;
+        let root = root_of(root_flag.as_deref(), &mut st)?;
+        tui::run(root, st)?;
         return Ok(0);
     };
     if cmd == "mcp" {
+        flags.take_all(&mut a)?;
         a.done()?;
-        let ctx = Ctx::open(root)?;
+        let mut st = flags.headless()?;
+        let ctx = open(root_of(root_flag.as_deref(), &mut st)?, st, &flags)?;
         ctx.session.set_policy(session_guard);
         tachibana::mcp::serve(ctx, std::io::stdin().lock(), std::io::stdout())?;
         return Ok(0);
     }
+    let mut st = flags.headless()?;
+    let root = root_of(root_flag.as_deref(), &mut st)?;
     let (op_name, arguments): (String, Option<Value>) = match cmd.as_str() {
         "call" => {
             if a.rest.is_empty() {
@@ -709,7 +938,7 @@ fn real_main() -> Result<i32> {
                 }
                 let file = a.rest.remove(0);
                 a.done()?;
-                let ctx = Ctx::open(root)?;
+                let ctx = open(root, st, &flags)?;
                 ctx.set_origin("cli");
                 ctx.session.set_policy(session_guard);
                 return batch(&ctx, &file);
@@ -751,11 +980,17 @@ fn real_main() -> Result<i32> {
             v
         }
     };
-    let ctx = Ctx::open(root)?;
+    let ctx = open(root, st, &flags)?;
     ctx.set_origin("cli");
     ctx.session.set_policy(session_guard);
-    // the CLI's defaults where an op has none: reports under the root, a fixed bench seed,
-    // the flag ledger under the root (`call` passes its JSON through untouched)
+    // a typed flag, then the settings (when this run reads any), then the CLI's own
+    // defaults where an op has none: the short forms' sampling, reports under the root, a
+    // fixed bench seed, the flag ledger under the root (`call` passes its JSON through
+    // untouched, and is filled when it runs)
+    if cmd != "call" {
+        ctx.prefill(op, &mut arguments);
+        short_defaults(&cmd, op, &mut arguments);
+    }
     if op.name == "eval" && cmd != "call" && arguments.get("out_dir").is_none() {
         arguments["out_dir"] = json!(ctx.root.join("reports").display().to_string());
     }
@@ -768,9 +1003,6 @@ fn real_main() -> Result<i32> {
             let ledger = registry::expand_home(arguments["ledger"].as_str().unwrap_or_default());
             arguments["out_dir"] = json!(ledger.join("export").display().to_string());
         }
-    }
-    if op.name == "bench" && cmd != "call" && arguments.get("seed").is_none() {
-        arguments["seed"] = json!(42);
     }
     run(&ctx, op, arguments, json_out)
 }

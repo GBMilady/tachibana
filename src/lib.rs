@@ -26,6 +26,7 @@ pub mod registry;
 pub mod resources;
 pub mod rl;
 pub mod sample;
+pub mod settings;
 pub mod steer;
 pub mod tok;
 pub mod trace;

@@ -69,8 +69,10 @@ fits     = needed + reserved-but-pending + headroom <= available + release credi
 | `warn` | ok | warn | warn |
 | `off` | ok | ok | ok |
 
-- Headroom: the larger of 2 GiB and 10 % of RAM, or `TACHIBANA_MEM_HEADROOM_MB`.
-- Safety factor on estimates: 1.10, or `TACHIBANA_MEM_SAFETY`.
+- Headroom: the larger of 2 GiB and 10 % of RAM, or `TACHIBANA_MEM_HEADROOM_MB`, or, where
+  that variable is unset, the setting `memory.headroom_mb` of a run that reads settings.
+- Safety factor on estimates: 1.10, or `TACHIBANA_MEM_SAFETY`, or, where that variable is
+  unset, the setting `memory.safety`.
 - Per-worker overhead: 4 MiB.
 - Counts are never limited, only bytes. More worker threads than cores, swap already in use
   and OS memory pressure are reported in `advice` and never change the verdict.
@@ -112,6 +114,8 @@ The most specific scope that is set wins:
 | session | a `SessionScope` from `Governor::session(label)`, passed in `Overrides::session` | while the handle lives (MCP connection, chat session, TUI run) |
 | process | `Governor::set_process_policy` | until exit |
 | environment | `TACHIBANA_MEM_GUARD=off\|warn\|enforce`, read when the governor is created | the whole process; `off` disables the guard completely |
+| settings profile | `memory.policy` in the profile a run was started with (`--profile NAME`) | the whole run; only a run that reads settings ([settings.md](settings.md)) |
+| saved settings | `memory.policy` in the settings file a run reads (the TUI by default; a headless run with `--settings`) | the same |
 | default | `enforce` | |
 
 A more specific scope can also turn the guard back on (`enforce` for one call under

@@ -177,6 +177,11 @@ pub fn kind_of(key: &str, s: &Value) -> Kind {
     }
 }
 
+/// `1 field`, `3 fields`.
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 fn num_text(v: &Value) -> String {
     match v {
         Value::Number(n) => n.to_string(),
@@ -688,31 +693,29 @@ impl Node {
             }
             // a union shows what it holds: its tag and the fields that are filled in
             Kind::Object if self.is_union() => self.children.iter().filter(|c| !c.is_group() && (c.set || c.required) && !c.shown().is_empty()).map(|c| if c.kind == Kind::Enum && c.required { c.shown() } else { format!("{} {}", c.key, c.shown()) }).collect::<Vec<_>>().join(" · "),
-            Kind::Object => format!("{{{}}}", self.children.len()),
-            Kind::Array if self.children.is_empty() => "[0]".into(),
+            Kind::Object => count(self.children.len(), "field"),
+            Kind::Array if self.children.is_empty() => "none".into(),
             Kind::Array if self.number_items().is_some() => self.numbers_text(),
             Kind::Array if self.choice_items().is_some() => self.children.iter().map(|c| c.shown()).collect::<Vec<_>>().join(" + "),
             Kind::Array if self.sum_items().is_some() => self.sum_text(),
-            Kind::Array => format!("[{}]", self.children.len()),
+            Kind::Array => count(self.children.len(), "item"),
         }
     }
 
-    /// A short type tag for the right edge of the row.
+    /// What kind of value the field takes, in words, for the right edge of its row: `text`,
+    /// `1 or more`, `0 to 2`, `yes/no`, `1 of 3`.
     pub fn tag(&self) -> String {
-        let range = |s: &Value| {
-            let (lo, hi) = (s.get("minimum"), s.get("maximum"));
-            match (lo, hi) {
-                (Some(a), Some(b)) => format!(" {a}..{b}"),
-                (Some(a), None) => format!(" ≥{a}"),
-                (None, Some(b)) => format!(" ≤{b}"),
-                _ => String::new(),
-            }
+        let range = |s: &Value, bare: &str| match (s.get("minimum"), s.get("maximum")) {
+            (Some(a), Some(b)) => format!("{a} to {b}"),
+            (Some(a), None) => format!("{a} or more"),
+            (None, Some(b)) => format!("{b} or less"),
+            _ => bare.to_string(),
         };
         match self.kind {
             Kind::Str => "text".into(),
-            Kind::Int => format!("int{}", range(&self.schema)),
-            Kind::Num => format!("num{}", range(&self.schema)),
-            Kind::Bool => "bool".into(),
+            Kind::Int => range(&self.schema, "integer"),
+            Kind::Num => range(&self.schema, "number"),
+            Kind::Bool => "yes/no".into(),
             Kind::Enum => format!("1 of {}", self.choices.len()),
             Kind::Model => "model".into(),
             Kind::Models => "models".into(),
@@ -842,6 +845,9 @@ impl Form {
         Form { op: op.to_string(), root }
     }
 
+    /// The rows on screen, top to bottom. The root is no row of its own while its fields
+    /// are: they are the form. It is the one row of a form that is raw JSON as a whole, of
+    /// an op whose schema is no object with properties, and of an op without arguments.
     pub fn rows(&self) -> Vec<Row> {
         fn walk(n: &Node, path: &mut Vec<usize>, depth: usize, out: &mut Vec<Row>) {
             out.push(Row { path: path.clone(), depth });
@@ -855,7 +861,22 @@ impl Form {
         }
         let mut out = Vec::new();
         walk(&self.root, &mut Vec::new(), 0, &mut out);
+        if out.len() > 1 {
+            out.remove(0);
+        }
         out
+    }
+
+    /// Switches the whole form between its fields and one raw JSON object.
+    pub fn toggle_raw(&mut self) -> Result<(), String> {
+        self.root.toggle_raw()?;
+        self.root.open = true;
+        Ok(())
+    }
+
+    /// The whole form is one raw JSON object.
+    pub fn is_raw(&self) -> bool {
+        self.root.kind == Kind::Raw && self.root.native != Kind::Raw
     }
 
     pub fn node(&self, path: &[usize]) -> Option<&Node> {

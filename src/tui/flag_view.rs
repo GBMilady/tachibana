@@ -1,11 +1,13 @@
 //! Flagging from the TUI: one key (or a click) marks the last chat reply, a playground
 //! generation or an arena winner, and a dialog covers scope, tags, note, rating and a
 //! corrected reply. Everything goes to one ledger (`tachibana::flag`), `<root>/flags` unless
-//! changed in the dialog or the chat sidebar.
+//! changed in the dialog or in the Session section of the chat's State panel.
 
-use super::mouse::{Hit, Overlay};
-use super::ui::{bold, fit, panel, sp, st, AMBER, BG, BLUE, CRIMSON, IVORY, IVORY_DIM};
-use super::{App, Focus, LineEdit, View};
+use super::mouse::{Hit, Overlay, Tip};
+use super::theme::{fg, on, Role};
+use super::ui::fit;
+use super::widgets::{self, Choice};
+use super::{glyph, App, Focus, LineEdit, View};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tachibana::chat::Turn;
 use tachibana::flag::export::{self, ExportSpec};
@@ -16,7 +18,6 @@ use tachibana::sample::TokenStat;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -312,9 +313,10 @@ impl App {
             }
             View::Playground => self.flag_pane(label),
             View::Arena if label == Label::Good => self.arena_pick(self.arena_focus),
-            View::Arena => self.status = "arena: F5 (or w, or [win] on a pane) makes the focused slot the winner".into(),
+            View::Arena => self.status = "arena: F5 (or w, or the winner mark of a pane) makes the focused slot the winner".into(),
             View::Eval => self.status = "nothing to flag in the eval view".into(),
             View::Lab => self.status = "nothing to flag in the lab view".into(),
+            View::Settings => self.status = "nothing to flag in the settings view".into(),
         }
     }
 
@@ -530,7 +532,10 @@ impl App {
             KeyCode::F(8) => self.flag_export(),
             KeyCode::F(7) if self.view == View::Chat => self.flag_open_dialog(),
             KeyCode::F(3) if self.view == View::Chat => self.flag_offer_accept(),
-            KeyCode::Char(c) if self.focus == Focus::Normal => match (self.view, c) {
+            // the letter keys of key mode: in the chat's transcript, and in the panes of the
+            // playground and the arena whose letter keys are the view's (the arena opens
+            // with the keyboard on its panes)
+            KeyCode::Char(c) if self.focus == Focus::Normal || (self.view != View::Chat && matches!(self.focus, Focus::Output | Focus::Table)) => match (self.view, c) {
                 (View::Chat | View::Playground, 'g') => self.flag_quick(Label::Good),
                 (View::Chat | View::Playground, 'b') => self.flag_quick(Label::Bad),
                 (View::Chat, 'f') => self.flag_open_dialog(),
@@ -556,93 +561,39 @@ impl App {
     }
 }
 
-/// The style of a clickable marker: underlined, which nothing else in a transcript is, so
-/// the draw pass can find where the word wrap put it.
-pub fn marker_style(on: Option<ratatui::style::Color>) -> Style {
-    match on {
-        Some(c) => Style::default().fg(BG).bg(c).add_modifier(Modifier::UNDERLINED | Modifier::BOLD),
-        None => st(IVORY_DIM).add_modifier(Modifier::UNDERLINED),
+/// The style of a flag mark (`+ good`, `- bad`, `winner`): a text button, muted while it says
+/// nothing, bold in a role once the thing it sits on was flagged that way. The mark never
+/// tells by its colour alone: the words `flagged good`, `flagged bad`, `pair recorded` or
+/// `winner` follow it.
+pub fn mark_style(state: Option<Role>) -> Style {
+    match state {
+        Some(r) => fg(r).add_modifier(Modifier::BOLD),
+        None => fg(Role::Muted),
     }
 }
 
-pub const MARK_GOOD: &str = "[+]";
-pub const MARK_BAD: &str = "[-]";
-pub const MARK_OFFER: &str = "[F3 record pair]";
-pub const MARK_WIN: &str = "[win]";
-
-/// Good / bad markers (the playground) or the winner marker (the arena) on the bottom
-/// border of an output pane that has finished.
-pub fn draw_pane_markers(f: &mut Frame, app: &App, idx: usize, area: Rect) {
-    let Some(pane) = app.panes.get(idx) else { return };
-    if !pane.active || pane.done.is_none() || pane.pending() || area.height < 3 {
-        return;
-    }
-    let mut spans: Vec<Span<'static>> = vec![sp(" ", st(IVORY_DIM))];
-    let mut hits: Vec<(usize, usize, Hit)> = Vec::new();
-    let width = |spans: &[Span]| spans.iter().map(|s| s.content.chars().count()).sum::<usize>();
-    match app.view {
-        View::Playground if idx == 0 => {
-            for (text, good) in [(MARK_GOOD, true), (MARK_BAD, false)] {
-                let on = pane.flagged == Some(if good { "good" } else { "bad" });
-                hits.push((width(&spans), text.len(), Hit::FlagPane { pane: idx, good }));
-                spans.push(sp(text, marker_style(on.then_some(if good { BLUE } else { CRIMSON }))));
-                spans.push(sp(" ", st(IVORY_DIM)));
-            }
-            if let Some(l) = pane.flagged {
-                spans.push(sp(format!("flagged {l} "), bold(AMBER)));
-            }
-        }
-        View::Arena if idx < app.arena_run && app.arena_run >= 2 => {
-            let won = pane.flagged == Some("winner");
-            hits.push((width(&spans), MARK_WIN.len(), Hit::ArenaWin(idx)));
-            spans.push(sp(MARK_WIN, marker_style(won.then_some(AMBER))));
-            spans.push(sp(if won { " winner " } else { " " }, bold(AMBER)));
-        }
-        _ => return,
-    }
-    let w = width(&spans);
-    if (area.width as usize) < w + 4 {
-        return;
-    }
-    let (x, y) = (area.x + 2, area.y + area.height - 1);
-    let mut reg = app.regions.borrow_mut();
-    for (at, len, hit) in hits {
-        reg.hit(Rect { x: x + at as u16, y, width: len as u16, height: 1 }, hit);
-    }
-    drop(reg);
-    f.render_widget(Paragraph::new(Line::from(spans)), Rect { x, y, width: w as u16, height: 1 });
+/// The role a mark takes once it is set: a flag marked good is `Good`; bad is plain bold
+/// text, because red is kept for refusals and errors.
+pub fn mark_role(good: bool) -> Role {
+    if good { Role::Good } else { Role::Text }
 }
 
-/// Registers the click regions of the markers in the visible transcript lines. `lines` are
-/// all the wrapped lines, `start` the first one shown, `area` where they are drawn.
-pub fn register_transcript_markers(app: &App, lines: &[Line<'static>], start: usize, area: Rect) {
-    let turns = app.flaggable_turns();
-    let mut nth = 0usize;
-    let mut reg = app.regions.borrow_mut();
-    for (row, line) in lines.iter().enumerate() {
-        let mut x = 0usize;
-        for s in &line.spans {
-            let w = s.content.chars().count();
-            if s.style.add_modifier.contains(Modifier::UNDERLINED) {
-                let hit = match s.content.as_ref() {
-                    MARK_GOOD => turns.get(nth).map(|&turn| Hit::FlagTurn { turn, good: true }),
-                    MARK_BAD => {
-                        let h = turns.get(nth).map(|&turn| Hit::FlagTurn { turn, good: false });
-                        nth += 1;
-                        h
-                    }
-                    MARK_OFFER => Some(Hit::Hint(KeyCode::F(3), KeyModifiers::NONE)),
-                    _ => None,
-                };
-                if let Some(hit) = hit {
-                    if row >= start && row < start + area.height as usize && x + w <= area.width as usize {
-                        reg.hit(Rect { x: area.x + x as u16, y: area.y + (row - start) as u16, width: w as u16, height: 1 }, hit);
-                    }
-                }
-            }
-            x += w;
-        }
-    }
+pub const MARK_GOOD: &str = "+ good";
+pub const MARK_BAD: &str = "- bad";
+/// The offer after Ctrl-Y replaced a reply: a text button (its key, F3, is in its balloon).
+pub const MARK_OFFER: &str = "record pair";
+
+/// The two flag marks of one thing, with the two cells between them: the spans, and for
+/// each mark its offset and width in cells. `set` is what it was flagged as, if it was.
+pub fn mark_spans(set: Option<bool>) -> (Vec<Span<'static>>, [(u16, u16); 2]) {
+    let gap = "  ";
+    let spans = vec![
+        Span::styled(MARK_GOOD, mark_style((set == Some(true)).then_some(mark_role(true)))),
+        Span::styled(gap, fg(Role::Muted)),
+        Span::styled(MARK_BAD, mark_style((set == Some(false)).then_some(mark_role(false)))),
+    ];
+    let (g, b) = (MARK_GOOD.len() as u16, MARK_BAD.len() as u16);
+    (spans, [(0, g), (g + gap.len() as u16, b)])
 }
 
 fn preview(s: &str, w: usize) -> String {
@@ -650,90 +601,116 @@ fn preview(s: &str, w: usize) -> String {
     fit(&flat, w).trim_end().to_string()
 }
 
+/// The rows of the dialog above its rule: the things a flag is made of.
+const FIELDS: usize = R_SAVE;
+const LABEL_W: usize = 10;
+
+/// The flag dialog: the frame every dialog has (title on the border, the body, a rule, the
+/// actions as a list with their keys). The body is one row per field, the cursor row filled;
+/// a row of choices shows the one in force as `● name` among `○ name`, so it reads without
+/// colour; a text row being typed into is a field on the page's surface with the text cursor.
 pub fn draw_dialog(f: &mut Frame, app: &App, area: Rect) {
     let Some(d) = &app.flag.dialog else { return };
-    let w = 96u16.min(area.width.saturating_sub(4));
-    let h = (ROWS as u16 + 4).min(area.height.saturating_sub(2));
-    let rect = Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h };
-    f.render_widget(Clear, rect);
-    let block = panel(vec![sp(" FLAG ", bold(AMBER)), sp("↑↓ select · ←→ change · Enter edit / run · Ctrl-S save · Esc closes ", st(IVORY_DIM))], true);
-    let inner = block.inner(rect);
-    f.render_widget(block, rect);
-    let iw = inner.width as usize;
-    let label_w = 11usize;
-    let vw = iw.saturating_sub(2 + label_w + 1);
+    let tw = widgets::dialog_text_width(area) as usize;
+    let vw = tw.saturating_sub(2 + LABEL_W + 1);
     let conv = &app.chat.conv;
     let window = flag::window_indices(conv, &app.tok);
-    let choice = |opts: &[(&str, bool)]| -> Vec<Span<'static>> {
+    let choice = |opts: &[(&str, bool)], bg: Role| -> Vec<Span<'static>> {
         let mut v = Vec::new();
-        for (i, (text, on)) in opts.iter().enumerate() {
+        for (i, (text, set)) in opts.iter().enumerate() {
             if i > 0 {
-                v.push(sp(" · ", st(IVORY_DIM)));
+                v.push(Span::styled("  ", on(Role::Text, bg)));
             }
-            v.push(sp(text.to_string(), if *on { Style::default().fg(BG).bg(AMBER).add_modifier(Modifier::BOLD) } else { st(IVORY_DIM) }));
+            let style = if *set { on(Role::Text, bg).add_modifier(Modifier::BOLD) } else { on(Role::Muted, bg) };
+            v.push(Span::styled(format!("{} {text}", if *set { glyph::ON } else { glyph::OFF }), style));
         }
         v
     };
-    let text_row = |e: &LineEdit, editing: bool, hint: &str| -> Vec<Span<'static>> {
+    let text_row = |e: &LineEdit, editing: bool, hint: &str, bg: Role| -> Vec<Span<'static>> {
         if editing {
+            // the tail of what was typed, so the text cursor stays in view
             let chars: Vec<char> = e.text[..e.cursor].chars().collect();
             let skip = chars.len().saturating_sub(vw.saturating_sub(2));
-            let shown = format!("{}▌{}", chars[skip..].iter().collect::<String>(), &e.text[e.cursor..]);
-            vec![sp(fit(&shown, vw), Style::default().fg(BG).bg(IVORY))]
+            let before: String = chars[skip..].iter().collect();
+            let room = vw.saturating_sub(before.chars().count() + 1);
+            vec![
+                Span::styled(before, fg(Role::Text)),
+                Span::styled(glyph::CURSOR, fg(Role::Focus).add_modifier(Modifier::BOLD)),
+                Span::styled(fit(&e.text[e.cursor..], room), fg(Role::Text)),
+            ]
         } else if e.text.is_empty() {
-            vec![sp(fit(hint, vw), st(IVORY_DIM))]
+            vec![Span::styled(fit(hint, vw).trim_end().to_string(), on(Role::Faint, bg))]
         } else {
-            vec![sp(fit(&e.text, vw), st(IVORY))]
+            vec![Span::styled(fit(&e.text, vw).trim_end().to_string(), on(Role::Text, bg))]
         }
     };
-    let mut lines: Vec<Line> = Vec::new();
-    let mut reg = app.regions.borrow_mut();
-    reg.hit(f.area(), Hit::Backdrop(Overlay::Flag));
-    reg.hit(rect, Hit::OverlayBody(Overlay::Flag));
-    for row in 0..ROWS {
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(FIELDS);
+    for row in 0..FIELDS {
         let selected = d.sel == row;
         let editing = selected && d.editing;
+        // the cursor row is filled, except while its text is typed: then the field is
+        let bg = if selected && !editing { Role::Sel } else { Role::Raised };
         let (label, value): (&str, Vec<Span<'static>>) = match row {
-            R_SCOPE => ("scope", choice(&[("reply", d.scope == Scope::Reply), ("window", d.scope == Scope::Window), ("conversation", d.scope == Scope::Conversation)])),
-            R_TURN => (
-                "turns",
-                vec![sp(
-                    fit(
-                        &match d.scope {
-                            Scope::Reply => format!("#{} of {}: {}", d.turn + 1, conv.turns.len(), conv.turns.get(d.turn).map(|t| preview(&t.visible, vw.saturating_sub(12))).unwrap_or_default()),
-                            Scope::Window => format!("the {} turn{} in the model's context for the latest prompt, and its system turn", window.len(), if window.len() == 1 { "" } else { "s" }),
-                            Scope::Conversation => format!("all {} turns of the log ({} were out of context), with a replayable session", conv.turns.len(), conv.turns.len().saturating_sub(window.len())),
-                        },
-                        vw,
-                    ),
-                    st(if d.scope == Scope::Reply { IVORY } else { BLUE }),
-                )],
-            ),
-            R_LABEL => ("label", choice(&[("good", d.label == Label::Good), ("bad", d.label == Label::Bad)])),
-            R_TAGS => ("tags", text_row(&d.tags, editing, "off_voice, hallucinated_memory, tag_error, loop, … (Enter to type)")),
-            R_NOTE => ("note", text_row(&d.note, editing, "free text (Enter to type)")),
-            R_RATING => ("rating", choice(&[("none", d.rating == 0), ("1", d.rating == 1), ("2", d.rating == 2), ("3", d.rating == 3), ("4", d.rating == 4), ("5", d.rating == 5)])),
-            R_CORRECTED => ("corrected", text_row(&d.corrected, editing, "what the reply should have been: makes a pair (this = chosen, the reply = rejected)")),
-            R_LEDGER => ("ledger", text_row(&d.ledger, editing, "directory")),
-            R_SAVE => ("", vec![sp(format!("[ Save flag ]  → {} ({} flags)", app.flag.dir.join(flag::LEDGER_FILE).display(), app.flag.count), bold(if selected { AMBER } else { IVORY }))]),
-            R_EXPORT => ("", vec![sp("[ Export training files ]  pairs · rejected · weighted / plain SFT · sessions", st(if selected { AMBER } else { IVORY }))]),
-            _ => ("", vec![sp("[ Cancel ]", st(if selected { AMBER } else { IVORY }))]),
+            R_SCOPE => ("scope", choice(&[("reply", d.scope == Scope::Reply), ("window", d.scope == Scope::Window), ("conversation", d.scope == Scope::Conversation)], bg)),
+            R_TURN => {
+                let text = match d.scope {
+                    Scope::Reply => format!("#{} of {}: {}", d.turn + 1, conv.turns.len(), conv.turns.get(d.turn).map(|t| preview(&t.visible, vw.saturating_sub(12))).unwrap_or_default()),
+                    // short enough to be whole at the minimum size
+                    Scope::Window => format!("{} turn{} in the latest prompt, and the system turn", window.len(), if window.len() == 1 { "" } else { "s" }),
+                    Scope::Conversation => format!("all {} turns ({} out of context), replayable", conv.turns.len(), conv.turns.len().saturating_sub(window.len())),
+                };
+                ("turns", vec![Span::styled(fit(&text, vw).trim_end().to_string(), on(if d.scope == Scope::Reply { Role::Text } else { Role::Muted }, bg))])
+            }
+            R_LABEL => ("label", choice(&[("good", d.label == Label::Good), ("bad", d.label == Label::Bad)], bg)),
+            R_TAGS => ("tags", text_row(&d.tags, editing, "off_voice, tag_error, loop, …", bg)),
+            R_NOTE => ("note", text_row(&d.note, editing, "free text", bg)),
+            R_RATING => ("rating", choice(&[("none", d.rating == 0), ("1", d.rating == 1), ("2", d.rating == 2), ("3", d.rating == 3), ("4", d.rating == 4), ("5", d.rating == 5)], bg)),
+            R_CORRECTED => ("corrected", text_row(&d.corrected, editing, "what the reply should have been: makes a pair", bg)),
+            _ => ("ledger", text_row(&d.ledger, editing, "directory", bg)),
         };
-        let y = inner.y + 1 + row as u16 + if row >= R_SAVE { 1 } else { 0 };
-        if y >= inner.y + inner.height {
-            break;
-        }
-        while lines.len() < (y - inner.y) as usize {
-            lines.push(Line::from(""));
-        }
-        reg.hit(Rect { x: inner.x, y, width: inner.width, height: 1 }, Hit::FlagRow(row));
-        let mut spans = vec![sp(if selected { "▸ " } else { "  " }, bold(CRIMSON)), sp(fit(label, label_w), st(if selected { AMBER } else { IVORY_DIM })), sp(" ", st(IVORY))];
-        if label.is_empty() {
-            spans.truncate(1);
-        }
+        let caret = if selected { glyph::CARET } else { " " };
+        let label_style = if selected { on(Role::Text, bg).add_modifier(Modifier::BOLD) } else { on(Role::Muted, bg) };
+        let mut spans = vec![Span::styled(format!("{caret} "), on(Role::Focus, bg).add_modifier(Modifier::BOLD)), Span::styled(fit(label, LABEL_W), label_style), Span::styled(" ", on(Role::Text, bg))];
         spans.extend(value);
         lines.push(Line::from(spans));
     }
+    // the actions, with the keys that do them from anywhere in the dialog
+    let key_w = 6 + 2;
+    let room = tw.saturating_sub(2 + key_w);
+    let choices = [
+        Choice { key: "Ctrl-S".into(), label: fit(&format!("Save flag   to {} in the ledger ({} there)", flag::LEDGER_FILE, app.flag.count), room).trim_end().to_string(), on: d.sel == R_SAVE },
+        Choice { key: "F8".into(), label: fit("Export training files   to <ledger>/export", room).trim_end().to_string(), on: d.sel == R_EXPORT },
+        Choice { key: "Esc".into(), label: "Cancel".into(), on: d.sel == R_CANCEL },
+    ];
+    let rect = widgets::dialog(f, area, "Flag", &lines, &choices);
+    let mut reg = app.regions.borrow_mut();
+    reg.hit(f.area(), Hit::Backdrop(Overlay::Flag));
+    if rect.width == 0 {
+        return;
+    }
+    reg.hit(rect, Hit::OverlayBody(Overlay::Flag));
+    reg.tip(Rect { x: rect.x, y: rect.y, width: rect.width, height: 1 }, Tip::Action("flags.note"));
+    // border, blank row, then the fields the frame had room for
+    let shown = (rect.height as usize).saturating_sub(4 + 1 + choices.len()).min(FIELDS);
+    let inside = Rect { x: rect.x + 1, y: rect.y + 2, width: rect.width - 2, height: shown as u16 };
+    let mut cursor_row = None;
+    for row in 0..shown {
+        let r = Rect { x: inside.x, y: inside.y + row as u16, width: inside.width, height: 1 };
+        reg.hit(r, Hit::FlagRow(row));
+        // the ledger's path is cut at the box: its balloon has all of it
+        if row == R_LEDGER && d.ledger.text.chars().count() > vw {
+            reg.tip(r, Tip::Text(d.ledger.text.clone()));
+        }
+        if d.sel == row && !d.editing {
+            cursor_row = Some(r);
+        }
+    }
+    for i in 0..choices.len() {
+        reg.hit(widgets::dialog_choice(rect, choices.len(), i), Hit::FlagRow(R_SAVE + i));
+    }
     drop(reg);
-    f.render_widget(Paragraph::new(lines), inner);
+    // the cursor row of the fields is filled edge to edge, as the cursor row of the actions is
+    if let Some(r) = cursor_row {
+        widgets::fill(f, r, Role::Sel);
+    }
 }
