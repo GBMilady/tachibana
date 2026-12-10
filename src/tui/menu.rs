@@ -41,11 +41,10 @@ pub struct MenuUi {
     themes: Option<ThemeId>,
 }
 
-/// The menus of the bar, in order. `Hit::Menu(i)`, `App::menu_open` and
-/// `App::menu_bar_open(Some(i))` count in this order; the fourth is named after the view.
-pub const MENUS: [&str; 7] = ["Model", "Sampling", "View", "", "Flags", "Tools", "Help"];
-/// The place of the view's own menu in `MENUS`: the one `F1` and `F10` open.
-pub const OWN_MENU: usize = 3;
+/// The menus of the bar, in order, from the table every front end shares. `Hit::Menu(i)`,
+/// `App::menu_open` and `App::menu_bar_open(Some(i))` count in this order; the fourth
+/// (`OWN_MENU`, the one `F1` and `F10` open) is shown under the name of the view.
+pub use tachibana::ui::{MENUS, OWN_MENU};
 /// Below this many columns the menus fold into one button.
 pub const FOLD: u16 = 78;
 /// The folded button.

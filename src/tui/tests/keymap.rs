@@ -381,7 +381,7 @@ fn the_theme_list_is_the_theme_modules_and_shows_each_theme_as_the_cursor_moves(
         assert!(s.contains(t.theme().label), "the list names {}:\n{s}", t.theme().label);
         assert!(a.regions.borrow().find(&Hit::MenuItem(i)).is_some(), "theme {i} is a region");
     }
-    assert!(s.contains(start.theme().about.split(' ').next().unwrap()), "the foot says what the theme is");
+    assert!(s.contains(start.about().split(' ').next().unwrap()), "the foot says what the theme is");
     // every step of the cursor is the theme on screen
     let next = (at + 1) % all.len();
     key(&mut a, if next > at { KeyCode::Down } else { KeyCode::Home });
@@ -845,22 +845,22 @@ fn the_tools_menu_lists_the_groups_of_the_registry() {
     let groups: Vec<usize> = (0..lab::GROUPS.len()).filter(|g| ops::OPS.iter().any(|o| lab::group_of(o.name) == *g)).collect();
     assert!(groups.len() >= 10);
     let items = a.menu_entries(TOOLS);
-    assert_eq!(items.len(), 2 + groups.len(), "the memory guard, resources, and one entry per group");
+    assert_eq!(items.len(), 3 + groups.len(), "the memory guard, resources, the browser, and one entry per group");
     assert_eq!((items[0].id, items[0].key, items[0].value.as_str()), (keymap::ID_MEMORY, "Ctrl-G", "default"));
     let mut listed = 0;
-    for (it, g) in items[2..].iter().zip(&groups) {
+    for (it, g) in items[3..].iter().zip(&groups) {
         assert_eq!((it.label.as_str(), it.does, it.enabled), (lab::GROUPS[*g], Does::Act(Act::LabGroup(*g)), true));
         let ops_of: Vec<&str> = ops::OPS.iter().filter(|o| lab::group_of(o.name) == *g).map(|o| o.name).collect();
         assert!(it.tip.ends_with(&format!("{}.", ops_of.join(", "))), "the foot names the group's ops: {}", it.tip);
         listed += ops_of.len();
     }
     assert_eq!(listed, ops::OPS.len(), "every op of the registry is in one group's entry");
-    assert!(items[2].sep && !items[3].sep, "a rule before the groups");
+    assert!(items[3].sep && !items[4].sep, "a rule before the groups");
     // an entry opens the lab on its group
     let g = groups[3];
     a.menu_bar_open(Some(TOOLS));
     key(&mut a, KeyCode::Home);
-    for _ in 0..(2 + 3) {
+    for _ in 0..(3 + 3) {
         key(&mut a, KeyCode::Down);
     }
     key(&mut a, KeyCode::Enter);
@@ -887,7 +887,31 @@ fn the_tools_menu_lists_the_groups_of_the_registry() {
 fn keymap_table_feeds_hints_menu_and_help() {
     let mut a = in_view(View::Playground);
     let tip = "Frobnicates the frob, which is what a frob is for.";
-    let action: Action = keymap::row("test.frob", "F12", Some((KeyCode::F(12), KeyModifiers::NONE)), ALL_VIEWS, ANY_FOCUS, "frobnicate", "frobnicates the frob").at(Menu::Tools, "Frobnicate now", tip).rank(0);
+    // (a row of the shared table, bound as the app binds its own: the four interactive views, every pane)
+    let row = tachibana::ui::Action {
+        id: "test.frob",
+        label: "Frobnicate now",
+        menu: Some("Tools"),
+        tip,
+        keys: &["F12"],
+        back: &[],
+        web: None,
+        views: &["playground", "arena", "chat", "eval"],
+        panes: &tachibana::ui::PANES,
+        ctl: "none",
+        strip: None,
+        setting: None,
+        sep: false,
+        rank: 0,
+        hint: Some("frobnicate"),
+        help: Some("frobnicates the frob"),
+        effect: tachibana::ui::Effect::Local { name: "none" },
+        shown: "F12",
+        value: None,
+        here: false,
+        strip_first: false,
+    };
+    let action: Action = Action::of(Box::leak(Box::new(row)));
     assert_eq!(action.special, Special::None);
     assert!(!a.hints().iter().any(|h| h.keys == "F12") && !a.menu_items().iter().any(|i| i.label == "Frobnicate now"));
     a.keymap.insert(0, action);
@@ -1132,10 +1156,10 @@ fn the_strip_of_each_view_comes_from_the_table_and_a_press_is_the_key() {
     assert_eq!(names(&items), ["files eval_prompts.json", "add file", "clear files"]);
     assert_eq!(items.iter().map(|i| (i.kind, i.id)).collect::<Vec<_>>(), [(Text, ""), (Button, "eval.file.add"), (Button, "eval.file.clear")]);
     a.eval.files.push(PathBuf::from("/data/more/wired.jsonl"));
-    a.eval.report = Some((PathBuf::from("/out/reports/eval-1.md"), PathBuf::from("/out/reports/eval-1.json")));
+    a.eval.report = Some((PathBuf::from("/out/reports/eval-1/report.md"), PathBuf::from("/out/reports/eval-1/result.json")));
     let items = a.strip_items(200);
-    assert_eq!(names(&items), ["files eval_prompts.json, wired.jsonl", "add file", "clear files", "report eval-1.md  + .json"]);
-    assert_eq!((items[3].kind, items[3].tip.clone(), items[0].tip.clone()), (Right, Some(Tip::Text("/out/reports/eval-1.md".into())), Some(Tip::Text("/data/more/wired.jsonl".into()))), "a name that was cut says its whole path");
+    assert_eq!(names(&items), ["files eval_prompts.json, wired.jsonl", "add file", "clear files", "report eval-1/report.md"]);
+    assert_eq!((items[3].kind, items[3].tip.clone(), items[0].tip.clone()), (Right, Some(Tip::Text("/out/reports/eval-1/report.md".into())), Some(Tip::Text("/data/more/wired.jsonl".into()))), "a name that was cut says its whole path");
     // lab: the five buttons
     a.switch_view(View::Lab);
     let items = a.strip_items(120);
@@ -1437,7 +1461,7 @@ fn no_action_text_exists_outside_the_table() {
         }
     }
     for t in a.theme_entries(a.theme) {
-        assert!(ThemeId::ALL.iter().any(|x| x.theme().label == t.label && x.theme().about == t.tip));
+        assert!(ThemeId::ALL.iter().any(|x| x.theme().label == t.label && x.about() == t.tip));
     }
     // the drawing code: none of the table's labels, hints, tips or strip names in its strings
     let code: String = include_str!("../menu.rs").lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
@@ -1455,3 +1479,77 @@ fn no_action_text_exists_outside_the_table() {
         }
     }
 }
+
+/// The table every front end shares binds whole in the terminal: every key of it is a key
+/// of a terminal, every view, pane, menu and kind of control it names is known here, and
+/// every value it names has a readout.
+#[test]
+fn the_shared_table_binds_whole() {
+    use tachibana::ui;
+    let bound = keymap::bind();
+    assert_eq!(bound.len(), ui::ACTIONS.len(), "one bound row per row of the table");
+    for (row, a) in ui::ACTIONS.iter().zip(&bound) {
+        let what = format!("{:?} {:?}", row.id, row.shown);
+        for k in row.keys.iter().chain(row.back) {
+            assert!(keymap::parse_key(k).is_some(), "{what}: {k:?} is no key of a terminal");
+        }
+        assert!(row.keys.len() <= 1 && row.back.len() <= 1, "{what}: one key each way");
+        assert_eq!((a.key.is_some(), a.back.is_some()), (!row.keys.is_empty(), !row.back.is_empty()), "{what}");
+        assert!(row.views.iter().all(|v| ui::view(v).is_some()) && row.panes.iter().all(|p| ui::PANES.contains(p)), "{what}: its views and panes are the table's");
+        assert_eq!(a.views.count_ones() as usize, if row.views.is_empty() { ui::VIEWS.len() } else { row.views.len() }, "{what}");
+        assert_eq!(a.focus.count_ones() as usize, row.panes.len(), "{what}");
+        assert_eq!(a.menu.is_some(), row.menu.is_some(), "{what}: its menu is one of the bar");
+        assert!(["none", "stepper", "toggle", "button"].contains(&row.ctl), "{what}: {:?}", row.ctl);
+        assert_eq!(a.value.is_some(), row.value.is_some(), "{what}: a value the table names has a readout");
+        assert_eq!((a.id, a.keys, a.label, a.tip, a.rank), (row.id, row.shown, row.label, row.tip, row.rank), "{what}: the row's own words");
+    }
+    // a pane of the table is the focus of its bit; an open menu and the key reference are none
+    for (i, pane) in ui::PANES.iter().enumerate() {
+        match keymap::focus_of(pane) {
+            Some(f) => assert_eq!(keymap::focus_bit(f), 1 << i, "{pane}"),
+            None => assert!(["menubar", "keyref"].contains(pane), "{pane}"),
+        }
+    }
+    // the grammar of a key
+    let (none, ctrl) = (KeyModifiers::NONE, KeyModifiers::CONTROL);
+    assert_eq!(keymap::parse_key("Ctrl-R"), Some((KeyCode::Char('r'), ctrl)));
+    assert_eq!(keymap::parse_key("Shift-Tab"), Some((KeyCode::BackTab, KeyModifiers::SHIFT)));
+    assert_eq!((keymap::parse_key("Space"), keymap::parse_key("T"), keymap::parse_key("?")), (Some((KeyCode::Char(' '), none)), Some((KeyCode::Char('T'), none)), Some((KeyCode::Char('?'), none))));
+    assert_eq!((keymap::parse_key("F12"), keymap::parse_key("Del"), keymap::parse_key("PgDn")), (Some((KeyCode::F(12), none)), Some((KeyCode::Delete, none)), Some((KeyCode::PageDown, none))));
+    for no_key in ["", "Ctrl-", "Ctrl-RR", "F13", "F0", "Alt-L", "ab", "← →"] {
+        assert_eq!(keymap::parse_key(no_key), None, "{no_key:?}");
+    }
+}
+
+/// A sampling key steps its value as the settings table says the setting steps
+/// (`Def::step`: the range, the step, where it stops), so that the strip of this front end
+/// and a control of any other move alike. The key's handler still does the arithmetic:
+/// this holds the two against each other, both ways and at both ends. One difference is
+/// known and stays as it has always been in the terminal: `M` halves "Max new tokens" down
+/// to 8 and stops there; the settings table lets it go on down to its own minimum.
+#[test]
+fn a_sampling_key_steps_as_the_settings_table_says() {
+    let (_probe, mut a) = lab_app(64 * GIB);
+    key(&mut a, KeyCode::Char('1'));
+    let read: [(char, char, &str, fn(&App) -> f64); 3] = [
+        ('t', 'T', settings::key::TEMPERATURE, |a| (a.temperature as f64 * 10.0).round() / 10.0),
+        ('p', 'P', settings::key::TOP_P, |a| (a.top_p as f64 * 100.0).round() / 100.0),
+        ('m', 'M', settings::key::MAX_TOKENS, |a| a.max_tokens as f64),
+    ];
+    for (fwd, back, k, value) in read {
+        let d = settings::def(k).unwrap();
+        for (ch, dir) in [(fwd, 1), (back, -1), (fwd, 1)] {
+            for _ in 0..45 {
+                let before = value(&a);
+                let whole = k == settings::key::MAX_TOKENS;
+                let said = d.step(&if whole { json!(before as u64) } else { json!(before) }, dir).as_f64().unwrap();
+                // (the terminal's floor for `M`)
+                let want = if whole && dir < 0 { said.max(8.0) } else { said };
+                key(&mut a, KeyCode::Char(ch));
+                assert!((value(&a) - want).abs() < 1e-6, "{k}: {ch:?} from {before} gives {}, the table says {want}", value(&a));
+                assert_eq!(a.ctx.read_settings(|s| s.get(k)).as_f64().map(|x| (x * 100.0).round() / 100.0), Some(want), "{k}: the session's value is the context's");
+            }
+        }
+    }
+}
+

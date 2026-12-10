@@ -1,7 +1,10 @@
 //! Flagging from the TUI: one key (or a click) marks the last chat reply, a playground
 //! generation or an arena winner, and a dialog covers scope, tags, note, rating and a
-//! corrected reply. Everything goes to one ledger (`tachibana::flag`), `<root>/flags` unless
-//! changed in the dialog or in the Session section of the chat's State panel.
+//! corrected reply. Everything goes to one ledger, `<root>/flags` unless changed in the
+//! dialog or in the Session section of the chat's State panel, through the flag operations
+//! of the bus (`chat_flag`, `flags_export`; the playground's and the arena's are in
+//! `run_flags.rs`). What a turn was flagged as is the session's to say (`chat_state`'s
+//! `panel.flags`), and so is the reply that Ctrl-Y replaced (`panel.replaced`).
 
 use super::mouse::{Hit, Overlay, Tip};
 use super::theme::{fg, on, Role};
@@ -9,32 +12,15 @@ use super::ui::fit;
 use super::widgets::{self, Choice};
 use super::{glyph, App, Focus, LineEdit, View};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tachibana::chat::Turn;
-use tachibana::flag::export::{self, ExportSpec};
-use tachibana::flag::{self, ArenaFlagRequest, ChatFlagRequest, FlagReceipt, FlagRecord, GenerationFlagRequest, GenerationInput, GenerationRecord, Label, Ledger, Scope, Verdict};
-use tachibana::gen::{GenParams, StopReason};
-use tachibana::registry;
-use tachibana::sample::TokenStat;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::Frame;
+use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-
-/// How a pane's generation was run: what a flag record needs beyond the tokens.
-#[derive(Debug, Clone)]
-pub struct PaneRun {
-    pub quant: String,
-    pub top_k: Option<usize>,
-    pub temperature: f32,
-    pub top_p: f32,
-    pub max_new: usize,
-    pub seed: u64,
-    /// `q` / `k` changed the setting while the output was streaming.
-    pub retuned: bool,
-}
+use tachibana::flag::{self, Label, Scope, Verdict};
+use tachibana::registry;
 
 /// What a turn of the transcript was flagged as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,13 +39,6 @@ impl Mark {
             Mark::Pair => "pair recorded",
         }
     }
-}
-
-/// Identifies a turn by its content, so a mark follows the turn through undo and reload.
-pub fn turn_key(t: &Turn) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (t.stats.prompt_tokens, t.stats.seed, &t.user, &t.raw).hash(&mut h);
-    h.finish()
 }
 
 pub const R_SCOPE: usize = 0;
@@ -97,14 +76,12 @@ pub struct FlagUi {
     pub dir: PathBuf,
     /// Records in the ledger.
     pub count: usize,
-    pub marks: HashMap<u64, Mark>,
     pub dialog: Option<Dialog>,
-    /// After Ctrl-Y replaced a reply: the record that pairs the original (rejected) with
-    /// the replacement (chosen), and the key of the replacement turn. Written only on F3.
-    pub offer: Option<(u64, Box<FlagRecord>)>,
 }
 
 impl FlagUi {
+    /// (The shell builds this before the app has a client, so where the ledger is and how
+    /// many records it holds are asked of the library here, not of an operation.)
     pub fn new(root: &Path) -> Self {
         let dir = if cfg!(test) {
             // tests never write under the models root
@@ -113,8 +90,9 @@ impl FlagUi {
         } else {
             flag::default_dir(root)
         };
-        let count = Ledger::at(&dir).count();
-        Self { dir, count, marks: HashMap::new(), dialog: None, offer: None }
+        // (the records already in the ledger: the shell asks `flags_list` once the app
+        // has its client, `App::flag_counted`)
+        Self { dir, count: 0, dialog: None }
     }
 }
 
@@ -127,41 +105,20 @@ fn text_of(e: &LineEdit) -> Option<String> {
 }
 
 impl App {
-    fn flag_tok_path(&self) -> PathBuf {
-        self.root.join("tokenizers").join("lain16k.tok")
+    fn flag_ledger(&self) -> String {
+        self.flag.dir.display().to_string()
     }
 
-    fn flag_model(&self, id: &str) -> flag::ModelRef {
-        match self.entry(id) {
-            Some(e) => flag::model_ref(&e.id, &e.dir, &self.flag_tok_path()),
-            None => flag::ModelRef { id: id.to_string(), ..Default::default() },
-        }
+    /// Records in the ledger in force (`flags_list`); a ledger that is not there has none.
+    pub(super) fn flag_counted(&self) -> usize {
+        self.client.call(None, "flags_list", json!({"ledger": self.flag_ledger()})).ok().and_then(|v| v["report"]["records"].as_u64()).unwrap_or(0) as usize
     }
 
-    /// Puts the weights and tokenizer hashes on the chat turns that lack them (hashing is
-    /// left until something is flagged; the result is cached for the process).
-    fn flag_fill_hashes(&mut self) {
-        let ids: Vec<String> = self.chat.conv.turns.iter().filter_map(|t| t.capture.run.as_ref()).filter(|r| r.weights_sha256.is_none()).map(|r| r.model_id.clone()).collect();
-        let mut refs: HashMap<String, flag::ModelRef> = HashMap::new();
-        for id in ids {
-            if !refs.contains_key(&id) {
-                let m = self.flag_model(&id);
-                refs.insert(id, m);
-            }
-        }
-        for t in self.chat.conv.turns.iter_mut() {
-            if let Some(r) = t.capture.run.as_mut() {
-                if let Some(m) = refs.get(&r.model_id) {
-                    r.weights_sha256 = r.weights_sha256.take().or_else(|| m.weights_sha256.clone());
-                    r.tokenizer_sha256 = r.tokenizer_sha256.take().or_else(|| m.tokenizer_sha256.clone());
-                }
-            }
-        }
-    }
-
-    fn flag_written(&mut self, what: &str, r: &FlagReceipt) {
-        self.flag.count = r.records;
-        self.status = format!("{what} → {} ({} flag{})", r.ledger.display(), r.records, if r.records == 1 { "" } else { "s" });
+    /// A flag was written: the ledger's count, and where it went on the status line.
+    fn flag_written(&mut self, what: &str, receipt: &Value) {
+        let records = receipt["records"].as_u64().unwrap_or(0) as usize;
+        self.flag.count = records;
+        self.status = format!("{what} → {} ({records} flag{})", receipt["ledger"].as_str().unwrap_or_default(), if records == 1 { "" } else { "s" });
     }
 
     /// Points the ledger somewhere else (`~/` expands).
@@ -172,144 +129,78 @@ impl App {
             return;
         }
         self.flag.dir = registry::expand_home(text);
-        self.flag.count = Ledger::at(&self.flag.dir).count();
+        self.flag.count = self.flag_counted();
         self.status = format!("flag ledger: {} ({} flags)", self.flag.dir.display(), self.flag.count);
     }
 
-    /// Flags part of the chat and appends the record. True when it was written.
-    pub(super) fn flag_chat(&mut self, scope: Scope, turn: Option<usize>, verdict: Verdict) -> bool {
+    /// What the turns of the conversation were flagged as, by their place in the log
+    /// (`chat_state`'s `panel.flags`).
+    pub(super) fn flag_marks(&self) -> HashMap<usize, Mark> {
+        let mark = |f: &Value| {
+            let mark = match f["label"].as_str()? {
+                "good" => Mark::Good,
+                "bad" => Mark::Bad,
+                _ => Mark::Pair,
+            };
+            Some((f["turn"].as_u64()? as usize, mark))
+        };
+        self.chat.state["panel"]["flags"].as_array().into_iter().flatten().filter_map(mark).collect()
+    }
+
+    /// One `chat_flag` on the conversation, with the ledger in force. True when the record
+    /// was written: the marks are then the session's.
+    fn flag_send(&mut self, what: &str, mut args: Value) -> bool {
+        self.chat_settle();
         if self.chat_busy() {
             self.status = "a reply is still being generated: stop it or wait before flagging".into();
             return false;
         }
-        self.flag_fill_hashes();
-        let label = verdict.label;
-        let req = ChatFlagRequest { scope, turn, verdict, source: "tui".into(), model: None };
-        let rec = match flag::flag_chat(&self.chat.conv, &self.tok, &req) {
-            Ok(r) => r,
-            Err(e) => {
-                self.status = e;
-                return false;
-            }
+        let Some(id) = self.chat_session_id() else {
+            self.status = "nothing to flag: the conversation has no turns".into();
+            return false;
         };
-        match flag::record_to(&self.flag.dir, &rec) {
-            Ok(receipt) => {
-                let mark = if label == Label::Good { Mark::Good } else { Mark::Bad };
-                for t in &rec.turns {
-                    if let Some(turn) = self.chat.conv.turns.get(t.index).filter(|x| x.notice.is_none()) {
-                        self.flag.marks.insert(turn_key(turn), mark);
-                    }
-                }
-                let n = rec.turns.len();
-                self.flag_written(&format!("flagged {} ({}, {n} turn{})", label.label(), scope.label(), if n == 1 { "" } else { "s" }), &receipt);
+        args["session_id"] = json!(id);
+        args["ledger"] = json!(self.flag_ledger());
+        match self.client.call(None, "chat_flag", args) {
+            Ok(v) => {
+                let receipt = &v["report"];
+                let n = receipt["flag"]["turns"].as_u64().unwrap_or(0);
+                self.flag_written(&what.replace("{n}", &format!("{n} turn{}", if n == 1 { "" } else { "s" })), receipt);
+                self.chat_resync();
                 true
             }
             Err(e) => {
-                self.status = format!("flag not written: {e}");
+                self.status = format!("{e:#}");
                 false
             }
         }
     }
 
-    /// The record of what pane `i` generated.
-    fn pane_generation(&self, i: usize) -> Result<GenerationRecord, String> {
-        let pane = self.panes.get(i).filter(|p| p.active).ok_or_else(|| "nothing has been generated yet".to_string())?;
-        let reason = match pane.done {
-            Some(r) if !pane.pending() => r,
-            _ => return Err("the generation is still running: wait for it or stop it first".into()),
-        };
-        let run = pane.run.as_ref().ok_or_else(|| "this output has no run settings".to_string())?;
-        let stats: Vec<TokenStat> = pane.toks.iter().filter(|t| !t.marker).map(|t| t.stat).collect();
-        let stop_ids = GenParams::default_stop();
-        let stop = match reason {
-            StopReason::StopToken => stats.last().filter(|s| stop_ids.contains(&s.id)).map(|s| format!("token:{}", s.id)).unwrap_or_else(|| "stop_token".into()),
-            StopReason::MaxTokens => "max_tokens".into(),
-            StopReason::ContextFull => "context_full".into(),
-            StopReason::Cancelled => "cancelled".into(),
-        };
-        Ok(flag::generation_record(
-            &self.tok,
-            &GenerationInput {
-                model: self.flag_model(&pane.model_id),
-                // the playground and the arena run base models only: the TUI has no way to
-                // attach an adapter (docs/lora.md), so there is none to record
-                adapter: None,
-                quant: &run.quant,
-                top_k: run.top_k,
-                temperature: run.temperature,
-                top_p: run.top_p,
-                max_new: run.max_new,
-                seed: run.seed,
-                prompt_ids: &pane.prompt,
-                tokens: &stats,
-                stop_ids: &stop_ids,
-                stop: Some(stop),
-                tok_per_s: pane.mac_tps,
-            },
-        ))
-    }
-
-    /// Flags the playground's generation.
-    pub(super) fn flag_pane(&mut self, label: Label) {
-        let generation = match self.pane_generation(0) {
-            Ok(g) => g,
-            Err(e) => {
-                self.status = e;
-                return;
-            }
-        };
-        let mut verdict = Verdict::new(label);
-        if self.panes[0].run.as_ref().map(|r| r.retuned).unwrap_or(false) {
-            // quant or top-k changed mid-stream: the token statistics are from both settings
-            verdict.tags.push("live_retune".into());
+    /// Flags part of the chat and appends the record. True when it was written.
+    pub(super) fn flag_chat(&mut self, scope: Scope, turn: Option<usize>, verdict: Verdict) -> bool {
+        let mut args = json!({"scope": scope.label(), "label": verdict.label.label()});
+        if let Some(t) = turn {
+            args["turn"] = json!(t);
         }
-        match flag::flag_generation_to(&self.flag.dir, &GenerationFlagRequest { generation, verdict, source: "tui".into() }) {
-            Ok(receipt) => {
-                self.panes[0].flagged = Some(label.label());
-                self.flag_written(&format!("generation flagged {}", label.label()), &receipt);
-            }
-            Err(e) => self.status = format!("flag not written: {e}"),
+        if !verdict.tags.is_empty() {
+            args["tags"] = json!(verdict.tags);
         }
-    }
-
-    /// The arena: slot `winner` is preferred over every other slot of the last run.
-    pub(super) fn arena_pick(&mut self, winner: usize) {
-        let n = self.arena_run;
-        if n < 2 {
-            self.status = "run the arena first: a winner needs at least two outputs".into();
-            return;
-        }
-        if winner >= n {
-            self.status = "that slot was not part of the last run".into();
-            return;
-        }
-        let mut slots = Vec::with_capacity(n);
-        for i in 0..n {
-            match self.pane_generation(i) {
-                Ok(g) => slots.push(g),
-                Err(e) => {
-                    self.status = e;
-                    return;
-                }
+        for (key, value) in [("note", &verdict.note), ("corrected_reply", &verdict.corrected_reply)] {
+            if let Some(v) = value {
+                args[key] = json!(v);
             }
         }
-        match flag::flag_arena_to(&self.flag.dir, &ArenaFlagRequest { slots, winner, tags: Vec::new(), note: None, source: "tui".into() }) {
-            Ok(receipt) => {
-                for (i, p) in self.panes.iter_mut().enumerate().take(n) {
-                    p.flagged = (i == winner).then_some("winner");
-                }
-                self.arena_focus = winner.min(self.arena.len().saturating_sub(1));
-                self.flag_written(&format!("slot {} wins: {} preference{}", super::arena::slot_label(winner), n - 1, if n == 2 { "" } else { "s" }), &receipt);
-            }
-            Err(e) => self.status = format!("flag not written: {e}"),
+        if let Some(r) = verdict.rating {
+            args["rating"] = json!(r);
         }
+        self.flag_send(&format!("flagged {} ({}, {{n}})", verdict.label.label(), scope.label()), args)
     }
 
     /// F5 / F6: the thing the current view shows, good or bad.
     pub(super) fn flag_quick(&mut self, label: Label) {
         match self.view {
             View::Chat => {
-                self.flag_chat(Scope::Reply, None, Verdict::new(label));
+                self.flag_send(&format!("flagged {} (reply, {{n}})", label.label()), json!({"scope": "reply", "label": label.label()}));
             }
             View::Playground => self.flag_pane(label),
             View::Arena if label == Label::Good => self.arena_pick(self.arena_focus),
@@ -320,57 +211,38 @@ impl App {
         }
     }
 
-    /// Writes every training file from the ledger into `<ledger>/export`.
+    /// Writes every training file from the ledger into `<ledger>/export` (`flags_export`).
     pub(super) fn flag_export(&mut self) {
         let out = self.flag.dir.join("export");
-        if Ledger::at(&self.flag.dir).count() == 0 {
+        if self.flag_counted() == 0 {
             self.status = format!("no flags in {} yet", self.flag.dir.display());
             return;
         }
-        match export::export(&ExportSpec { ledger_dir: self.flag.dir.clone(), out_dir: out.clone(), reward_temperature: None }) {
-            Ok(r) => {
-                let skipped: usize = r.skipped.values().sum();
-                self.status = format!("exported {} pairs · {} rejected · {} weighted · {} sft · {} sessions ({} skipped, see export.json) → {}", r.pairs, r.rejected, r.weighted, r.sft, r.sessions, skipped, out.display());
+        match self.client.call(None, "flags_export", json!({"ledger": self.flag_ledger(), "out_dir": out.display().to_string()})) {
+            Ok(v) => {
+                let r = &v["report"];
+                let n = |k: &str| r[k].as_u64().unwrap_or(0);
+                let skipped: u64 = r["skipped"].as_object().map(|o| o.values().filter_map(|x| x.as_u64()).sum()).unwrap_or(0);
+                self.status = format!("exported {} pairs · {} rejected · {} weighted · {} sft · {} sessions ({} skipped, see export.json) → {}", n("pairs"), n("rejected"), n("weighted"), n("sft"), n("sessions"), skipped, out.display());
             }
-            Err(e) => self.status = format!("export failed: {e}"),
+            Err(e) => self.status = format!("export failed: {e:#}"),
         }
     }
 
-    /// Before Ctrl-Y replaces the last reply: the record that would pair the original
-    /// (rejected) with `replacement` (chosen). `None` when there is no reply to replace.
-    pub(super) fn flag_offer_prepare(&mut self, replacement: &str) -> Option<FlagRecord> {
-        let last = self.chat.conv.turns.last()?;
-        if last.open || last.notice.is_some() || last.raw.trim().is_empty() || last.raw.trim() == replacement.trim() {
-            return None;
-        }
-        self.flag_fill_hashes();
-        let verdict = Verdict { corrected_reply: Some(replacement.to_string()), ..Verdict::new(Label::Bad) };
-        flag::flag_chat(&self.chat.conv, &self.tok, &ChatFlagRequest { scope: Scope::Reply, turn: None, verdict, source: "tui".into(), model: None }).ok()
-    }
-
-    /// The offer that belongs to the current last turn, if it is still there.
+    /// After Ctrl-Y replaced a reply: the pair (the replaced reply rejected, the
+    /// replacement chosen) can still be recorded, while the replacement is the last turn.
     pub fn flag_offer_live(&self) -> bool {
-        match (&self.flag.offer, self.chat.conv.turns.last()) {
-            (Some((key, _)), Some(t)) => !t.open && turn_key(t) == *key,
-            _ => false,
-        }
+        self.chat.state["panel"]["replaced"].is_object() && self.chat.conv.turns.last().map(|t| !t.open).unwrap_or(false)
     }
 
-    /// F3: writes the pair offered after Ctrl-Y.
+    /// F3: writes the pair offered after Ctrl-Y (`chat_flag {scope: "replaced"}`).
     pub(super) fn flag_offer_accept(&mut self) {
+        self.chat_settle();
         if !self.flag_offer_live() {
-            self.flag.offer = None;
             self.status = "no replaced reply to record: Ctrl-Y replaces the last reply with your text, then F3 records the pair".into();
             return;
         }
-        let Some((key, rec)) = self.flag.offer.take() else { return };
-        match flag::record_to(&self.flag.dir, &rec) {
-            Ok(receipt) => {
-                self.flag.marks.insert(key, Mark::Pair);
-                self.flag_written("pair recorded (original = rejected, your reply = chosen)", &receipt);
-            }
-            Err(e) => self.status = format!("flag not written: {e}"),
-        }
+        self.flag_send("pair recorded (original = rejected, your reply = chosen)", json!({"scope": "replaced", "label": "bad"}));
     }
 
     /// Turns that can be flagged, by index in the log.
@@ -379,6 +251,7 @@ impl App {
     }
 
     pub(super) fn flag_open_dialog(&mut self) {
+        self.chat_settle();
         if self.chat_busy() {
             self.status = "a reply is still being generated: stop it or wait before flagging".into();
             return;
@@ -414,15 +287,21 @@ impl App {
 
     fn flag_dialog_save(&mut self) {
         let Some(d) = self.flag.dialog.as_ref() else { return };
-        let verdict = Verdict {
-            label: d.label,
-            tags: flag::parse_tags(&d.tags.text),
-            note: text_of(&d.note),
-            rating: (d.rating > 0).then_some(d.rating as f64),
-            corrected_reply: text_of(&d.corrected),
-        };
-        let (scope, turn) = (d.scope, (d.scope == Scope::Reply).then_some(d.turn));
-        if self.flag_chat(scope, turn, verdict) {
+        // the tags go as they were typed: the operation splits and trims them
+        let mut args = json!({"scope": d.scope.label(), "label": d.label.label()});
+        if d.scope == Scope::Reply {
+            args["turn"] = json!(d.turn);
+        }
+        for (key, value) in [("tags", text_of(&d.tags)), ("note", text_of(&d.note)), ("corrected_reply", text_of(&d.corrected))] {
+            if let Some(v) = value {
+                args[key] = json!(v);
+            }
+        }
+        if d.rating > 0 {
+            args["rating"] = json!(d.rating);
+        }
+        let what = format!("flagged {} ({}, {{n}})", d.label.label(), d.scope.label());
+        if self.flag_send(&what, args) {
             self.flag.dialog = None;
         }
     }
@@ -526,6 +405,8 @@ impl App {
         if k.modifiers.contains(KeyModifiers::CONTROL) || k.modifiers.contains(KeyModifiers::ALT) {
             return false;
         }
+        #[cfg(test)]
+        self.chat_settle();
         match k.code {
             KeyCode::F(5) => self.flag_quick(Label::Good),
             KeyCode::F(6) => self.flag_quick(Label::Bad),
@@ -550,11 +431,10 @@ impl App {
     /// Good and bad marks among the turns of the current conversation.
     pub fn flag_marks_here(&self) -> (usize, usize) {
         let mut n = (0, 0);
-        for t in self.chat.conv.turns.iter().filter(|t| t.notice.is_none() && !t.open) {
-            match self.flag.marks.get(&turn_key(t)) {
-                Some(Mark::Good) => n.0 += 1,
-                Some(Mark::Bad) | Some(Mark::Pair) => n.1 += 1,
-                None => {}
+        for mark in self.flag_marks().values() {
+            match mark {
+                Mark::Good => n.0 += 1,
+                Mark::Bad | Mark::Pair => n.1 += 1,
             }
         }
         n
@@ -614,7 +494,8 @@ pub fn draw_dialog(f: &mut Frame, app: &App, area: Rect) {
     let tw = widgets::dialog_text_width(area) as usize;
     let vw = tw.saturating_sub(2 + LABEL_W + 1);
     let conv = &app.chat.conv;
-    let window = flag::window_indices(conv, &app.tok);
+    // the turns that were in the model's context for the latest prompt
+    let window = app.chat.state["panel"]["window"].as_array().map(|w| w.len()).unwrap_or(0);
     let choice = |opts: &[(&str, bool)], bg: Role| -> Vec<Span<'static>> {
         let mut v = Vec::new();
         for (i, (text, set)) in opts.iter().enumerate() {
@@ -656,8 +537,8 @@ pub fn draw_dialog(f: &mut Frame, app: &App, area: Rect) {
                 let text = match d.scope {
                     Scope::Reply => format!("#{} of {}: {}", d.turn + 1, conv.turns.len(), conv.turns.get(d.turn).map(|t| preview(&t.visible, vw.saturating_sub(12))).unwrap_or_default()),
                     // short enough to be whole at the minimum size
-                    Scope::Window => format!("{} turn{} in the latest prompt, and the system turn", window.len(), if window.len() == 1 { "" } else { "s" }),
-                    Scope::Conversation => format!("all {} turns ({} out of context), replayable", conv.turns.len(), conv.turns.len().saturating_sub(window.len())),
+                    Scope::Window => format!("{} turn{} in the latest prompt, and the system turn", window, if window == 1 { "" } else { "s" }),
+                    Scope::Conversation => format!("all {} turns ({} out of context), replayable", conv.turns.len(), conv.turns.len().saturating_sub(window)),
                 };
                 ("turns", vec![Span::styled(fit(&text, vw).trim_end().to_string(), on(if d.scope == Scope::Reply { Role::Text } else { Role::Muted }, bg))])
             }

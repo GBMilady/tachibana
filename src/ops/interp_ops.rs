@@ -524,6 +524,54 @@ pub fn trace_patch(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
     done(ctx, ctl, "trace_patch", &report, &[&e], out_dir.as_ref())
 }
 
+pub fn trace_flow_schema() -> Value {
+    let dose = Obj::new()
+        .describe("One additive steering-vector dose (`trace::flow::FlowDose`).")
+        .raw("site", sc::string("Site name (`embed`, `resid_pre.L`, `resid_mid.L`, `resid_post.L`, `attn_out.L`, `ffn_out.L`, `head_out.L.H`)."))
+        .raw("vector", sc::array(json!({"type": "number"}), "Steering vector matching the site's width."))
+        .raw("scale", json!({"type": "number", "default": 1.0, "description": "Signed dose scale (`x += scale * vector`)."}))
+        .raw("include_prompt", json!({"type": "boolean", "default": true, "description": "Also apply the dose while stepping prompt tokens."}))
+        .raw("label", sc::string("Optional label kept in the report."))
+        .req(&["site", "vector"])
+        .build();
+    let body = trace_common(
+        Obj::of::<trace::flow::FlowSpec>(json!({"tokens": []}))
+            .raw("tokens", sc::tokens("The prompt as token IDs. Required unless `text` is given.")),
+    )
+    .raw("generate", sc::nullable(gen_spec(&Value::Null, "Optional generation after the prompt.")))
+    .raw("interventions", sc::array(intervention(), "Neuron and MoE router interventions applied during the flow."))
+    .raw("doses", sc::array(dose, "Additive steering vector doses applied during the flow."))
+    .p("compare_base", sc::boolean("When edits or doses are active, also run the unedited baseline in lockstep from the same seed."))
+    .p("include_attention", sc::boolean("Capture per-head attention arcs and head entropies."))
+    .p("lens_top_k", sc::uint("Top-k logit-lens predictions per depth (0 disables intermediate unembeds)."))
+    .p("top_neurons", sc::uint("Top firing hidden units kept per layer per step."))
+    .p("neuron_bins", sc::uint("Horizontal bins of the per-layer neuron activation terrain."))
+    .p("embed_cloud", sc::uint("Sampled vocabulary anchor embeddings projected into the same 3D PCA manifold."));
+    schema(&[p_model(), p_text("text", "tokens"), sc::spec("docs/trace.md, `FlowSpec`", body)], &["model"])
+}
+
+pub fn trace_flow(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
+    let mut l = Lab::new("trace_flow", a, &["model", "text", "spec"])?;
+    let mut sv = l.spec_value()?;
+    text_into(ctx, &mut l, &mut sv, "text", "tokens")?;
+    let spec: trace::flow::FlowSpec = lab::parse_spec("trace_flow", sv)?;
+    let sessions = if spec.compare_base && (!spec.interventions.is_empty() || !spec.doses.is_empty()) { 2 } else { 1 };
+    let (e, m, _hold) = model_and_hold(ctx, &mut l, sessions)?;
+    let _captures = hold_captures(ctx, "trace_flow", &e, trace::flow::capture_bytes(&m, &spec))?;
+    let report = trace_err(trace::flow::run(
+        &m,
+        Some(&ctx.tok),
+        &spec,
+        &ctl.cancel,
+        |p| {
+            ctl.set_total(p.total);
+            ctl.progress(p.done, &p.label);
+        },
+        |frame| ctl.emit(frame),
+    ))?;
+    done(ctx, ctl, "trace_flow", &report, &[&e], None)
+}
+
 // ---- neuron steerer ----------------------------------------------------------------------------
 
 fn steer_progress(ctl: &JobCtl) -> impl FnMut(steer::Progress) + '_ {

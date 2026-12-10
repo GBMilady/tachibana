@@ -1,0 +1,258 @@
+{
+  "exceeded": {
+    "ask_first": {
+      "estimate_bytes": 2910344,
+      "exceeded": true,
+      "limit_bytes": 0,
+      "models": [
+        {
+          "bytes": 1452904,
+          "model_id": "tiny-dense"
+        },
+        {
+          "bytes": 1457440,
+          "model_id": "tiny-moe"
+        }
+      ]
+    },
+    "preflight": {
+      "assessment": {
+        "available_basis": "fixed",
+        "available_bytes": 34359738368,
+        "cores": 8,
+        "items": 4,
+        "needed_bytes": 8180529,
+        "overrides": [],
+        "plan": "run_start",
+        "policy": "enforce",
+        "policy_scope": "default",
+        "reserved_pending_bytes": 0,
+        "reserved_resident_bytes": 0,
+        "safety_factor": 1.1,
+        "threads": 1,
+        "threads_active": 0,
+        "total_bytes": 68719476736
+      },
+      "verdict": "ok"
+    },
+    "problems": [],
+    "provenance": {
+      "models": [
+        {
+          "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+          "model_id": "tiny-dense",
+          "weights_bytes": 726452,
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+        },
+        {
+          "dir": "tests/fixtures/root_tiny/models/tiny-moe",
+          "model_id": "tiny-moe",
+          "weights_bytes": 728720,
+          "weights_sha256": "bfd4067195ec964782c0bd6a5629f9408ea842ef995a160f21da7a4454ce7538"
+        }
+      ],
+      "tokenizer": {
+        "bytes": 5408,
+        "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+      }
+    },
+    "run_sides": [
+      {
+        "model": "tiny-dense",
+        "variant": {
+          "quant": "n64"
+        }
+      },
+      {
+        "model": "tiny-moe",
+        "variant": {
+          "quant": "n64",
+          "top_k": 2
+        }
+      }
+    ],
+    "schema": "lain-eval/run_plan/v1",
+    "sides": [
+      {
+        "display_name": "Tiny dense (fixture)",
+        "model_id": "tiny-dense",
+        "n64_tps": 30.0,
+        "own": false,
+        "resolved": "default",
+        "slot": 0,
+        "variant": {
+          "label": "N64-QAT",
+          "quant": "n64",
+          "top_k": null
+        }
+      },
+      {
+        "display_name": "Tiny MoE (fixture)",
+        "model_id": "tiny-moe",
+        "n64_tps": 40.0,
+        "own": false,
+        "resolved": "default",
+        "slot": 1,
+        "variant": {
+          "label": "N64-QAT k=2",
+          "quant": "n64",
+          "top_k": 2
+        }
+      }
+    ],
+    "slots": [
+      {
+        "model": "tiny-dense",
+        "quant": null,
+        "top_k": null
+      },
+      {
+        "model": "tiny-moe",
+        "quant": null,
+        "top_k": null
+      }
+    ],
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "refused": {
+    "plan": {
+      "preflight": {
+        "assessment": {
+          "available_basis": "fixed",
+          "available_bytes": 1000,
+          "cores": 8,
+          "items": 4,
+          "needed_bytes": 8180529,
+          "overrides": [
+            "this call only: set `mem_guard` to \"warn\" or \"off\" on the request (CLI: --mem-guard warn|off)",
+            "this batch job: set `mem_guard` in the job spec; it applies to everything the job starts",
+            "this session: set the session's memory-guard policy (MCP connection, chat session or TUI run)",
+            "until the process exits: set the process memory-guard policy",
+            "always: start with TACHIBANA_MEM_GUARD=warn or TACHIBANA_MEM_GUARD=off"
+          ],
+          "plan": "run_start",
+          "policy": "enforce",
+          "policy_scope": "default",
+          "reserved_pending_bytes": 0,
+          "reserved_resident_bytes": 0,
+          "safety_factor": 1.1,
+          "threads": 1,
+          "threads_active": 0,
+          "total_bytes": 68719476736
+        },
+        "verdict": "refuse"
+      },
+      "problems": [],
+      "provenance": {
+        "models": [
+          {
+            "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+            "model_id": "tiny-dense",
+            "weights_bytes": 726452,
+            "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+          },
+          {
+            "dir": "tests/fixtures/root_tiny/models/tiny-moe",
+            "model_id": "tiny-moe",
+            "weights_bytes": 728720,
+            "weights_sha256": "bfd4067195ec964782c0bd6a5629f9408ea842ef995a160f21da7a4454ce7538"
+          }
+        ],
+        "tokenizer": {
+          "bytes": 5408,
+          "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+        }
+      },
+      "run_sides": [
+        {
+          "model": "tiny-dense",
+          "variant": {
+            "quant": "n64"
+          }
+        },
+        {
+          "model": "tiny-moe",
+          "variant": {
+            "quant": "n64",
+            "top_k": 2
+          }
+        }
+      ],
+      "schema": "lain-eval/run_plan/v1",
+      "sides": [
+        {
+          "display_name": "Tiny dense (fixture)",
+          "model_id": "tiny-dense",
+          "n64_tps": 30.0,
+          "own": false,
+          "resolved": "default",
+          "slot": 0,
+          "variant": {
+            "label": "N64-QAT",
+            "quant": "n64",
+            "top_k": null
+          }
+        },
+        {
+          "display_name": "Tiny MoE (fixture)",
+          "model_id": "tiny-moe",
+          "n64_tps": 40.0,
+          "own": false,
+          "resolved": "default",
+          "slot": 1,
+          "variant": {
+            "label": "N64-QAT k=2",
+            "quant": "n64",
+            "top_k": 2
+          }
+        }
+      ],
+      "slots": [
+        {
+          "model": "tiny-dense",
+          "quant": null,
+          "top_k": null
+        },
+        {
+          "model": "tiny-moe",
+          "quant": null,
+          "top_k": null
+        }
+      ],
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "start_error": {
+      "assessment": {
+        "available_basis": "fixed",
+        "available_bytes": 1000,
+        "cores": 8,
+        "items": 2,
+        "needed_bytes": 2387616,
+        "overrides": [
+          "this call only: set `mem_guard` to \"warn\" or \"off\" on the request (CLI: --mem-guard warn|off)",
+          "this batch job: set `mem_guard` in the job spec; it applies to everything the job starts",
+          "this session: set the session's memory-guard policy (MCP connection, chat session or TUI run)",
+          "until the process exits: set the process memory-guard policy",
+          "always: start with TACHIBANA_MEM_GUARD=warn or TACHIBANA_MEM_GUARD=off"
+        ],
+        "plan": "load tiny-dense",
+        "policy": "enforce",
+        "policy_scope": "default",
+        "reserved_pending_bytes": 0,
+        "reserved_resident_bytes": 0,
+        "safety_factor": 1.1,
+        "threads": 0,
+        "threads_active": 0,
+        "total_bytes": 68719476736
+      },
+      "kind": "resource_refused",
+      "message": "Memory guard: \"load tiny-dense\" (2 items) needs 2 MiB new, but only 1000 B is available without swapping (64.0 GiB RAM, 0 B kept as headroom, 0 B swap in use): short by 2 MiB. Running it risks thrashing to swap or an out-of-memory kill. Refused under policy \"enforce\" (from the default); override it to run anyway."
+    }
+  }
+}

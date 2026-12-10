@@ -136,7 +136,7 @@ pub fn default_variants(model: &Model) -> Vec<Variant> {
     v
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PromptScore {
     pub id: String,
     pub tokens_scored: usize,
@@ -145,7 +145,7 @@ pub struct PromptScore {
     pub ppl: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VariantResult {
     pub model_id: String,
     pub display_name: String,

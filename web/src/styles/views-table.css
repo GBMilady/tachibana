@@ -1,0 +1,163 @@
+/* Layout that belongs to the table views: the eval suite, the lab and the settings.
+   Components and colours are in app.css (and the rules every view shares: form rows,
+   steppers on a cursor row, dialog fields). Colour comes only from the role variables. */
+
+/* ------------------------------------------------------------------- dialogs with a list */
+
+/* a list inside a dialog: the float is already the raised colour, so the cursor row is
+   the selection colour, with the caret, as in a pane that has the keyboard */
+.pick-list { max-height: min(48vh, 420px); outline: none; }
+.dialog .list.plain .item { grid-template-columns: var(--gutter) minmax(0, 1fr) max-content; }
+.dialog .list .item[aria-selected="true"] { background: var(--sel); }
+.dialog .list .item[aria-selected="true"]::before { content: "\25B8"; }
+.browser-dir { padding-top: var(--s1); overflow-wrap: anywhere; }
+.browser-keys, .ask-note { font-size: var(--t-small); padding-top: var(--s1); }
+.browser .warn, .rows .warn { color: var(--warn); }
+.model-picker .ask { padding-top: var(--s2); }
+
+/* ------------------------------------------------------------------------------- settings */
+
+.body[data-view="settings"] { grid-template-columns: 264px minmax(0, 1fr); }
+.filter-row { padding: 0 var(--s3) var(--s1) calc(var(--gutter) - var(--s2)); flex: none; }
+.list.plain { display: block; }
+.settings-groups .list .item { grid-template-columns: var(--gutter) minmax(0, 1fr) max-content; padding-right: var(--s3); }
+.item.setting, .title.setting-heads {
+  display: grid; grid-template-columns: var(--gutter) minmax(0, 5fr) minmax(0, 4fr) 14ch 14ch;
+}
+.title.setting-heads { align-items: baseline; gap: 0; padding-right: var(--s3); }
+.title.setting-heads > * { padding-right: var(--s3); }
+.stepper .as-label { font-family: var(--ui); }
+.item.prop .stepper { margin-left: -16px; }
+.item.prop .value .btn.small { margin-left: var(--s2); }
+.setting-detail { flex: none; max-height: 44%; overflow: auto; border-top: 1px solid var(--rule); }
+.setting-detail .tip-text { color: var(--text); white-space: normal; max-width: 86ch; }
+.settings-main .list .rows { padding-top: var(--s1); }
+
+@media (max-width: 899px) {
+  .body[data-view="settings"] { grid-template-columns: 216px minmax(0, 1fr); }
+  .item.setting, .title.setting-heads { grid-template-columns: var(--gutter) minmax(0, 5fr) minmax(0, 4fr) 13ch 11ch; }
+}
+@media (max-width: 699px) {
+  .body[data-view="settings"] { grid-template-columns: minmax(0, 1fr); }
+  /* the groups are a panel: it stays in the page while it is closed, and the keyboard
+     inside it is what opens it */
+  .body[data-view="settings"] > .col.pick {
+    display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: min(320px, 86%);
+    background: var(--surface); border-right: 1px solid var(--float-edge); box-shadow: var(--float-shadow);
+  }
+  .body[data-view="settings"] > .col.pick:not(:focus-within) { opacity: 0; pointer-events: none; box-shadow: none; }
+  .body[data-view="settings"] > .col.pick + .col { border-left: 0; }
+}
+
+/* ----------------------------------------------------------------------------------- eval */
+
+.body[data-view="eval"] { grid-template-columns: minmax(0, 1fr); }
+.eval-table { flex: 0 1 auto; max-height: 64%; }
+.eval-table .title .meta { display: inline-flex; gap: var(--s3); min-width: 0; }
+.eval-table .title .actions { align-items: baseline; color: var(--muted); flex: none; }
+.eval-table .title .meter { min-width: 240px; }
+.eval-table th { cursor: pointer; }
+.eval-table .empty.error, .lab-result .empty.error { color: var(--error); }
+.eval-caption { display: flex; flex-wrap: wrap; gap: 0 var(--s6); flex: none; padding: 2px var(--s3) var(--s1) var(--gutter); color: var(--muted); font-size: var(--t-small); }
+.eval-detail { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); }
+.eval-detail > div + div { border-left: 1px solid var(--rule); }
+.figures { display: grid; grid-template-columns: minmax(0, 1fr) max-content; column-gap: var(--s4); padding: 0 var(--s4) var(--s2) calc(var(--gutter) + var(--s3)); }
+.figures .figure-row { display: contents; }
+.figures .gap { grid-column: 1 / -1; height: var(--s2); }
+.bars { padding: 0 var(--s3) var(--s2) var(--s4); max-width: 760px; }
+.bars .meter { grid-template-columns: 3ch minmax(40px, 1fr) 7ch; }
+.bars .val { text-align: right; }
+
+@media (max-width: 899px) {
+  .eval-table .table th, .eval-table .table td { padding: 0 var(--s2); }
+  .eval-table .table td:first-child, .eval-table .table th:first-child { padding-left: var(--gutter); max-width: 18ch; overflow: hidden; text-overflow: ellipsis; }
+  .eval-table .title .meter { min-width: 140px; }
+  .eval-detail { grid-template-columns: minmax(0, 1fr); }
+  .eval-detail > div + div { border-left: 0; }
+  .bars { padding-left: var(--gutter); }
+}
+
+/* ------------------------------------------------------------------------------------ lab */
+
+.body[data-view="lab"] { grid-template-columns: 280px minmax(300px, 5fr) minmax(0, 6fr); }
+.item.arg { grid-template-columns: var(--gutter) minmax(8ch, 18ch) minmax(0, 1fr) max-content; }
+.item.arg .name { padding-left: calc(var(--depth, 0) * 2ch); }
+.about { flex: none; min-height: 88px; max-height: 40%; overflow: auto; border-top: 1px solid var(--rule); }
+.jobs-pane { flex: none; max-height: 34%; min-height: 76px; }
+.item.job { grid-template-columns: var(--gutter) minmax(8ch, 14ch) minmax(max-content, 1fr) minmax(0, 12ch) max-content; align-items: center; }
+.item.job .meter .val { white-space: nowrap; }
+.error-text { color: var(--error); }
+.raw-form { min-height: 220px; width: 100%; }
+.raw-pad { flex: 1 1 auto; padding-top: var(--s1); }
+
+.result-tabs { display: flex; flex-wrap: wrap; gap: var(--s1); padding: 0 var(--s3) 0 calc(var(--gutter) - var(--s2)); flex: none; min-height: var(--row); }
+.result-label { padding: var(--s1) var(--s3) 0 var(--gutter); }
+.result-text, .view-text {
+  font-family: var(--mono); font-size: var(--t-read); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-width: var(--measure); padding: 0 var(--s3) var(--s2) calc(var(--gutter) + var(--s3));
+}
+.summary-rows + .summary-rows { padding-top: var(--s2); }
+.fold-line { display: flex; align-items: center; gap: var(--s3); min-height: var(--row); padding-right: var(--s3); white-space: nowrap; }
+.fold-mark { width: var(--gutter); padding: 0; justify-content: center; color: var(--muted); }
+.json { padding: var(--s1) var(--s3) var(--s2) 0; }
+.json-line {
+  display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); align-items: start;
+  padding-left: calc(var(--d, 0) * 2ch); font-family: var(--mono); font-size: var(--t-small); line-height: 20px; overflow-wrap: anywhere;
+}
+
+/* a word of a section's line takes the role the core names; a level marks it by strength */
+.view-lines { padding: var(--s1) var(--s3) var(--s1) var(--gutter); font-size: var(--t-small); }
+.view-lines p { min-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.seg { color: var(--c, var(--text)); }
+.seg.bold { font-weight: 700; }
+.seg[data-level] { color: var(--text); background: color-mix(in srgb, var(--c, var(--bar)) calc(var(--v, 0) * 60%), transparent); }
+.chips, .offers, .legend-groups { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s3); font-size: var(--t-small); }
+.chips .btn { margin-left: calc(-1 * var(--s2)); }
+
+/* A heatmap cell is a mark, as the filled part of a meter is: as strong as its figure
+   (--v, from script), in the bar role, or the warning role below zero. The cell's text
+   stays in the text colour and its figure is in its title and under the map. */
+.heatmap {
+  display: grid; grid-template-columns: max-content repeat(var(--cols, 1), minmax(9ch, 1fr)); gap: 1px var(--s1);
+  padding: var(--s1) var(--s3) var(--s2) var(--gutter); font-size: var(--t-small); align-items: center; min-width: max-content;
+}
+.hm-head { color: var(--muted); padding: 0 var(--s1); }
+.hm-label { max-width: 16ch; padding-right: var(--s2); }
+.hm-cell { position: relative; z-index: 0; padding: 0 var(--s1); height: var(--row); line-height: var(--row); cursor: default; }
+.hm-cell::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--bar); opacity: calc(var(--v, 0) * 0.7); }
+.hm-cell[data-below]::before { background: var(--warn); }
+.hm-cell[aria-selected="true"] { outline: 1px solid var(--muted); outline-offset: -1px; }
+.pane:focus .hm-cell[aria-selected="true"], .pane:focus-within .hm-cell[aria-selected="true"] { outline: 2px solid var(--focus); }
+.hm-at { font-size: var(--t-small); white-space: pre-wrap; }
+
+.view-bars { max-width: none; padding-left: var(--gutter); }
+.view-bars .meter { grid-template-columns: minmax(6ch, 18ch) minmax(40px, 1fr) max-content; }
+.view-bars .meter .track { background: linear-gradient(to right, var(--c, var(--bar)) calc(var(--v, 0) * 100%), var(--rule) 0); }
+.bar-row[aria-selected="true"] { background: var(--raised); }
+.pane:focus .bar-row[aria-selected="true"], .pane:focus-within .bar-row[aria-selected="true"] { background: var(--sel); }
+
+.scatter { display: block; width: calc(100% - var(--gutter) - var(--s3)); height: min(52vh, 420px); margin: var(--s1) var(--s3) var(--s1) var(--gutter); border: 1px solid var(--rule); overflow: visible; }
+/* a point is a line of no length with a round end: it stays round however the plot is stretched */
+.scatter .pt { stroke: var(--c, var(--text)); stroke-width: 8px; stroke-linecap: round; vector-effect: non-scaling-stroke; opacity: 0.85; cursor: default; }
+.scatter .pt[data-at] { stroke-width: 13px; opacity: 1; }
+.text-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.text-pair > div + div { border-left: 1px solid var(--rule); }
+.view-text .differs { font-weight: 700; text-decoration: underline; text-decoration-color: var(--muted); }
+.row-detail { border-top: 1px solid var(--rule); }
+
+@media (max-width: 899px) {
+  .body[data-view="lab"] { grid-template-columns: minmax(280px, 5fr) minmax(0, 6fr); }
+  /* the operations are a panel: it stays in the page while it is closed, and the keyboard
+     inside it is what opens it */
+  .body[data-view="lab"] > .lab-ops {
+    display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: min(320px, 86%);
+    background: var(--surface); border-right: 1px solid var(--float-edge); box-shadow: var(--float-shadow);
+  }
+  .body[data-view="lab"] > .lab-ops:not(:focus-within) { opacity: 0; pointer-events: none; box-shadow: none; }
+  .body[data-view="lab"] > .lab-ops + .col { border-left: 0; }
+}
+@media (max-width: 699px) {
+  .body[data-view="lab"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  .body[data-view="lab"] .lab-result { border-left: 0; border-top: 1px solid var(--rule); }
+  .text-pair { grid-template-columns: minmax(0, 1fr); }
+}

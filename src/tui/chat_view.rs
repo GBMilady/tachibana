@@ -1,37 +1,46 @@
-//! The chat view: a multi-turn Lain-at-NAVI conversation driven by `tachibana::chat`. The
-//! work column holds the transcript and the message section; the State panel (the agent
-//! memory, the context, the session's settings, the Lain token set) is a side column from
-//! 100 columns and a popup below; the token palette floats over both.
+//! The chat view: a multi-turn Lain-at-NAVI conversation. The work column holds the
+//! transcript and the message section; the State panel (the agent memory, the context, the
+//! session's settings, the Lain token set) is a side column from 100 columns and a popup
+//! below; the token palette floats over both.
 //!
-//! Tokens from the worker are queued and *revealed* on the UI tick (at once, or at the
-//! model's `n64_tps` when N64 pacing is on). Tags execute at reveal time, so memory always
-//! reflects exactly what has been shown; a stop drops whatever is still queued.
+//! The conversation is the core's: a chat session of the bus (`chat_open`, `chat_send`,
+//! `chat_state`, `chat_edit`, `chat_flag`). The view keeps what it was last told of it (the
+//! state, the turns) and the reply in flight as the events of the session's topic build it;
+//! it strips no tag, runs no clock and counts no context. The session is opened by the
+//! first thing that needs one, a message or an edit of the State panel: entering the view
+//! loads no model and reserves nothing.
+//!
+//! One call that generates is in flight at most. Whatever would take the conversation as
+//! a whole while a reply is being shown (another message, undo, regenerate, a reply of the
+//! user's own, a new conversation, another model) stops the reply first: the cancel of its
+//! call, waited for, so the core has closed the turn with what was shown before the next
+//! call is made.
 
-use super::flag_view::{mark_role, mark_spans, turn_key, Mark, MARK_OFFER};
+use super::client::Reply;
+use super::flag_view::{mark_role, mark_spans, Mark, MARK_OFFER};
 use super::mouse::{Hit, InputBox, Overlay, Scroll, Tip};
 use super::theme::{fg, on, Role};
 use super::ui::{column_rule, fit, wrap, wrap_words};
-use super::{cache_has, get_model, glyph, inspector, keymap, load_failed, widgets, App, Cols, Focus, JobKind, LineEdit, Msg, View};
+use super::{glyph, inspector, keymap, widgets, App, Cols, Focus, JobKind, LineEdit, View};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tachibana::agent::{Kind, FLAG_LOCKED, FLAG_MODEL, FLAG_PINNED, MAX_ENTRIES, MAX_EPISODES, MOODS};
-use tachibana::chat::{self, CardMode, ChatConfig, ChatEvent, Conversation, History, KvMode, KvState, RunParams, Stop, StopMode, CTX_PRESETS, N_SPECIALS, REPLY_PRESETS, STREAM_SINK_TOKENS};
-use tachibana::config::ModelConfig;
-use tachibana::model::Model;
-use tachibana::ops::{guard, Ctx, SessionHold};
-use tachibana::resources::{self, Overrides, Plan};
-use tachibana::sample::{SampleParams, TokenStat};
-use tachibana::settings::key;
-use tachibana::tok::Utf8Stream;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
-use unicode_width::UnicodeWidthStr;
-use std::collections::VecDeque;
+use serde_json::{json, Value};
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tachibana::agent::{MAX_ENTRIES, MAX_EPISODES};
+use tachibana::bus::{self, Event};
+use tachibana::chat::{CardMode, ChatConfig, Conversation, History, KvMode, StopMode, CTX_PRESETS, REPLY_PRESETS, STREAM_SINK_TOKENS};
+use tachibana::config::ModelConfig;
+use tachibana::ops::chat_ops::{apply_config, config_json};
+use tachibana::resources::{self, OVERRIDE_FIELD};
+use tachibana::settings::key;
+use tachibana::tok::Utf8Stream;
+use unicode_width::UnicodeWidthStr;
 
 /// An editable or actionable row of the State panel.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,64 +118,264 @@ pub struct Row {
     pub more: Option<String>,
 }
 
-struct Finished {
-    stop: Stop,
-    shifts: usize,
-    ctx_used: usize,
-    gen_seconds: f64,
+/// The figures of a turn that its stats row shows, as the core gives them.
+#[derive(Debug, Clone, Default)]
+pub struct Stats {
+    pub prompt_tokens: usize,
+    pub generated: usize,
+    /// Tokens a second of the engine here; 0 when it measured none.
+    pub gen_tps: f64,
+    pub seed: u64,
+    /// The other figures `transcript` has of a turn. The view draws none of them (the State
+    /// panel has the last turn's from `panel`): the tests read them here.
+    #[cfg(test)]
+    pub reused: usize,
+    #[cfg(test)]
+    pub fed: usize,
+    #[cfg(test)]
+    pub ctx_cap: usize,
+    #[cfg(test)]
+    logp: f64,
+    #[cfg(test)]
+    entropy: f64,
 }
 
-/// The chat's engine session and what it has on the memory governor's books. Both live
-/// behind one handle: to drop the session the UI swaps in a fresh handle instead of
-/// waiting for a worker, and the KV cache and its reservation then go together, when the
-/// last holder lets go.
-#[derive(Default)]
-struct ChatSession {
-    /// The KV cache that persists across turns. Only a worker locks it, for a whole turn.
-    kv: Mutex<Option<KvState>>,
-    /// Its reservation. Locked for a moment only: by the worker before a turn, and by the
-    /// UI when the context cap changes.
-    hold: Mutex<Option<ChatHold>>,
+#[cfg(test)]
+impl Stats {
+    pub fn mean_logprob(&self) -> f64 {
+        self.logp
+    }
+    pub fn mean_entropy(&self) -> f64 {
+        self.entropy
+    }
 }
 
-/// One KV cache of `model` at `cap` positions, reserved with the governor.
-struct ChatHold {
-    hold: SessionHold,
-    model: Arc<Model>,
-    cap: usize,
+/// A turn of the transcript as the view shows it: what `chat_state`'s `transcript` says of
+/// it, or, for the reply in flight, what the events of the session have added so far.
+#[derive(Debug, Clone, Default)]
+pub struct Turn {
+    pub user: String,
+    pub visible: String,
+    pub raw: String,
+    /// The expression in front of the reply, by name.
+    pub mood: Option<String>,
+    /// Why the reply ended, in the core's words; none while it is open.
+    pub stop: Option<String>,
+    pub scripted: bool,
+    /// The turn was not run: why.
+    pub notice: Option<String>,
+    pub open: bool,
+    pub role_tokens: usize,
+    pub tags: usize,
+    pub stats: Stats,
+    #[cfg(test)]
+    pub turns_in_context: usize,
+    #[cfg(test)]
+    pub mood_first: bool,
+    #[cfg(test)]
+    pub card: String,
 }
 
-/// Before a turn: brings the session's reservation to this model and context cap. A
-/// refused change of the cap leaves the session and its reservation as they were. A model
-/// other than the one the session was opened on (another export of it included) ends the
-/// old session before the new one is asked for.
-fn reserve_turn(ctx: &Ctx, sess: &ChatSession, kv: &mut Option<KvState>, model: &Arc<Model>, cap: usize, ov: &Overrides) -> anyhow::Result<()> {
-    let mut slot = sess.hold.lock().unwrap_or_else(|p| p.into_inner());
-    let label = format!("chat on {}", model.id);
-    match slot.as_mut() {
-        Some(h) if Arc::ptr_eq(&h.model, model) => {
-            if h.cap != cap {
-                // `resize_session` asks under the overrides in force on this thread
-                let _frame = guard::enter(ov.clone(), false);
-                ctx.resize_session(&mut h.hold, model, cap, &label)?;
-                h.cap = cap;
-            }
-        }
-        _ => {
-            *kv = None;
-            *slot = None;
-            *slot = Some(ChatHold { hold: ctx.hold_sessions_with(model, cap, 1, &label, ov)?, model: model.clone(), cap });
+fn count(v: &Value) -> usize {
+    v.as_u64().unwrap_or(0) as usize
+}
+
+fn str_of(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_string()
+}
+
+#[cfg(test)]
+fn str_of_card(t: &Value) -> String {
+    t["card"].as_str().unwrap_or_default().to_string()
+}
+
+impl Turn {
+    /// A turn of `chat_state`'s `transcript`.
+    fn of(t: &Value) -> Turn {
+        let s = &t["stats"];
+        let (stop, notice) = (t["stop"].as_str().map(String::from), t["notice"].as_str().map(String::from));
+        Turn {
+            user: str_of(&t["user"]),
+            visible: str_of(&t["visible"]),
+            raw: str_of(&t["raw"]),
+            mood: t["mood"].as_str().map(String::from),
+            open: stop.is_none() && notice.is_none(),
+            stop,
+            scripted: t["scripted"] == true,
+            notice,
+            role_tokens: count(&s["role_tokens"]),
+            tags: count(&s["tags"]),
+            stats: Stats {
+                prompt_tokens: count(&s["prompt_tokens"]),
+                generated: count(&s["generated"]),
+                gen_tps: s["gen_tps"].as_f64().unwrap_or(0.0),
+                seed: s["seed"].as_u64().unwrap_or(0),
+                #[cfg(test)]
+                reused: count(&s["reused"]),
+                #[cfg(test)]
+                fed: count(&s["fed"]),
+                #[cfg(test)]
+                ctx_cap: count(&s["ctx_cap"]),
+                #[cfg(test)]
+                logp: s["mean_logprob"].as_f64().unwrap_or(0.0),
+                #[cfg(test)]
+                entropy: s["mean_entropy"].as_f64().unwrap_or(0.0),
+            },
+            #[cfg(test)]
+            turns_in_context: count(&s["turns_in_context"]),
+            #[cfg(test)]
+            mood_first: s["mood_first"] == true,
+            #[cfg(test)]
+            card: str_of_card(t),
         }
     }
-    Ok(())
+}
+
+/// The agent memory as the State panel lists it (`chat_state`).
+#[derive(Debug, Clone, Default)]
+pub struct Memory {
+    pub user_name: String,
+    pub user_nick: String,
+    pub tier: String,
+    pub affinity: i64,
+    pub trust: i64,
+    pub playfulness: i64,
+    pub wired_sync: i64,
+    pub current_boot: u64,
+    /// `{index, kind, key, text, importance, valence, pinned, model, locked}` each.
+    pub entries: Vec<Value>,
+    /// The newest first: `{turn_id, summary, model_emitted}` each.
+    pub episodes: Vec<Value>,
+    /// `{key, value}` each.
+    pub tools: Vec<Value>,
+}
+
+impl Memory {
+    fn of(v: &Value) -> Memory {
+        let b = &v["bond"];
+        let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
+        Memory {
+            user_name: str_of(&v["user_name"]),
+            user_nick: str_of(&v["user_nick"]),
+            tier: str_of(&b["tier"]),
+            affinity: b["affinity"].as_i64().unwrap_or(0),
+            trust: b["trust"].as_i64().unwrap_or(0),
+            playfulness: b["playfulness"].as_i64().unwrap_or(0),
+            wired_sync: b["wired_sync"].as_i64().unwrap_or(0),
+            current_boot: v["boot"].as_u64().unwrap_or(0),
+            entries: list("memory"),
+            episodes: list("episodes"),
+            tools: list("tools"),
+        }
+    }
+}
+
+/// The conversation as the view holds it. `cfg` is the configuration the conversation is
+/// to have: the shell writes it while nothing was said yet (the settings), the State panel
+/// edits it, and the view brings the session in line with it before every turn. The turns
+/// and the memory are what the core last said.
+pub struct Conv {
+    pub cfg: ChatConfig,
+    pub turns: Vec<Turn>,
+    pub memory: Memory,
+    /// A reply of this view is being generated or shown.
+    live: bool,
+    /// Scripted exchanges a test put here directly, until the session has them.
+    #[cfg(test)]
+    scripted: Vec<(String, String)>,
+}
+
+impl Conv {
+    pub fn busy(&self) -> bool {
+        self.live
+    }
+
+    /// A scripted exchange, for the tests that fill a conversation without the keys: kept
+    /// here and handed to the session (`chat_send {scripted_reply}`) by the next thing the
+    /// view does. The turn counts at once.
+    #[cfg(test)]
+    pub fn scripted_turn<T>(&mut self, _tok: &T, user: &str, reply: &str) -> Result<(), String> {
+        self.scripted.push((user.to_string(), reply.to_string()));
+        self.turns.push(Turn { user: user.to_string(), scripted: true, stop: Some("scripted".into()), ..Default::default() });
+        Ok(())
+    }
+}
+
+/// Tokens of the reply in flight that the core has sampled and not shown yet (N64 pacing).
+#[derive(Default)]
+pub struct Queued(usize);
+
+impl Queued {
+    pub fn len(&self) -> usize {
+        self.0
+    }
+}
+
+/// A turn the view has asked for and the core has not begun yet.
+#[derive(Clone)]
+enum Go {
+    Send(String),
+    Regenerate,
+}
+
+/// What the session was last given, so that only a difference is sent.
+#[derive(Default)]
+struct Sent {
+    /// The model: its id and its directory.
+    model: Option<(String, PathBuf)>,
+    variant: Value,
+    /// The configuration (`cfg_args`).
+    cfg: Value,
+    /// Temperature, top-p and the seed (null: one drawn per turn).
+    sampling: Value,
+    /// The call that gave it carried one "run anyway" of the memory dialog.
+    forced: bool,
 }
 
 pub struct ChatUi {
-    pub conv: Conversation,
-    sess: Arc<ChatSession>,
-    /// Directory of the model a turn last used the session with; none while there is no
-    /// session to keep.
-    sess_dir: Option<PathBuf>,
+    pub conv: Conv,
+    /// The session's state as `chat_state {include: ["panel", "transcript", "log"]}` last
+    /// gave it; before there is a session, the state of a conversation nothing was said in.
+    pub(super) state: Value,
+    session: Option<String>,
+    sent: Sent,
+    /// The session holds no KV cache (it was released) until its next generated turn.
+    released: bool,
+    /// The model was not asked for since the last release: an export written meanwhile
+    /// is not the one the session has.
+    stale_model: bool,
+    /// The KV cache is to be released once no reply is in flight.
+    release_wanted: bool,
+    /// The call that opens the session or switches its model, while it loads.
+    prep: Option<String>,
+    /// What that call was given: the session has it once the call has answered.
+    opening: Option<Sent>,
+    /// The call that generates the reply in flight.
+    call: Option<String>,
+    /// The turn that starts once `prep` has answered.
+    go: Option<Go>,
+    /// One "run anyway" of the memory dialog, for the calls of the turn being started.
+    forced: bool,
+    /// The reply in flight is paced at N64 speed.
+    paced: bool,
+    /// The turn the events of the session are building.
+    stream: Option<usize>,
+    /// A turn shown before the core has begun it, and the turn it stands in for (a
+    /// regenerated reply).
+    provisional: Option<(usize, Option<Turn>)>,
+    /// Events of the session up to this one are in the state already.
+    floor: u64,
+    /// The state is to be read again; `dirty_panel`: all of it but the turns.
+    dirty: bool,
+    dirty_panel: bool,
+    /// The message the state's card was made for.
+    draft: String,
+    /// What the blank state was made from.
+    blank_key: String,
+    /// `describe {what: ["tokens"]}`: the specials and the moods of the palette.
+    tokens: OnceCell<Value>,
+    /// The last prompt as fed (`chat_state {include: ["last_prompt"]}`), for the context view.
+    last_prompt: Vec<u32>,
     pub input: LineEdit,
     /// Inline editor of the State panel.
     pub edit: LineEdit,
@@ -186,19 +395,10 @@ pub struct ChatUi {
     pub scroll_back: usize,
     pub palette_sel: usize,
     /// Tokens generated but not shown yet.
-    pub pending: VecDeque<TokenStat>,
-    /// Tokens the display may show now (fractional under N64 pacing).
-    pub reveal_credit: f64,
-    done: Option<Finished>,
+    pub pending: Queued,
     /// Priming progress: (done, total, reused).
     pub prime: Option<(usize, usize, usize)>,
     pub mac_tps: f64,
-    arrived: usize,
-    pub turn_seed: u64,
-    pub turn_n64_tps: Option<f64>,
-    turn_stop_ids: Vec<u32>,
-    /// (turns, busy) -> transcript tokens, so the count is not re-encoded every frame.
-    transcript_cache: Option<(usize, bool, usize)>,
 }
 
 impl ChatUi {
@@ -222,9 +422,35 @@ impl ChatUi {
             },
         };
         Self {
-            conv: Conversation::new(cfg),
-            sess: Arc::default(),
-            sess_dir: None,
+            conv: Conv {
+                cfg,
+                turns: Vec::new(),
+                memory: Memory::default(),
+                live: false,
+                #[cfg(test)]
+                scripted: Vec::new(),
+            },
+            state: Value::Null,
+            session: None,
+            sent: Sent::default(),
+            released: false,
+            stale_model: false,
+            release_wanted: false,
+            prep: None,
+            opening: None,
+            call: None,
+            go: None,
+            forced: false,
+            paced: false,
+            stream: None,
+            provisional: None,
+            floor: 0,
+            dirty: false,
+            dirty_panel: false,
+            draft: String::new(),
+            blank_key: String::new(),
+            tokens: OnceCell::new(),
+            last_prompt: Vec::new(),
             input: LineEdit::default(),
             edit: LineEdit::default(),
             editing: None,
@@ -240,34 +466,23 @@ impl ChatUi {
             ctx_view: false,
             scroll_back: 0,
             palette_sel: 0,
-            pending: VecDeque::new(),
-            reveal_credit: 0.0,
-            done: None,
+            pending: Queued::default(),
             prime: None,
             mac_tps: 0.0,
-            arrived: 0,
-            turn_seed: 0,
-            turn_n64_tps: None,
-            turn_stop_ids: Vec::new(),
-            transcript_cache: None,
         }
     }
 
-    /// Forgets the engine session, and with it its reservation, without waiting for a
-    /// worker that may still hold it.
-    pub(super) fn drop_kv(&mut self) {
-        self.sess = Arc::default();
-        self.sess_dir = None;
-    }
-
-    /// The model directory the live session belongs to.
+    /// The model directory the session's KV cache belongs to; none while it holds none.
     pub(super) fn session_dir(&self) -> Option<&Path> {
-        self.sess_dir.as_deref()
+        match &self.sent.model {
+            Some((_, dir)) if self.session.is_some() && !self.released => Some(dir.as_path()),
+            _ => None,
+        }
     }
 
-    /// Bytes the session has reserved with the governor (0: no session yet).
+    /// Bytes the session has reserved with the governor (0: no session, or released).
     pub fn reserved_bytes(&self) -> u64 {
-        self.sess.hold.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|h| h.hold.bytes()).unwrap_or(0)
+        self.state["panel"]["reserved_bytes"].as_u64().unwrap_or(0)
     }
 }
 
@@ -280,21 +495,749 @@ fn on_off(b: bool) -> String {
     if b { "on".into() } else { "off".into() }
 }
 
-/// The token palette: the 32 specials, then one ready-made `<mood:…>` per expression.
+/// A configuration as the arguments of `chat_open {config}` and `set_config` (what
+/// `config_json` gives, less the figure the core derives).
+fn cfg_args(c: &ChatConfig) -> Value {
+    let mut v = config_json(c);
+    if let Some(o) = v.as_object_mut() {
+        o.remove("reply_budget");
+    }
+    v
+}
+
+/// The fields of `want` that `have` does not have so.
+fn difference(want: &Value, have: &Value) -> Value {
+    let mut d = serde_json::Map::new();
+    for (k, v) in want.as_object().into_iter().flatten() {
+        if have.get(k) != Some(v) {
+            d.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(d)
+}
+
+/// The refusal of the memory guard as the memory dialog takes it.
+fn refusal(e: &anyhow::Error) -> Value {
+    let a = bus::error_json(e)["assessment"].clone();
+    json!({"error": "resource_refused", "message": a["message"], "assessment": a})
+}
+
+/// The edits of `chat_edit` that take the conversation as a whole: they wait for a reply in
+/// flight, so the view stops it first.
+const WHOLE: [&str; 6] = ["undo", "script_reply", "clear_turns", "new_boot", "clear_memory", "release"];
+
+/// The token palette: the specials, then one ready-made `<mood:…>` per expression
+/// (`describe {what: ["tokens"]}`).
 fn palette_items(app: &App) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = (0..N_SPECIALS.min(app.tok.vocab_size()))
-        .map(|id| {
-            let text = String::from_utf8_lossy(&app.tok.pieces[id].text).into_owned();
-            (format!("{id:>2}  {text}"), text)
-        })
-        .collect();
-    for (i, m) in MOODS.iter().enumerate() {
+    let t = app.chat_tokens();
+    let mut v: Vec<(String, String)> = t["specials"].as_array().into_iter().flatten().map(|s| (format!("{:>2}  {}", s["id"].as_u64().unwrap_or(0), s["text"].as_str().unwrap_or_default()), str_of(&s["text"]))).collect();
+    for (i, m) in t["moods"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).enumerate() {
         v.push((format!("mood {i:>2}  <mood:{m}>"), format!("<mood:{m}>")));
     }
     v
 }
 
 impl App {
+    /// The specials and the moods (`describe {what: ["tokens"]}`), asked once.
+    fn chat_tokens(&self) -> &Value {
+        self.chat.tokens.get_or_init(|| match self.client.call(None, "describe", json!({"what": ["tokens"]})) {
+            Ok(v) => v["tokens"].clone(),
+            Err(_) => Value::Null,
+        })
+    }
+
+    /// What the session is to run as: the selected model (its id, its directory) and the
+    /// variant the strip says.
+    fn chat_want(&self) -> Option<(String, PathBuf, Value)> {
+        let e = self.selected()?;
+        let mut variant = json!({"quant": if self.qat { "n64" } else { "fp32" }});
+        if let Some(k) = self.eff_k(e) {
+            variant["top_k"] = json!(k);
+        }
+        Some((e.id.clone(), e.dir.clone(), variant))
+    }
+
+    /// The sampling values the strip says: a fixed seed, or null for one drawn per turn.
+    fn chat_sampling(&self) -> Value {
+        let seed = if self.seed_random[View::Chat.index()] { Value::Null } else { json!(self.seed) };
+        json!({"temperature": self.temperature, "top_p": self.top_p, "seed": seed})
+    }
+
+    /// The arguments of `chat_open` for the conversation as the view holds it, and what
+    /// the session then has.
+    fn chat_open_args(&self, force: bool) -> Option<(Value, Sent)> {
+        let (id, dir, variant) = self.chat_want()?;
+        let (cfg, sampling) = (cfg_args(&self.chat.conv.cfg), self.chat_sampling());
+        let mut a = json!({"model": id, "variant": variant, "config": cfg, "temperature": sampling["temperature"], "top_p": sampling["top_p"]});
+        if !sampling["seed"].is_null() {
+            a["seed"] = sampling["seed"].clone();
+        }
+        if force {
+            a[OVERRIDE_FIELD] = json!("off");
+        }
+        Some((a, Sent { model: Some((id, dir)), variant, cfg, sampling, forced: force }))
+    }
+
+    /// The session is open: the view keeps its id and what it was opened with.
+    fn chat_opened(&mut self, answer: &Value, sent: Sent) {
+        let Some(id) = answer["session_id"].as_str() else { return };
+        let forced = sent.forced;
+        self.chat.session = Some(id.to_string());
+        self.chat.sent = sent;
+        self.chat.released = false;
+        self.chat.stale_model = false;
+        if forced {
+            // "this run" was for the call: the session keeps no policy of its own from it
+            let _ = self.client.call(None, "resources_policy", json!({"scope": "session", "session_id": id, "policy": "clear"}));
+        }
+    }
+
+    /// The session's id, opening the session when there is none yet: for an edit of the
+    /// State panel, which the core makes. The call loads the model if nothing has yet, on
+    /// this thread: the edit that asked is made on the session in the same breath. None,
+    /// with the reason on the status line, when it cannot be opened now.
+    fn chat_session(&mut self) -> Option<String> {
+        if let Some(id) = &self.chat.session {
+            return Some(id.clone());
+        }
+        if self.chat.prep.is_some() {
+            self.status = "the model is still loading".into();
+            return None;
+        }
+        let Some((args, sent)) = self.chat_open_args(self.mem_exit_ok) else {
+            self.status = "no model selected".into();
+            return None;
+        };
+        match self.client.call(None, "chat_open", args) {
+            Ok(v) => {
+                self.chat_opened(&v, sent);
+                // an edit needs the conversation, not its KV cache: nothing is reserved
+                // for one before the first turn
+                self.chat_release_now();
+                self.chat.session.clone()
+            }
+            Err(e) => {
+                self.status = format!("failed: {e:#}");
+                None
+            }
+        }
+    }
+
+    /// Brings the session's configuration and sampling in line with what the view holds
+    /// (the State panel, the strip, the settings): only what differs is sent.
+    fn chat_push(&mut self, force: bool) -> anyhow::Result<()> {
+        let Some(id) = self.chat.session.clone() else { return Ok(()) };
+        let cfg = cfg_args(&self.chat.conv.cfg);
+        let d = difference(&cfg, &self.chat.sent.cfg);
+        if d.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+            let mut a = json!({"session_id": id, "op": "set_config", "args": d});
+            if force {
+                a[OVERRIDE_FIELD] = json!("off");
+            }
+            self.client.call(None, "chat_edit", a)?;
+            self.chat.sent.cfg = cfg;
+        }
+        let sampling = self.chat_sampling();
+        let d = difference(&sampling, &self.chat.sent.sampling);
+        if d.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+            self.client.call(None, "chat_edit", json!({"session_id": id, "op": "set_sampling", "args": d}))?;
+            self.chat.sent.sampling = sampling;
+        }
+        Ok(())
+    }
+
+    /// The next step towards the turn the view has asked for: the session is opened, or
+    /// its model switched (either loads a model, so it runs on a thread of its own and
+    /// `chat_reply` goes on from its answer), then the configuration and the sampling
+    /// values are brought in line, then the turn is sent.
+    fn chat_step(&mut self) {
+        if self.chat.prep.is_some() || self.chat.call.is_some() {
+            return;
+        }
+        let Some(go) = self.chat.go.clone() else { return };
+        let force = self.chat.forced;
+        let Some((id, dir, variant)) = self.chat_want() else {
+            self.chat_fail(anyhow::anyhow!("no model selected"));
+            return;
+        };
+        let Some(session) = self.chat.session.clone() else {
+            if let Some((args, sent)) = self.chat_open_args(force) {
+                self.chat.opening = Some(sent);
+                self.chat.prep = Some(self.client.spawn(Some(View::Chat), None, "chat_open", args));
+            }
+            return;
+        };
+        // another model or variant; and after a release the model is asked for again, so
+        // that an export written meanwhile is the one that runs
+        let same = self.chat.sent.model.as_ref().map(|m| m.0 == id).unwrap_or(false) && self.chat.sent.variant == variant;
+        if !same || self.chat.stale_model {
+            // (a session that holds its cache gives it back first: `set_model` would
+            // reserve the new one beside it, and the turn primes from scratch either way)
+            if !self.chat.released {
+                self.chat_release_now();
+            }
+            let mut a = json!({"session_id": session, "op": "set_model", "args": {"model": id, "variant": variant}});
+            if force {
+                a[OVERRIDE_FIELD] = json!("off");
+            }
+            self.chat.opening = Some(Sent { model: Some((id, dir)), variant, ..Default::default() });
+            self.chat.prep = Some(self.client.spawn(Some(View::Chat), None, "chat_edit", a));
+            return;
+        }
+        if let Err(e) = self.chat_push(force) {
+            self.chat_fail(e);
+            return;
+        }
+        let pace = self.n64_pace;
+        let (op, mut args) = match go {
+            Go::Send(user) => ("chat_send", json!({"session_id": session, "user": user, "pace": pace})),
+            Go::Regenerate => ("chat_edit", json!({"session_id": session, "op": "regenerate", "args": {"pace": pace}})),
+        };
+        if force {
+            args[OVERRIDE_FIELD] = json!("off");
+        }
+        self.chat.go = None;
+        self.chat.forced = false;
+        self.chat.paced = pace;
+        self.chat.released = false;
+        self.chat.call = Some(self.client.spawn(Some(View::Chat), None, op, args));
+    }
+
+    /// Starts a turn: the message is on screen at once, the core begins it when the
+    /// session is ready. A reply in flight is stopped first (the new call waits for it).
+    fn chat_begin(&mut self, go: Go) {
+        self.chat_stop();
+        self.chat_settle();
+        let c = &mut self.chat;
+        c.scroll_back = 0;
+        c.ctx_view = false;
+        match &go {
+            Go::Send(user) => {
+                c.provisional = Some((c.conv.turns.len(), None));
+                c.conv.turns.push(Turn { user: user.clone(), open: true, ..Default::default() });
+            }
+            Go::Regenerate => {
+                if let Some(last) = c.conv.turns.last_mut() {
+                    let was = std::mem::replace(last, Turn { user: last.user.clone(), open: true, ..Default::default() });
+                    c.provisional = Some((c.conv.turns.len() - 1, Some(was)));
+                }
+            }
+        }
+        c.prime = None;
+        c.mac_tps = 0.0;
+        c.pending = Queued(0);
+        c.conv.live = true;
+        c.go = Some(go);
+        // (as the loads of the view always were: past the check after "until exit")
+        self.chat.forced = std::mem::take(&mut self.mem_run_ok) || self.mem_exit_ok;
+        self.new_job(JobKind::Chat);
+        self.chat_step();
+    }
+
+    /// Stops what the view has going and keeps what was shown. A reply in flight is the
+    /// cancel of its call: the core closes the turn as stopped with what it had shown,
+    /// within a token, and this waits for that, so that whatever the view does next (an
+    /// edit, the next message) comes after the stopped turn and finds it closed. A turn
+    /// the core had not begun yet (its model was still loading) is not made at all: its
+    /// message goes back to the box, and is returned.
+    fn chat_cancel(&mut self) -> Option<String> {
+        let mut unsent = None;
+        if let Some(call) = self.chat.call.take() {
+            // (`cancel` says whether the call is still there; the bound is for a call that
+            // does not hear it: the edit behind this would then wait at the session itself)
+            let asked = std::time::Instant::now();
+            while self.client.cancel(&call) && asked.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let c = &mut self.chat;
+            c.provisional = None;
+            c.stream = None;
+            c.conv.live = false;
+            // everything the call published is behind this, and in the state read now
+            c.floor = self.ctx.bus.last_seq();
+            self.chat_sync();
+        } else if let Some(go) = self.chat.go.take() {
+            let c = &mut self.chat;
+            match c.provisional.take() {
+                Some((i, Some(was))) if i < c.conv.turns.len() => c.conv.turns[i] = was,
+                Some((i, None)) => c.conv.turns.truncate(i),
+                _ => {}
+            }
+            if let Go::Send(user) = go {
+                if c.input.text.is_empty() {
+                    c.input.set(&user);
+                }
+                unsent = Some(user);
+            }
+        }
+        let c = &mut self.chat;
+        for t in c.conv.turns.iter_mut() {
+            t.open = false;
+        }
+        c.conv.live = false;
+        c.forced = false;
+        c.prime = None;
+        c.pending = Queued(0);
+        unsent
+    }
+
+    /// While the model of a turn is being loaded the session cannot be asked for anything
+    /// that takes the conversation as a whole: said on the status line. True when so.
+    fn chat_loading(&mut self) -> bool {
+        if self.chat.prep.is_some() {
+            self.status = "the model is still loading".into();
+        }
+        self.chat.prep.is_some()
+    }
+
+    /// A call of a turn failed before the turn was begun (the model did not load, the
+    /// memory guard refused the session): the turn is taken back and its message is in
+    /// the box again; a refusal opens the memory dialog.
+    fn chat_fail(&mut self, e: anyhow::Error) {
+        if self.job.as_ref().map(|j| j.kind == JobKind::Chat).unwrap_or(false) {
+            self.job = None;
+        }
+        self.chat.opening = None;
+        self.chat.call = None;
+        let c = &mut self.chat;
+        match c.provisional.take() {
+            Some((i, Some(was))) if i < c.conv.turns.len() => c.conv.turns[i] = was,
+            Some((i, None)) if i < c.conv.turns.len() => {
+                let user = c.conv.turns[i].user.clone();
+                c.conv.turns.truncate(i);
+                c.input.set(&user);
+            }
+            _ => {}
+        }
+        self.chat_cancel();
+        self.chat.dirty = self.chat.session.is_some();
+        match bus::error_kind(&e) {
+            "resource_refused" => self.mem_refused(false, refusal(&e)),
+            "cancelled" => {}
+            _ => self.status = format!("failed: {e:#}"),
+        }
+    }
+
+    /// A progress line of the reply (`loading …`, `priming …`). A warning of the memory
+    /// guard that was raised in this turn outlasts it.
+    fn chat_progress(&mut self, line: String) {
+        let job = self.job.as_ref().map(|j| j.id);
+        let warned = self.mem_notice.as_ref().map(|(shown, of)| *shown == self.status && *of == job).unwrap_or(false);
+        if !warned {
+            self.status = line;
+        }
+    }
+
+    /// SEAM (the shell calls it for every event of the bus). The events of the session's
+    /// topic build the reply in flight, from the `changed` that opens its turn to its
+    /// `done`; any other change means: read the state again. True when the view changed
+    /// what it shows.
+    pub(super) fn chat_event(&mut self, ev: &Event) -> bool {
+        if ev.is_gap() {
+            // events were lost: the state says what is shown now
+            self.chat.stream = None;
+            self.chat.dirty = self.chat.session.is_some();
+            return self.chat.dirty;
+        }
+        if ev.kind == "loading" {
+            let mine = [&self.chat.prep, &self.chat.call].into_iter().flatten().any(|c| ev.topic == bus::call_topic(c));
+            if mine {
+                self.chat_progress(format!("loading {} …", ev.data["model_id"].as_str().unwrap_or_default()));
+            }
+            return mine;
+        }
+        let Some(id) = self.chat.session.as_deref() else { return false };
+        if ev.topic != bus::chat_topic(id) || ev.seq <= self.chat.floor {
+            return false;
+        }
+        let (d, live) = (&ev.data, self.chat.call.is_some());
+        let n = |k: &str| count(&d[k]);
+        match ev.kind {
+            "changed" if d["what"] == "turn" && d["open"] == true => {
+                let i = n("turn");
+                let c = &mut self.chat;
+                // the turn as it starts: the message that was sent, and the prefill
+                let user = match c.provisional.take() {
+                    Some((p, _)) if p == i => c.conv.turns.get(i).map(|t| t.user.clone()),
+                    _ => None,
+                };
+                c.dirty = true;
+                c.conv.turns.truncate(i);
+                if c.conv.turns.len() == i {
+                    c.conv.turns.push(Turn { user: user.unwrap_or_default(), raw: str_of(&d["raw"]), visible: str_of(&d["visible"]), open: true, ..Default::default() });
+                    c.stream = Some(i);
+                } else {
+                    c.stream = None;
+                }
+                c.mac_tps = 0.0;
+            }
+            "changed" => self.chat.dirty = true,
+            "prime" => {
+                self.chat.prime = Some((n("done"), n("total"), n("reused")));
+                if live {
+                    self.chat_progress(format!("priming {}/{} (reused {})", n("done"), n("total"), n("reused")));
+                }
+            }
+            "primed" => {
+                self.chat.prime = None;
+                if live {
+                    self.chat_progress(format!("primed: {} reused + {} fed in {:.0} ms", n("reused"), n("fed"), d["seconds"].as_f64().unwrap_or(0.0) * 1e3));
+                }
+            }
+            "token" => {
+                let c = &mut self.chat;
+                if let Some(t) = c.stream.and_then(|i| c.conv.turns.get_mut(i)) {
+                    t.raw.push_str(d["piece"].as_str().unwrap_or_default());
+                }
+                c.mac_tps = d["mac_tps"].as_f64().unwrap_or(c.mac_tps);
+                // how many more wait behind the pace is the core's to say
+                c.dirty_panel |= c.paced;
+            }
+            "text" => {
+                let c = &mut self.chat;
+                if let Some(t) = c.stream.and_then(|i| c.conv.turns.get_mut(i)) {
+                    t.visible.push_str(d["visible"].as_str().unwrap_or_default());
+                    t.tags = n("tags");
+                    if let Some(m) = d["mood"].as_str() {
+                        t.mood = Some(m.to_string());
+                    }
+                }
+                c.dirty_panel |= d["changed"] == true;
+            }
+            "shift" => {
+                if live {
+                    self.chat_progress(format!("StreamingLLM window rolled ({}x8 tokens dropped after the 4 sinks)", n("shifts")));
+                }
+            }
+            "done" => {
+                let c = &mut self.chat;
+                if let Some(t) = c.stream.take().filter(|i| *i == n("turn")).and_then(|i| c.conv.turns.get_mut(i)) {
+                    t.raw.push_str(d["raw"].as_str().unwrap_or_default());
+                    t.visible.push_str(d["visible"].as_str().unwrap_or_default());
+                    t.stop = d["stop"].as_str().map(String::from);
+                    t.open = false;
+                }
+                c.prime = None;
+                c.pending = Queued(0);
+                c.dirty = true;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// SEAM (the shell calls it with the answer of a call this view made with
+    /// `self.client.spawn(Some(View::Chat), ..)`): the session is open or has its model,
+    /// and the turn goes on; or the reply has been shown to its end.
+    pub(super) fn chat_reply(&mut self, reply: Reply) {
+        let id = Some(reply.call_id.as_str());
+        if self.chat.prep.as_deref() == id {
+            self.chat.prep = None;
+            match (reply.result, self.chat.opening.take()) {
+                (Ok(v), Some(sent)) => {
+                    if self.chat.session.is_none() {
+                        self.chat_opened(&v, sent);
+                    } else {
+                        // the model was switched: the configuration and the sampling stay as sent
+                        self.chat.sent.model = sent.model;
+                        self.chat.sent.variant = sent.variant;
+                        self.chat.stale_model = false;
+                        self.chat.dirty = true;
+                    }
+                    self.chat_step();
+                    if self.chat.release_wanted && self.chat.call.is_none() {
+                        self.chat_release_now();
+                    }
+                }
+                (Ok(_), None) => {}
+                (Err(e), _) => self.chat_fail(e),
+            }
+        } else if self.chat.call.as_deref() == id {
+            self.chat.call = None;
+            match reply.result {
+                Ok(v) => self.chat_ended(&v),
+                Err(e) => self.chat_fail(e),
+            }
+        } else if self.chat.session.is_some() {
+            // the answer of a call that was stopped: what it left is in the state
+            self.chat.dirty = true;
+        }
+    }
+
+    /// The reply has been shown to its end and its call has answered: the turn's figures
+    /// are in the state.
+    fn chat_ended(&mut self, answer: &Value) {
+        if self.job.as_ref().map(|j| j.kind == JobKind::Chat).unwrap_or(false) {
+            self.job = None;
+        }
+        let c = &mut self.chat;
+        c.conv.live = false;
+        c.stream = None;
+        c.provisional = None;
+        // everything the call published is behind this, and in the state read below
+        c.floor = self.ctx.bus.last_seq();
+        self.chat_sync();
+        // (`chat_send` answers with the turn, `regenerate` with the state and the turn in it)
+        let turn = if answer["turn"].is_object() { &answer["turn"] } else { answer };
+        if let Some(seed) = turn["stats"]["seed"].as_u64().filter(|_| self.seed_random[View::Chat.index()]) {
+            // the seed the core drew: the State panel's "last used"
+            self.seed = seed;
+        }
+        self.status = match (turn["notice"].as_str(), turn["stop"].as_str()) {
+            (Some(notice), _) => notice.to_string(),
+            (None, stop) => format!("reply finished: {}", stop.unwrap_or_default()),
+        };
+        if self.chat.release_wanted {
+            self.chat_release_now();
+        }
+    }
+
+    /// The session's id, if the conversation has one (the flag dialog's calls).
+    pub(super) fn chat_session_id(&self) -> Option<String> {
+        self.chat.session.clone()
+    }
+
+    /// The state is read again now (a flag was written: the marks are the session's).
+    pub(super) fn chat_resync(&mut self) {
+        self.chat.floor = self.ctx.bus.last_seq();
+        self.chat_sync();
+    }
+
+    /// SEAM (the shell calls it when this view's job is taken off before it ended: stopped
+    /// by the user or superseded): the reply in flight is stopped.
+    pub(super) fn chat_halt(&mut self) {
+        self.chat_cancel();
+    }
+
+    /// Reads the session's state again: everything the State panel shows, and the turns.
+    /// The turn the events are building keeps what they have built.
+    fn chat_sync(&mut self) {
+        self.chat_read(true);
+        if self.chat.ctx_view {
+            self.chat_prompt();
+        }
+    }
+
+    /// The last prompt as the model was fed it (`chat_state {include: ["last_prompt"]}`),
+    /// for the context view.
+    fn chat_prompt(&mut self) {
+        self.chat.last_prompt.clear();
+        let Some(id) = self.chat.session.clone() else { return };
+        if let Ok(v) = self.client.call(None, "chat_state", json!({"session_id": id, "include": ["last_prompt"]})) {
+            self.chat.last_prompt = v["last_prompt"]["ids"].as_array().into_iter().flatten().filter_map(|x| x.as_u64().map(|x| x as u32)).collect();
+        }
+    }
+
+    /// `turns` false: everything but the turns (the card for another draft, what a tag of
+    /// the reply in flight changed, the tokens waiting behind the pace).
+    fn chat_read(&mut self, turns: bool) {
+        let Some(id) = self.chat.session.clone() else { return };
+        self.chat.dirty_panel = false;
+        self.chat.dirty &= !turns;
+        let draft = self.chat.input.text.clone();
+        let include = if turns { json!(["panel", "transcript", "log"]) } else { json!(["panel", "log"]) };
+        let mut v = match self.client.call(None, "chat_state", json!({"session_id": id, "include": include, "draft": draft})) {
+            Ok(v) => v,
+            Err(e) => {
+                self.status = format!("failed: {e:#}");
+                return;
+            }
+        };
+        let live = self.chat.call.is_some();
+        let c = &mut self.chat;
+        c.draft = draft;
+        c.conv.memory = Memory::of(&v);
+        // the configuration: the core's, unless the view holds a change it has not sent yet
+        let seen = {
+            let mut s = v["config"].clone();
+            if let Some(o) = s.as_object_mut() {
+                o.remove("reply_budget");
+            }
+            s
+        };
+        if cfg_args(&c.conv.cfg) == c.sent.cfg && seen != c.sent.cfg && apply_config(&mut c.conv.cfg, &seen).is_ok() {
+            c.sent.cfg = seen;
+        }
+        if turns {
+            let mut list: Vec<Turn> = v["transcript"].as_array().into_iter().flatten().map(Turn::of).collect();
+            // the reply in flight is what the events have shown; a turn the core has not
+            // begun yet stays as the view put it up
+            if let Some(i) = c.stream.filter(|i| *i < c.conv.turns.len()) {
+                let mine = c.conv.turns[i].clone();
+                if i == list.len() {
+                    list.push(mine);
+                } else if let Some(t) = list.get_mut(i) {
+                    *t = Turn { user: if mine.user.is_empty() { std::mem::take(&mut t.user) } else { mine.user.clone() }, ..mine };
+                }
+            }
+            if let Some((i, _)) = c.provisional.as_ref().filter(|(i, _)| *i < c.conv.turns.len()) {
+                let mine = c.conv.turns[*i].clone();
+                if *i == list.len() {
+                    list.push(mine);
+                } else if let Some(t) = list.get_mut(*i) {
+                    *t = mine;
+                }
+            }
+            c.conv.turns = list;
+        } else {
+            v["transcript"] = c.state["transcript"].take();
+        }
+        let reply = &v["panel"]["reply"];
+        if live && reply.is_object() {
+            c.pending = Queued(count(&reply["queued"]));
+            if c.stream.is_some() {
+                let p = &reply["prime"];
+                c.prime = p.is_object().then(|| (count(&p["done"]), count(&p["total"]), count(&p["reused"])));
+            }
+        } else {
+            c.pending = Queued(0);
+        }
+        c.released = v["panel"]["reserved_bytes"].as_u64() == Some(0) && !live;
+        c.state = v;
+    }
+
+    /// The state of a conversation in which nothing was said, for the view before it has
+    /// a session: the shape `chat_state` gives. No operation answers for a conversation
+    /// that has no session, so the words of an empty conversation (the card of an empty
+    /// memory, the tier of no bond, the first expression) are asked of the library's
+    /// conversation here; everything else is empty.
+    fn chat_blank(&mut self) {
+        let draft = self.chat.input.text.clone();
+        let cfg = cfg_args(&self.chat.conv.cfg);
+        let (seq_len, n64_tps) = self.selected().map(|e| (e.cfg.as_ref().map(|c| c.seq_len), e.n64_tps.filter(|t| *t > 0.0))).unwrap_or_default();
+        let key = format!("{cfg}\n{draft}\n{seq_len:?}\n{n64_tps:?}");
+        if key == self.chat.blank_key && !self.chat.state.is_null() {
+            return;
+        }
+        let mut conv = Conversation::new(self.chat.conv.cfg.clone());
+        let card = conv.card_for(&draft);
+        let tokens = self.chat_tokens();
+        let specials: Vec<Value> = tokens["specials"].as_array().into_iter().flatten().map(|s| json!({"id": s["id"], "text": s["text"], "emitted": 0, "in_last_prompt": 0})).collect();
+        let state = json!({
+            "config": cfg,
+            "seq_len": seq_len,
+            "user_name": conv.memory.user_name,
+            "user_nick": conv.memory.user_nick,
+            "bond": {"tier": conv.memory.tier().name(), "affinity": conv.memory.affinity, "trust": conv.memory.trust, "playfulness": conv.memory.playfulness, "wired_sync": conv.memory.wired_sync},
+            "mood": conv.mood_name(),
+            "boot": conv.memory.current_boot,
+            "memory": [],
+            "episodes": [],
+            "tools": [],
+            "next_card": card,
+            "turns": 0,
+            "transcript_tokens": conv.transcript_tokens(&self.tok),
+            "mood_first_rate": conv.mood_first_rate(),
+            "transcript": [],
+            "log": [],
+            "panel": {
+                "tier_score": 0,
+                "mood_index": conv.mood,
+                "moods_total": tokens["moods"].as_array().map(|m| m.len()).unwrap_or(0),
+                "card": card,
+                "ctx": null,
+                "last_turn": null,
+                "n64_kv_bytes_now": null,
+                "n64_kv_bytes_at_cap": null,
+                "reserved_bytes": 0,
+                "n64_tps": n64_tps,
+                "last_seed": null,
+                "role_tokens": 0,
+                "caps": {"memory": MAX_ENTRIES, "episodes": MAX_EPISODES},
+                "specials": specials,
+                "window": [],
+                "flags": [],
+            },
+        });
+        let c = &mut self.chat;
+        c.conv.memory = Memory::of(&state);
+        c.state = state;
+        c.draft = draft;
+        c.blank_key = key;
+    }
+
+    /// Before the view shows or acts on the conversation: the blank state while there is no
+    /// session, and with one the card for the message as it is typed now. The turns are
+    /// never read here: a frame draws what the events and the last read gave.
+    pub(super) fn chat_settle(&mut self) {
+        #[cfg(test)]
+        self.chat_scripted();
+        if self.chat.session.is_none() {
+            self.chat_blank();
+        } else if self.chat.draft != self.chat.input.text {
+            self.chat_read(false);
+        }
+    }
+
+    /// The scripted exchanges a test put into the conversation directly go to the session,
+    /// in their order, under the configuration the test set.
+    #[cfg(test)]
+    fn chat_scripted(&mut self) {
+        if self.chat.conv.scripted.is_empty() {
+            return;
+        }
+        let steps = std::mem::take(&mut self.chat.conv.scripted);
+        let Some(id) = self.chat_session() else { panic!("a scripted turn needs a session: {}", self.status) };
+        self.chat_push(false).expect("the configuration of a scripted turn");
+        for (user, reply) in steps {
+            self.client.call(None, "chat_send", json!({"session_id": id, "user": user, "scripted_reply": reply})).expect("a scripted turn");
+        }
+        self.chat.floor = self.ctx.bus.last_seq();
+        self.chat_sync();
+    }
+
+    /// One edit of the conversation (`chat_edit`), then the state as it is after it. An
+    /// edit that takes the conversation as a whole stops a reply in flight first, and the
+    /// op then waits for the stopped turn to close.
+    fn chat_edit(&mut self, op: &str, args: Value) -> anyhow::Result<Value> {
+        let whole = WHOLE.contains(&op);
+        if whole {
+            if self.chat_loading() {
+                return Err(anyhow::anyhow!("the model is still loading"));
+            }
+            self.chat_stop();
+        }
+        self.chat_settle();
+        let Some(id) = self.chat_session() else { return Err(anyhow::anyhow!("{}", self.status)) };
+        let mut a = json!({"session_id": id, "op": op});
+        if !args.is_null() {
+            a["args"] = args;
+        }
+        let answer = self.client.call(None, "chat_edit", a)?;
+        if whole {
+            // the edit is in the state read now
+            self.chat.floor = self.ctx.bus.last_seq();
+        }
+        self.chat_sync();
+        Ok(answer)
+    }
+
+    /// As `chat_edit`, for an edit whose failure is said on the status line.
+    fn chat_change(&mut self, op: &str, args: Value) -> bool {
+        match self.chat_edit(op, args) {
+            Ok(_) => true,
+            Err(e) => {
+                self.status = format!("{e:#}");
+                false
+            }
+        }
+    }
+
+    /// The configuration as the State panel just changed it goes to the session, if there
+    /// is one (before there is, the session is opened with it). Refused, it is as before.
+    fn chat_configure(&mut self, before: ChatConfig) {
+        if self.chat.session.is_none() {
+            return;
+        }
+        match self.chat_push(false) {
+            Ok(()) => self.chat_sync(),
+            Err(e) => {
+                self.chat.conv.cfg = before;
+                self.status = format!("{e:#}");
+            }
+        }
+    }
+
     pub(super) fn open_chat(&mut self) {
         if self.view == View::Chat {
             return;
@@ -314,26 +1257,13 @@ impl App {
         self.job.as_ref().map(|j| j.kind == JobKind::Chat).unwrap_or(false) || self.chat.conv.busy()
     }
 
-    /// Closes the open turn with what has been shown; queued tokens are dropped, so their
-    /// tags never run.
-    pub(super) fn chat_close_turn(&mut self) {
-        self.chat.pending.clear();
-        self.chat.done = None;
-        self.chat.prime = None;
-        self.chat.reveal_credit = 0.0;
-        if self.chat.conv.busy() {
-            self.chat.conv.finish_turn(Stop::Cancelled);
-        }
-    }
-
-    /// User stop for the chat: cancel the worker and close the turn.
-    pub(super) fn chat_stop(&mut self) {
+    /// User stop for the chat: the reply in flight is stopped and what was shown stays.
+    /// The message of a turn that had not begun is returned.
+    pub(super) fn chat_stop(&mut self) -> Option<String> {
         if self.job.as_ref().map(|j| j.kind == JobKind::Chat).unwrap_or(false) {
-            if let Some(j) = self.job.take() {
-                j.cancel.store(true, Ordering::Relaxed);
-            }
+            self.job = None;
         }
-        self.chat_close_turn();
+        self.chat_cancel()
     }
 
     pub(super) fn chat_send(&mut self) {
@@ -342,175 +1272,66 @@ impl App {
             self.status = "type a message first".into();
             return;
         }
-        self.chat.input.set("");
-        self.chat_start(msg);
-    }
-
-    fn chat_start(&mut self, msg: String) {
-        let Some(e) = self.selected().cloned() else {
+        let Some(e) = self.selected() else {
             self.status = "no model selected".into();
             return;
         };
         if !e.runnable() {
             self.status = format!("{} is unsupported", e.id);
-            self.chat.input.set(&msg);
             return;
         }
-        self.chat_stop();
-        let seed = self.run_seed();
-        let tok = self.tok.clone();
-        self.chat.scroll_back = 0;
-        self.chat.ctx_view = false;
-        let prep = match self.chat.conv.begin_user_turn(&tok, &msg) {
-            Ok(p) => p,
-            Err(notice) => {
-                self.status = notice;
-                return;
-            }
-        };
-        let quant = self.quant();
-        let top_k = self.eff_k(&e);
-        // what a flag record needs about this run; the hashes are filled in when it is flagged
-        self.chat.conv.set_run_info(chat::RunInfo {
-            model_id: e.id.clone(),
-            weights_sha256: None,
-            tokenizer_sha256: None,
-            quant: quant.label().to_string(),
-            top_k,
-            temperature: self.temperature,
-            top_p: self.top_p,
-            max_new: prep.max_new,
-        });
-        let cfg = &self.chat.conv.cfg;
-        let params = RunParams {
-            quant,
-            top_k,
-            kv_mode: cfg.kv_mode,
-            ctx_cap: cfg.ctx_cap,
-            max_new: prep.max_new,
-            stop: cfg.stop.ids(),
-            sample: SampleParams { temperature: self.temperature, top_p: self.top_p },
-            seed,
-        };
-        let c = &mut self.chat;
-        c.pending.clear();
-        c.done = None;
-        c.prime = Some((0, prep.tokens.len(), 0));
-        c.reveal_credit = 0.0;
-        c.arrived = 0;
-        c.mac_tps = 0.0;
-        c.turn_seed = seed;
-        c.turn_n64_tps = e.n64_tps;
-        c.turn_stop_ids = params.stop.clone();
-        // a session opened on another model is not carried over
-        if c.sess_dir.as_ref() != Some(&e.dir) {
-            c.drop_kv();
-        }
-        c.sess_dir = Some(e.dir.clone());
-        let sess = c.sess.clone();
-        let (id, cancel) = self.new_job(JobKind::Chat);
-        let tx = self.tx.clone();
-        let cache = self.cache.clone();
-        let (ctx, ov) = (self.ctx.clone(), self.load_overrides(JobKind::Chat));
-        std::thread::spawn(move || {
-            if !cache_has(&cache, &e) {
-                let _ = tx.send(Msg::Status(id, format!("loading {} …", e.id)));
-            }
-            let model = match get_model(&ctx, &cache, &e, &ov) {
-                Ok(m) => m,
-                Err(err) => {
-                    let _ = tx.send(load_failed(id, &e, &err));
-                    return;
-                }
-            };
-            // only workers take this lock; a superseded worker releases it within a step
-            let mut kv = sess.kv.lock().unwrap_or_else(|p| p.into_inner());
-            // the KV cache at the context cap is on the governor's books before it is
-            // allocated; refused, the turn is not started
-            if let Err(err) = reserve_turn(&ctx, &sess, &mut kv, &model, params.ctx_cap, &ov) {
-                let _ = tx.send(load_failed(id, &e, &err));
-                return;
-            }
-            chat::run_turn(&mut kv, &model, &params, &prep.tokens, &cancel, |ev| {
-                let _ = tx.send(Msg::Chat(id, ev));
-            });
-        });
-    }
-
-    pub(super) fn on_chat(&mut self, ev: ChatEvent) {
-        match ev {
-            ChatEvent::Prime { done, total, reused } => {
-                self.chat.prime = Some((done, total, reused));
-                self.status = format!("priming {done}/{total} (reused {reused})");
-            }
-            ChatEvent::Primed { reused, fed, seconds } => {
-                self.chat.prime = None;
-                let seed = self.chat.turn_seed;
-                self.chat.conv.set_prime(reused, fed, seconds, seed);
-                self.status = format!("primed: {reused} reused + {fed} fed in {:.0} ms", seconds * 1e3);
-            }
-            ChatEvent::Token { stat, gen_seconds } => {
-                self.chat.arrived += 1;
-                if gen_seconds > 0.0 {
-                    self.chat.mac_tps = self.chat.arrived as f64 / gen_seconds;
-                }
-                self.chat.pending.push_back(stat);
-            }
-            ChatEvent::Shift { shifts } => self.status = format!("StreamingLLM window rolled ({shifts}x8 tokens dropped after the 4 sinks)"),
-            ChatEvent::Done { stop, shifts, ctx_used, gen_seconds, .. } => {
-                self.chat.prime = None;
-                self.chat.done = Some(Finished { stop, shifts, ctx_used, gen_seconds });
-                self.job = None;
-            }
-        }
-    }
-
-    /// The worker could not start (model failed to load): take the turn back.
-    pub(super) fn chat_failed(&mut self) {
-        self.chat.pending.clear();
-        self.chat.done = None;
-        self.chat.prime = None;
-        if self.chat.conv.busy() {
-            if let Some(msg) = self.chat.conv.undo() {
-                self.chat.input.set(&msg);
-            }
-        }
-    }
-
-    /// Reveals queued tokens and closes the turn once the worker is done and the queue is
-    /// empty.
-    pub(super) fn chat_tick(&mut self, dt: f64) {
-        if !self.chat.conv.busy() {
-            self.chat.reveal_credit = 0.0;
+        if self.chat_loading() {
             return;
         }
-        let tok = self.tok.clone();
-        let c = &mut self.chat;
-        match (self.n64_pace, c.turn_n64_tps) {
-            (true, Some(tps)) if tps > 0.0 => {
-                c.reveal_credit += dt * tps;
-                if c.pending.is_empty() {
-                    c.reveal_credit = c.reveal_credit.min(1.0);
-                }
-            }
-            _ => c.reveal_credit = f64::INFINITY,
+        self.chat.input.set("");
+        self.chat_begin(Go::Send(msg));
+    }
+
+    /// SEAM (the shell calls it when the chat view is left, another model is picked, or
+    /// the app quits). Gives the session's KV cache and its reservation back and keeps the
+    /// conversation (`chat_edit {op: "release"}`): the next turn asks for it again and
+    /// primes from the transcript. While a reply is in flight the release waits for it to
+    /// end (the op would, and this is called from the event loop).
+    pub(super) fn chat_release(&mut self) {
+        if self.chat.session.is_none() || self.chat.released {
+            return;
         }
-        while c.reveal_credit >= 1.0 {
-            let Some(stat) = c.pending.pop_front() else { break };
-            if c.turn_stop_ids.contains(&stat.id) {
-                continue; // the stop token ends the reply; it is not part of it
-            }
-            c.conv.reveal(&tok, &stat);
-            if c.reveal_credit.is_finite() {
-                c.reveal_credit -= 1.0;
-            }
+        if self.chat.call.is_some() || self.chat.prep.is_some() {
+            self.chat.release_wanted = true;
+            return;
         }
-        if c.pending.is_empty() {
-            if let Some(d) = c.done.take() {
-                c.conv.set_done(d.shifts, d.ctx_used, d.gen_seconds);
-                c.conv.finish_turn(d.stop);
-                self.status = format!("reply finished: {}", d.stop.label(&tok));
-            }
+        self.chat_release_now();
+    }
+
+    fn chat_release_now(&mut self) {
+        self.chat.release_wanted = false;
+        let Some(id) = self.chat.session.clone() else { return };
+        if self.client.call(None, "chat_edit", json!({"session_id": id, "op": "release"})).is_ok() {
+            self.chat.released = true;
+            self.chat.stale_model = true;
+            self.chat.state["panel"]["reserved_bytes"] = json!(0);
+            self.chat.floor = self.chat.floor.max(self.ctx.bus.last_seq());
+        }
+    }
+
+    /// SEAM (the shell calls it once per pass of the event loop): what the events of the
+    /// pass asked to be read again, the pace switched during a reply, and a release that
+    /// waited for a reply.
+    pub(super) fn chat_pass(&mut self) {
+        #[cfg(test)]
+        self.chat_scripted();
+        if self.chat.dirty {
+            self.chat_sync();
+        } else if self.chat.dirty_panel {
+            self.chat_read(false);
+        }
+        if let (Some(id), true) = (self.chat.session.clone(), self.chat.call.is_some() && self.chat.paced != self.n64_pace) {
+            // `n` during a reply: the core shows what it had queued at once, or paces what comes
+            self.chat.paced = self.n64_pace;
+            let _ = self.client.call(None, "chat_edit", json!({"session_id": id, "op": "set_sampling", "args": {"pace": self.n64_pace}}));
+        }
+        if self.chat.release_wanted && self.chat.call.is_none() && self.chat.prep.is_none() {
+            self.chat_release_now();
         }
     }
 
@@ -529,19 +1350,30 @@ impl App {
     }
 
     fn chat_regenerate(&mut self) {
-        self.chat_stop();
-        match self.chat.conv.undo() {
-            Some(msg) => {
-                self.status = "regenerating the last reply".into();
-                self.chat_start(msg);
-            }
-            None => self.status = "nothing to regenerate".into(),
+        if self.chat_loading() {
+            return;
         }
+        self.chat_stop();
+        self.chat_settle();
+        if self.chat.session.is_none() || self.chat.conv.turns.is_empty() {
+            self.status = "nothing to regenerate".into();
+            return;
+        }
+        self.status = "regenerating the last reply".into();
+        self.chat_begin(Go::Regenerate);
     }
 
     fn chat_undo(&mut self) {
-        self.chat_stop();
-        match self.chat.conv.undo() {
+        let unsent = self.chat_stop();
+        let undone = match unsent {
+            Some(msg) => Some(msg),
+            None if self.chat.session.is_none() => {
+                self.chat_settle();
+                None
+            }
+            None => self.chat_edit("undo", Value::Null).ok().and_then(|v| v["undone"]["user"].as_str().map(String::from)),
+        };
+        match undone {
             Some(msg) => {
                 self.chat.input.set(&msg);
                 self.focus = Focus::Prompt;
@@ -552,39 +1384,46 @@ impl App {
     }
 
     /// Ctrl-Y: the input becomes Lain's reply to the last user message, processed exactly as
-    /// model output.
+    /// model output (`chat_edit {op: "script_reply"}`). When that replaced a reply, the pair
+    /// (original = rejected, this text = chosen) is offered, and written only if F3 asks.
     fn chat_script(&mut self) {
         let text = self.chat.input.text.clone();
         if text.is_empty() {
             self.status = "type Lain's reply first, e.g. <mood:blush>h-hi...<mem:name=Kirt>".into();
             return;
         }
+        if self.chat_loading() {
+            return;
+        }
         self.chat_stop();
-        let tok = self.tok.clone();
-        // a reply is being replaced: the pair (original = rejected, this text = chosen) is
-        // offered, and written only if F3 asks for it
-        let offer = self.flag_offer_prepare(&text);
-        self.flag.offer = None;
-        match self.chat.conv.script_reply(&tok, &text) {
-            Ok(()) => {
+        self.chat_settle();
+        if self.chat.session.is_none() || self.chat.conv.turns.is_empty() {
+            self.status = "send a user message first".into();
+            return;
+        }
+        match self.chat_edit("script_reply", json!({"text": text})) {
+            Ok(v) => {
                 self.chat.input.set("");
                 self.chat.scroll_back = 0;
                 self.status = "scripted Lain reply applied (tags executed as if the model had emitted them)".into();
-                if let (Some(rec), Some(t)) = (offer, self.chat.conv.turns.last()) {
-                    self.flag.offer = Some((super::flag_view::turn_key(t), Box::new(rec)));
+                if v["replaced"].is_object() {
                     self.status.push_str(" · F3 records the pair: original = rejected, yours = chosen");
                 }
             }
-            Err(e) => self.status = e,
+            Err(e) => self.status = format!("{e:#}"),
         }
     }
 
     fn chat_new_conversation(&mut self) {
+        if self.chat_loading() {
+            return;
+        }
         self.chat_stop();
-        let c = &mut self.chat;
-        c.conv.clear_turns();
-        c.drop_kv();
-        c.scroll_back = 0;
+        self.chat_settle();
+        if self.chat.session.is_some() && self.chat_change("clear_turns", Value::Null) {
+            self.chat_release();
+        }
+        self.chat.scroll_back = 0;
         self.status = "new conversation: transcript and KV cleared, memory kept".into();
     }
 
@@ -660,81 +1499,102 @@ impl App {
             return;
         }
         let view = self.view_idx();
-        let c = &mut self.chat;
-        let cfg = &mut c.conv.cfg;
-        let m = &mut c.conv.memory;
         match f {
-            Field::KvMode => cfg.kv_mode = cycle(&KvMode::ALL, cfg.kv_mode, d),
-            Field::History => cfg.history = cycle(&History::ALL, cfg.history, d),
-            Field::ReplyCap => {
-                let i = REPLY_PRESETS.iter().position(|&x| x >= cfg.reply_cap).unwrap_or(REPLY_PRESETS.len() - 1) as i32;
-                cfg.reply_cap = REPLY_PRESETS[(i + d).clamp(0, REPLY_PRESETS.len() as i32 - 1) as usize];
-            }
-            Field::StopMode => cfg.stop = cycle(&StopMode::ALL, cfg.stop, d),
-            Field::Card => cfg.card = cycle(&CardMode::ALL, cfg.card, d),
-            Field::Episodes => cfg.episodes = !cfg.episodes,
-            Field::Heuristics => cfg.heuristics = !cfg.heuristics,
-            Field::TagExec => cfg.exec_tags = !cfg.exec_tags,
-            Field::ToolSim => cfg.sim_tools = !cfg.sim_tools,
-            Field::AutoEpisode => cfg.auto_episode = !cfg.auto_episode,
+            // the strip's values: the session is given them before its next turn
             Field::SeedMode => self.seed_random[view] = !self.seed_random[view],
             Field::Seed => {
                 self.seed_random[view] = false;
                 self.seed = (self.seed as i64 + d as i64).max(0) as u64;
             }
-            Field::RawView => c.raw_view = !c.raw_view,
-            Field::Aff => m.affinity = (m.affinity as i32 + d).clamp(-100, 100) as i16,
-            Field::Trust => m.trust = (m.trust as i32 + d).clamp(-100, 100) as i16,
-            Field::Play => m.playfulness = (m.playfulness as i32 + d).clamp(-100, 100) as i16,
-            Field::Wired => m.wired_sync = (m.wired_sync as i32 + d).clamp(0, 100) as u8,
-            Field::Mood => c.conv.mood = (c.conv.mood as i32 + d).rem_euclid(MOODS.len() as i32) as usize,
-            _ => {}
+            Field::RawView => self.chat.raw_view = !self.chat.raw_view,
+            // the bond and the expression are the core's to step
+            Field::Aff => drop(self.chat_change("adjust_rel", json!({"aff": d}))),
+            Field::Trust => drop(self.chat_change("adjust_rel", json!({"trust": d}))),
+            Field::Play => drop(self.chat_change("adjust_rel", json!({"play": d}))),
+            Field::Wired => drop(self.chat_change("adjust_rel", json!({"wired": d}))),
+            Field::Mood => {
+                let p = &self.chat.state["panel"];
+                let (at, of) = (p["mood_index"].as_i64().unwrap_or(0), p["moods_total"].as_i64().unwrap_or(1).max(1));
+                self.chat_change("set_mood", json!({"mood": (at + d as i64).rem_euclid(of)}));
+            }
+            _ => {
+                // the configuration: stepped here, then given to the session
+                let before = self.chat.conv.cfg.clone();
+                let cfg = &mut self.chat.conv.cfg;
+                match f {
+                    Field::KvMode => cfg.kv_mode = cycle(&KvMode::ALL, cfg.kv_mode, d),
+                    Field::History => cfg.history = cycle(&History::ALL, cfg.history, d),
+                    Field::ReplyCap => {
+                        let i = REPLY_PRESETS.iter().position(|&x| x >= cfg.reply_cap).unwrap_or(REPLY_PRESETS.len() - 1) as i32;
+                        cfg.reply_cap = REPLY_PRESETS[(i + d).clamp(0, REPLY_PRESETS.len() as i32 - 1) as usize];
+                    }
+                    Field::StopMode => cfg.stop = cycle(&StopMode::ALL, cfg.stop, d),
+                    Field::Card => cfg.card = cycle(&CardMode::ALL, cfg.card, d),
+                    Field::Episodes => cfg.episodes = !cfg.episodes,
+                    Field::Heuristics => cfg.heuristics = !cfg.heuristics,
+                    Field::TagExec => cfg.exec_tags = !cfg.exec_tags,
+                    Field::ToolSim => cfg.sim_tools = !cfg.sim_tools,
+                    Field::AutoEpisode => cfg.auto_episode = !cfg.auto_episode,
+                    _ => return,
+                }
+                self.chat_configure(before);
+            }
         }
     }
 
-    /// Brings the context cap to `new`, and the session's reservation with it: the cap and
-    /// the reservation always match. Raising asks the memory governor for the extra bytes
-    /// of the KV cache (with no session open yet: whether one at that cap would fit); a
-    /// refusal opens the memory dialog and leaves the cap as it was. Lowering needs no room
-    /// and gives the difference back at once. `force`: the dialog's "anyway, this change".
+    /// Brings the context cap to `new`, and the session's reservation with it
+    /// (`chat_edit {op: "set_config"}`): raising asks the memory governor for the extra
+    /// bytes of the KV cache, and with no session open yet whether one at that cap would
+    /// fit (`resources_preflight`); a refusal opens the memory dialog and leaves the cap as
+    /// it was. Lowering needs no room. `force`: the dialog's "anyway, this change".
     pub(super) fn chat_set_cap(&mut self, new: usize, force: bool) {
         let old = self.chat.conv.cfg.ctx_cap;
         if new == old {
             return;
         }
-        let ov = self.view_overrides(false, force);
-        let sess = self.chat.sess.clone();
-        let mut slot = sess.hold.lock().unwrap_or_else(|p| p.into_inner());
-        let asked: anyhow::Result<()> = match slot.as_mut() {
-            Some(h) => {
-                // `resize_session` asks under the overrides in force on this thread: none
-                // outside an op, so the view's are entered for the call
-                let _frame = guard::enter(ov, false);
-                let label = format!("chat on {}", h.model.id);
-                self.ctx.resize_session(&mut h.hold, &h.model, new, &label).map(|()| h.cap = new)
-            }
-            None if new > old => match self.selected().and_then(|e| e.cfg.as_ref().map(|c| (e, c))) {
-                Some((e, c)) => {
-                    let plan = Plan::new(format!("chat on {}", e.id)).sessions(format!("{} session, context cap raised to {new}", e.id), &resources::estimate_session(c, new), 1);
-                    let verdict = self.ctx.governor.preflight(&plan, &ov);
-                    if verdict.is_refuse() { Err(guard::refused(verdict.report().clone())) } else { Ok(()) }
+        let force = force || self.mem_exit_ok;
+        let asked: anyhow::Result<()> = match self.chat.session.clone() {
+            Some(id) => {
+                let mut a = json!({"session_id": id, "op": "set_config", "args": {"ctx_cap": new}});
+                if force {
+                    a[OVERRIDE_FIELD] = json!("off");
                 }
-                None => Ok(()),
-            },
+                self.client.call(None, "chat_edit", a).map(|_| ())
+            }
+            None if new > old => {
+                let mut at_new = self.chat.conv.cfg.clone();
+                at_new.ctx_cap = new;
+                let before = std::mem::replace(&mut self.chat.conv.cfg, at_new);
+                let open = self.chat_open_args(force);
+                self.chat.conv.cfg = before;
+                match open {
+                    Some((args, _)) => match self.client.call(None, "resources_preflight", json!({"op": "chat_open", "arguments": args})) {
+                        Ok(v) if v["allowed"] == false => {
+                            let a = v["assessment"].clone();
+                            self.mem_cap_refused(new, json!({"error": "resource_refused", "message": a["message"], "assessment": a}));
+                            return;
+                        }
+                        Ok(_) => Ok(()),
+                        Err(e) => Err(e),
+                    },
+                    None => Ok(()),
+                }
+            }
             None => Ok(()),
         };
-        drop(slot);
         match asked {
             Ok(()) => {
                 self.chat.conv.cfg.ctx_cap = new;
+                if self.chat.session.is_some() {
+                    self.chat.sent.cfg["ctx_cap"] = json!(new);
+                    self.chat_sync();
+                }
                 if let Some(s) = self.selected().and_then(|e| e.cfg.as_ref()).map(|c| c.seq_len).filter(|s| new > *s) {
                     self.status = format!("ctx cap {new} is beyond the model's trained seq_len {s}: a what-if, not runnable on N64");
                 }
             }
-            Err(err) => match guard::refusal(&err) {
-                Some(a) => self.mem_cap_refused(new, guard::refusal_json(a)),
-                None => self.status = format!("ctx cap not changed: {err:#}"),
-            },
+            Err(e) if bus::error_kind(&e) == "resource_refused" => self.mem_cap_refused(new, refusal(&e)),
+            Err(e) => self.status = format!("ctx cap not changed: {e:#}"),
         }
     }
 
@@ -746,17 +1606,18 @@ impl App {
             }
             return;
         }
+        let m = &self.chat.conv.memory;
         let current = match &f {
             Field::Prefill => Some(self.chat.conv.cfg.prefill.clone()),
             Field::System => Some(self.chat.conv.cfg.system.clone()),
-            Field::Name => Some(self.chat.conv.memory.user_name.clone()),
-            Field::Nick => Some(self.chat.conv.memory.user_nick.clone()),
-            Field::Aff => Some(self.chat.conv.memory.affinity.to_string()),
-            Field::Trust => Some(self.chat.conv.memory.trust.to_string()),
-            Field::Play => Some(self.chat.conv.memory.playfulness.to_string()),
-            Field::Wired => Some(self.chat.conv.memory.wired_sync.to_string()),
+            Field::Name => Some(m.user_name.clone()),
+            Field::Nick => Some(m.user_nick.clone()),
+            Field::Aff => Some(m.affinity.to_string()),
+            Field::Trust => Some(m.trust.to_string()),
+            Field::Play => Some(m.playfulness.to_string()),
+            Field::Wired => Some(m.wired_sync.to_string()),
             Field::Seed => Some(self.seed.to_string()),
-            Field::Mem(i) => self.chat.conv.memory.entries.get(*i).map(|e| e.text.clone()),
+            Field::Mem(i) => m.entries.get(*i).map(|e| str_of(&e["text"])),
             Field::AddMem => Some("fact:key=value".to_string()),
             Field::FlagLedger => Some(self.flag.dir.display().to_string()),
             _ => None,
@@ -769,17 +1630,15 @@ impl App {
         }
         match f {
             Field::NewBoot => {
-                self.chat_stop();
-                self.chat.conv.new_boot();
-                self.chat.drop_kv();
-                self.status = format!("boot {}: transcript and KV cleared, memory kept (recency ages by boots)", self.chat.conv.memory.current_boot);
+                if self.chat_change("new_boot", Value::Null) {
+                    self.chat_release();
+                    self.status = format!("boot {}: transcript and KV cleared, memory kept (recency ages by boots)", self.chat.conv.memory.current_boot);
+                }
             }
             Field::ClearMemory => {
-                self.chat_stop();
-                let boot = self.chat.conv.memory.current_boot;
-                self.chat.conv.memory.clear(boot);
-                self.chat.conv.mood = 0;
-                self.status = "agent memory cleared (identity, bond, memories, episodes, tools)".into();
+                if self.chat_change("clear_memory", Value::Null) {
+                    self.status = "agent memory cleared (identity, bond, memories, episodes, tools)".into();
+                }
             }
             other => self.chat_adjust(&other, 1),
         }
@@ -791,47 +1650,32 @@ impl App {
             return;
         }
         let view = self.view_idx();
-        let m = &mut self.chat.conv.memory;
         let num = |s: &str| s.trim().trim_start_matches('+').parse::<i32>().ok();
+        let before = self.chat.conv.cfg.clone();
         match f {
             Field::Prefill => self.chat.conv.cfg.prefill = text,
             Field::System => self.chat.conv.cfg.system = text,
             Field::Name => {
                 // through the C sanitiser; an empty edit clears the name
                 if text.trim().is_empty() {
-                    m.user_name.clear();
-                } else {
-                    m.set_name(&text);
-                    if m.user_name.is_empty() {
-                        self.status = "name rejected by the sanitiser".into();
-                    }
+                    self.chat_change("set_name", json!({"name": null}));
+                } else if self.chat_change("set_name", json!({"name": text})) && self.chat.conv.memory.user_name.is_empty() {
+                    self.status = "name rejected by the sanitiser".into();
                 }
             }
             Field::Nick => {
-                if text.trim().is_empty() {
-                    m.user_nick.clear();
-                } else {
-                    m.set_nick(&text);
-                }
+                let nick = if text.trim().is_empty() { Value::Null } else { json!(text) };
+                self.chat_change("set_nick", json!({"nick": nick}));
             }
-            Field::Aff => {
+            Field::Aff | Field::Trust | Field::Play | Field::Wired => {
                 if let Some(v) = num(&text) {
-                    m.affinity = v.clamp(-100, 100) as i16;
-                }
-            }
-            Field::Trust => {
-                if let Some(v) = num(&text) {
-                    m.trust = v.clamp(-100, 100) as i16;
-                }
-            }
-            Field::Play => {
-                if let Some(v) = num(&text) {
-                    m.playfulness = v.clamp(-100, 100) as i16;
-                }
-            }
-            Field::Wired => {
-                if let Some(v) = num(&text) {
-                    m.wired_sync = v.clamp(0, 100) as u8;
+                    let name = match f {
+                        Field::Aff => "affinity",
+                        Field::Trust => "trust",
+                        Field::Play => "playfulness",
+                        _ => "wired_sync",
+                    };
+                    self.chat_change("set_rel", json!({name: v}));
                 }
             }
             Field::Seed => {
@@ -841,42 +1685,43 @@ impl App {
                 }
             }
             Field::Mem(i) => {
-                if let Some(e) = m.entries.get(i).cloned() {
-                    if !text.trim().is_empty() && m.upsert(e.kind, &e.key, &text, e.importance as i32, e.valence as i32, 0) < 0 {
+                if let Some(e) = self.chat.conv.memory.entries.get(i).cloned().filter(|_| !text.trim().is_empty()) {
+                    if self.chat_edit("upsert_memory", json!({"kind": e["kind"], "key": e["key"], "text": text, "importance": e["importance"], "valence": e["valence"]})).is_err() {
                         self.status = "memory text rejected".into();
                     }
                 }
             }
             Field::AddMem => {
                 // kind:key=value
-                let parsed = text.split_once(':').and_then(|(k, rest)| Kind::parse(k.trim()).zip(rest.split_once('=')));
-                match parsed {
-                    Some((kind, (key, value))) if !value.trim().is_empty() => {
-                        let idx = m.upsert(kind, key.trim(), value.trim(), 7, 0, 0);
-                        self.status = if idx >= 0 { format!("memory {} {} stored", kind.name(), key.trim()) } else { "memory rejected".into() };
-                    }
-                    _ => self.status = "expected kind:key=value with kind in fact, like, dislike, episode, bond, note".into(),
-                }
+                let parsed = text.split_once(':').and_then(|(k, rest)| rest.split_once('=').map(|(key, value)| (k.trim(), key.trim(), value.trim())));
+                self.status = match parsed {
+                    Some((kind, key, value)) if !value.is_empty() => match self.chat_edit("upsert_memory", json!({"kind": kind, "key": key, "text": value, "importance": 7, "valence": 0})) {
+                        Ok(v) => {
+                            let stored = v["memory"].as_array().into_iter().flatten().find(|e| e["key"] == key).map(|e| str_of(&e["kind"])).unwrap_or_else(|| kind.to_string());
+                            format!("memory {stored} {key} stored")
+                        }
+                        Err(e) if bus::error_kind(&e) == "bad_args" => "expected kind:key=value with kind in fact, like, dislike, episode, bond, note".into(),
+                        Err(_) => "memory rejected".into(),
+                    },
+                    _ => "expected kind:key=value with kind in fact, like, dislike, episode, bond, note".into(),
+                };
             }
             _ => {}
+        }
+        if cfg_args(&self.chat.conv.cfg) != cfg_args(&before) {
+            self.chat_configure(before);
         }
     }
 
     fn chat_delete(&mut self, f: &Field) {
-        let m = &mut self.chat.conv.memory;
+        let m = &self.chat.conv.memory;
+        let (entries, episodes) = (m.entries.len(), m.episodes.len());
         match f {
-            Field::Mem(i) => {
-                m.delete_index(*i);
-            }
-            Field::Ep(r) => {
-                let n = m.episodes.len();
-                if *r < n {
-                    m.episodes.remove(n - 1 - *r);
-                }
-            }
+            Field::Mem(i) if *i < entries => drop(self.chat_change("delete_memory", json!({"index": i}))),
+            Field::Ep(r) if *r < episodes => drop(self.chat_change("delete_episode", json!({"index": r}))),
             Field::Tool(i) => {
-                if *i < m.tools.len() {
-                    m.tools.remove(*i);
+                if let Some(key) = m.tools.get(*i).map(|t| t["key"].clone()) {
+                    self.chat_change("delete_tool", json!({"key": key}));
                 }
             }
             _ => {}
@@ -887,6 +1732,8 @@ impl App {
     /// (t p q k n h r e z s ?).
     pub(super) fn chat_key(&mut self, k: &KeyEvent) -> bool {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        #[cfg(test)]
+        self.chat_scripted();
         // `Tab` and `Shift-Tab` are the shell's: its ring is message, transcript, State panel
         // (below 100 columns the panel is a popup that is up while it has the keyboard)
         if matches!(k.code, KeyCode::Tab | KeyCode::BackTab) && matches!(self.focus, Focus::Prompt | Focus::Normal | Focus::Side) {
@@ -1034,7 +1881,7 @@ impl App {
                     }
                     KeyCode::Char('p') => {
                         if let Some(Field::Mem(i)) = field {
-                            self.chat.conv.memory.toggle_pin(i);
+                            self.chat_change("pin", json!({"index": i}));
                         }
                     }
                     _ => {}
@@ -1070,6 +1917,9 @@ impl App {
                 KeyCode::Char('x') => {
                     self.chat.ctx_view = !self.chat.ctx_view;
                     self.chat.scroll_back = 0;
+                    if self.chat.ctx_view {
+                        self.chat_prompt();
+                    }
                     true
                 }
                 KeyCode::Char('m') => {
@@ -1189,50 +2039,40 @@ impl Row {
 }
 
 /// Every row of the State panel, top to bottom.
+
+/// Every row of the State panel, top to bottom: what `chat_state` (its `panel` block
+/// included) last said, in the panel's words; the Session section is the configuration the
+/// view holds for the conversation.
 pub fn side_rows(app: &mut App) -> Vec<Row> {
-    let (seq_len, n64_tps, model_cfg) = match app.selected() {
-        Some(e) => (e.cfg.as_ref().map(|c| c.seq_len), e.n64_tps, e.cfg.clone()),
-        None => (None, None, None),
-    };
+    app.chat_settle();
+    let seq_len = app.selected().and_then(|e| e.cfg.as_ref()).map(|c| c.seq_len);
     let random = app.seed_random[2];
     let seed = app.seed;
     let (flag_good, flag_bad) = app.flag_marks_here();
     let (flag_count, flag_dir) = (app.flag.count, app.flag.dir.display().to_string());
-    let tok = app.tok.clone();
-    let query = app.chat.input.text.clone();
-    let card = app.chat.conv.card_for(&query);
-    let transcript_tokens = {
-        let key = (app.chat.conv.turns.len(), app.chat.conv.busy());
-        match app.chat.transcript_cache {
-            Some((n, b, t)) if (n, b) == key => t,
-            _ => {
-                let t = app.chat.conv.transcript_tokens(&tok);
-                app.chat.transcript_cache = Some((key.0, key.1, t));
-                t
-            }
-        }
-    };
     let c = &app.chat;
-    let conv = &c.conv;
-    let cfg = &conv.cfg;
-    let m = &conv.memory;
+    let (st, p) = (&c.state, &c.state["panel"]);
+    let cfg = &c.conv.cfg;
+    let m = &c.conv.memory;
     let mut rows = Vec::new();
     let mut n = 0usize;
     let none = || "-".to_string();
-    let turns = |n: usize| format!("{n} turn{}", if n == 1 { "" } else { "s" });
+    let turns = |n: u64| format!("{n} turn{}", if n == 1 { "" } else { "s" });
+    let num = |v: &Value| v.as_u64().unwrap_or(0);
 
     rows.push(header(&mut n, "Identity, bond, mood".into()));
     rows.push(field(Field::Name, "name", if m.user_name.is_empty() { "? (unknown)".into() } else { m.user_name.clone() }));
     rows.push(field(Field::Nick, "nick", if m.user_nick.is_empty() { none() } else { m.user_nick.clone() }));
-    rows.push(info("tier", format!("{}  (2·aff + trust = {})", m.tier().name(), m.affinity as i32 * 2 + m.trust as i32)));
+    rows.push(info("tier", format!("{}  (2·aff + trust = {})", m.tier, p["tier_score"].as_i64().unwrap_or(0))));
     rows.push(field(Field::Aff, "affinity", format!("{:+}", m.affinity)));
     rows.push(field(Field::Trust, "trust", format!("{:+}", m.trust)));
     rows.push(field(Field::Play, "playful", format!("{:+}", m.playfulness)));
     rows.push(field(Field::Wired, "wired", format!("{}", m.wired_sync)));
-    rows.push(field(Field::Mood, "mood", format!("{} ({} of {})", conv.mood_name(), conv.mood + 1, MOODS.len())));
+    rows.push(field(Field::Mood, "mood", format!("{} ({} of {})", str_of(&st["mood"]), num(&p["mood_index"]) + 1, num(&p["moods_total"]))));
 
     rows.push(header(&mut n, "Context".into()));
     rows.push(words(RowKind::Dim, "card for the next turn".into()));
+    let card = str_of(&p["card"]);
     if card.is_empty() {
         rows.push(words(RowKind::Faint, "(no card)".into()));
     } else {
@@ -1244,33 +2084,31 @@ pub fn side_rows(app: &mut App) -> Vec<Row> {
     // The section holds what the next turn will be fed and what the last one cost. The
     // other figures of the last turn are behind its row's balloon and, with the figures
     // of the whole session, in the Session section.
-    let last = conv.turns.iter().rev().find(|t| t.notice.is_none());
+    let last = &p["last_turn"];
     let mut figures: Vec<Row> = Vec::new();
-    if let Some(t) = last {
-        let s = &t.stats;
-        let cap = s.ctx_cap.max(1);
-        let used = if s.ctx_used > 0 { s.ctx_used } else { s.prompt_tokens + s.generated };
-        rows.push(Row { bar: Some(used as f64 / cap as f64), ..words(RowKind::Info, format!("{} of {} tokens", used.min(cap), cap)) });
-        figures.push(info("generated", format!("{}, window rolls {}", s.generated, s.shifts)));
-        figures.push(info("in context", format!("{}, {} dropped", turns(t.turns_in_context), t.turns_dropped)));
-        if s.generated > 0 && t.stop != Some(Stop::Scripted) {
-            figures.push(info("log-p", format!("{:.2} mean, entropy {:.2}", s.mean_logprob(), s.mean_entropy())));
+    if last.is_object() {
+        let ctx = &p["ctx"];
+        rows.push(Row { bar: Some(ctx["filled"].as_f64().unwrap_or(0.0)), ..words(RowKind::Info, format!("{} of {} tokens", num(&ctx["used"]), num(&ctx["cap"]))) });
+        figures.push(info("generated", format!("{}, window rolls {}", num(&last["generated"]), num(&last["shifts"]))));
+        figures.push(info("in context", format!("{}, {} dropped", turns(num(&last["turns_in_context"])), num(&last["turns_dropped"]))));
+        if let (Some(logp), Some(entropy)) = (last["mean_logprob"].as_f64(), last["mean_entropy"].as_f64()) {
+            figures.push(info("log-p", format!("{logp:.2} mean, entropy {entropy:.2}")));
         }
         let more = figures.iter().map(|r| format!("{}  {}", r.label, r.value)).collect::<Vec<_>>().join("\n");
-        rows.push(Row { more: Some(more), ..info("last turn", format!("{} prompt = {} reused + {} fed", s.prompt_tokens, s.reused, s.fed)) });
-        if let Some((kept, cut)) = t.folded {
-            rows.push(words(RowKind::Warn, format!("folded: {STREAM_SINK_TOKENS} sinks + {kept} tail, cut {cut}")));
+        rows.push(Row { more: Some(more), ..info("last turn", format!("{} prompt = {} reused + {} fed", num(&last["prompt_tokens"]), num(&last["reused"]), num(&last["fed"]))) });
+        let folded = &last["folded"];
+        if folded.is_object() {
+            rows.push(words(RowKind::Warn, format!("folded: {} sinks + {} tail, cut {}", num(&folded["sinks"]), num(&folded["kept_tail"]), num(&folded["cut"]))));
         }
-        if t.card_dropped {
+        if last["card_dropped"] == true {
             rows.push(words(RowKind::Warn, "card dropped: the prompt would not fit".into()));
         }
-        if let Some(tps) = n64_tps.filter(|t| *t > 0.0) {
-            rows.push(info("N64 est.", format!("first token {:.1} s, reply {:.1} s", s.fed as f64 / tps, s.generated as f64 / tps)));
+        let est = &last["n64_est"];
+        if let (Some(first), Some(reply)) = (est["ttft_s"].as_f64(), est["reply_s"].as_f64()) {
+            rows.push(info("N64 est.", format!("first token {first:.1} s, reply {reply:.1} s")));
         }
-        if let Some(mc) = &model_cfg {
-            let now = chat::n64_kv_bytes(mc, used.min(cap)) as f64 / 1024.0;
-            let full = chat::n64_kv_bytes(mc, cap) as f64 / 1024.0;
-            rows.push(info("N64 KV", format!("{now:.0} KiB now, {full:.0} KiB at the cap")));
+        if let (Some(now), Some(full)) = (p["n64_kv_bytes_now"].as_u64(), p["n64_kv_bytes_at_cap"].as_u64()) {
+            rows.push(info("N64 KV", format!("{:.0} KiB now, {:.0} KiB at the cap", now as f64 / 1024.0, full as f64 / 1024.0)));
         }
         // what this session's FP32 KV cache has on the memory governor's books
         match c.reserved_bytes() {
@@ -1280,39 +2118,34 @@ pub fn side_rows(app: &mut App) -> Vec<Row> {
     } else {
         rows.push(words(RowKind::Faint, "no turn yet".into()));
     }
-    if let Some(tps) = n64_tps.filter(|t| *t > 0.0) {
+    if let Some(tps) = p["n64_tps"].as_f64().filter(|t| *t > 0.0) {
         // the rate the N64 estimates above are made with, and the pace of `pace on`
         figures.insert(0, info("N64 speed", format!("{tps:.1} tok/s")));
     }
-    figures.push(info("transcript", format!("{}, {} tokens", turns(conv.turns.len()), transcript_tokens)));
-    figures.push(info("mood first", conv.mood_first_rate().map(|r| format!("{:.0} % of replies", r * 100.0)).unwrap_or_else(none)));
-    let roles: usize = conv.turns.iter().map(|t| t.role_tokens).sum();
-    figures.push(info("roles", format!("{roles} role tokens in replies")));
+    figures.push(info("transcript", format!("{}, {} tokens", turns(num(&st["turns"])), num(&st["transcript_tokens"]))));
+    figures.push(info("mood first", st["mood_first_rate"].as_f64().map(|r| format!("{:.0} % of replies", r * 100.0)).unwrap_or_else(none)));
+    figures.push(info("roles", format!("{} role tokens in replies", num(&p["role_tokens"]))));
 
-    rows.push(header(&mut n, format!("Memory  {} of {}", m.entries.len(), MAX_ENTRIES)));
+    rows.push(header(&mut n, format!("Memory  {} of {}", m.entries.len(), num(&p["caps"]["memory"]))));
     rows.push(field(Field::AddMem, "+ add", "kind:key=value".into()));
     for (i, e) in m.entries.iter().enumerate() {
         let mut flags = String::new();
-        if e.flags & FLAG_PINNED != 0 {
-            flags.push_str(" pin");
+        for (key, word) in [("pinned", " pin"), ("model", " model"), ("locked", " lock")] {
+            if e[key] == true {
+                flags.push_str(word);
+            }
         }
-        if e.flags & FLAG_MODEL != 0 {
-            flags.push_str(" model");
-        }
-        if e.flags & FLAG_LOCKED != 0 {
-            flags.push_str(" lock");
-        }
-        rows.push(field(Field::Mem(i), e.kind.name(), format!("{}: {}  i{} v{:+}{}", e.key, e.text, e.importance, e.valence, flags)));
+        rows.push(field(Field::Mem(i), e["kind"].as_str().unwrap_or_default(), format!("{}: {}  i{} v{:+}{}", str_of(&e["key"]), str_of(&e["text"]), num(&e["importance"]), e["valence"].as_i64().unwrap_or(0), flags)));
     }
 
-    rows.push(header(&mut n, format!("Episodes  {} of {}", m.episodes.len(), MAX_EPISODES)));
-    for (r, ep) in m.episodes.iter().rev().enumerate() {
-        rows.push(field(Field::Ep(r), &format!("#{}", ep.turn_id), format!("{}{}", ep.summary, if ep.flags & 2 != 0 { "  <ep:>" } else { "" })));
+    rows.push(header(&mut n, format!("Episodes  {} of {}", m.episodes.len(), num(&p["caps"]["episodes"]))));
+    for (r, ep) in m.episodes.iter().enumerate() {
+        rows.push(field(Field::Ep(r), &format!("#{}", num(&ep["turn_id"])), format!("{}{}", str_of(&ep["summary"]), if ep["model_emitted"] == true { "  <ep:>" } else { "" })));
     }
 
     rows.push(header(&mut n, format!("Tools  {}", m.tools.len())));
-    for (i, (k, v)) in m.tools.iter().enumerate() {
-        rows.push(field(Field::Tool(i), k, v.clone()));
+    for (i, t) in m.tools.iter().enumerate() {
+        rows.push(field(Field::Tool(i), t["key"].as_str().unwrap_or_default(), str_of(&t["value"])));
     }
 
     rows.push(header(&mut n, "Session".into()));
@@ -1345,11 +2178,10 @@ pub fn side_rows(app: &mut App) -> Vec<Row> {
     rows.push(field(Field::FlagLedger, "flag dir", flag_dir).of(key::FLAGS));
 
     rows.push(header(&mut n, "Tokens  id, text, in prompt / emitted".into()));
-    for id in 0..N_SPECIALS.min(tok.vocab_size()) {
-        let text = String::from_utf8_lossy(&tok.pieces[id].text).into_owned();
-        let (p, e) = (conv.in_prompt[id], conv.emitted[id]);
-        let kind = if p > 0 || e > 0 { RowKind::Info } else { RowKind::Faint };
-        rows.push(words(kind, format!("{id:>2} {:<14} {p:>4} / {e}", text)));
+    for s in p["specials"].as_array().into_iter().flatten() {
+        let (id, fed, emitted) = (num(&s["id"]), num(&s["in_last_prompt"]), num(&s["emitted"]));
+        let kind = if fed > 0 || emitted > 0 { RowKind::Info } else { RowKind::Faint };
+        rows.push(words(kind, format!("{id:>2} {:<14} {fed:>4} / {emitted}", s["text"].as_str().unwrap_or_default())));
     }
 
     rows.push(header(&mut n, "Not simulated".into()));
@@ -1359,11 +2191,12 @@ pub fn side_rows(app: &mut App) -> Vec<Row> {
     rows.push(words(RowKind::Dim, "Cart-LoRA (LNLR) routing".into()));
 
     rows.push(header(&mut n, "Log".into()));
-    if conv.log.is_empty() {
+    let log: Vec<&str> = st["log"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
+    if log.is_empty() {
         rows.push(words(RowKind::Faint, "nothing yet".into()));
     }
-    for l in conv.log.iter().rev().take(40).rev() {
-        rows.push(words(RowKind::Info, l.clone()));
+    for l in log.iter().rev().take(40).rev() {
+        rows.push(words(RowKind::Info, l.to_string()));
     }
     arrange(rows, &c.collapsed, c.session_top)
 }
@@ -1478,6 +2311,7 @@ fn transcript(app: &App, width: usize) -> Transcript {
     let c = &app.chat;
     let conv = &c.conv;
     let (text, muted) = (fg(Role::Text), fg(Role::Muted));
+    let marks_of = app.flag_marks();
     let mut t = Transcript::default();
     t.lines.push(Line::default());
     if conv.turns.is_empty() {
@@ -1500,8 +2334,8 @@ fn transcript(app: &App, width: usize) -> Transcript {
             continue;
         }
         let mut segs: Vec<(String, Style)> = Vec::new();
-        if let Some(m) = turn.mood {
-            segs.push((format!("[{}] ", MOODS[m.min(MOODS.len() - 1)]), muted));
+        if let Some(m) = &turn.mood {
+            segs.push((format!("[{m}] "), muted));
         }
         if c.raw_view {
             raw_segs(&turn.raw, &mut segs);
@@ -1519,7 +2353,7 @@ fn transcript(app: &App, width: usize) -> Transcript {
                 parts.push(vec![Span::styled(format!("priming {done} of {total}, {reused} reused"), muted)]);
             } else {
                 parts.push(num(format!("{:.0}", c.mac_tps), " tok/s Mac"));
-                if !c.pending.is_empty() {
+                if c.pending.len() > 0 {
                     parts.push(num(c.pending.len().to_string(), " queued"));
                 }
             }
@@ -1530,7 +2364,7 @@ fn transcript(app: &App, width: usize) -> Transcript {
         // the stats row: the flag marks lead it, then tokens, speed, seed and stop reason.
         // Too long for one row, it goes on to a second: a turn keeps every one of them
         let s = &turn.stats;
-        let mark = app.flag.marks.get(&turn_key(turn)).copied();
+        let mark = marks_of.get(&i).copied();
         let set = mark.map(|m| m == Mark::Good);
         let (mut marks, at) = mark_spans(set);
         marks.push(Span::styled("  ", text));
@@ -1544,17 +2378,17 @@ fn transcript(app: &App, width: usize) -> Transcript {
         if let Some(m) = mark {
             parts.push(vec![Span::styled(m.text(), fg(mark_role(m == Mark::Good)).add_modifier(Modifier::BOLD))]);
         }
-        if turn.stop == Some(Stop::Scripted) {
+        if turn.scripted {
             parts.push(vec![Span::styled("scripted reply", muted)]);
             parts.push(vec![Span::styled("its prompt would be ", muted), Span::styled(s.prompt_tokens.to_string(), text), Span::styled(" tokens", muted)]);
         } else {
             parts.push(num(s.generated.to_string(), " tokens"));
-            if s.gen_seconds > 0.0 {
-                parts.push(num(format!("{:.0}", s.gen_tps()), " tok/s"));
+            if s.gen_tps > 0.0 {
+                parts.push(num(format!("{:.0}", s.gen_tps), " tok/s"));
             }
-            if let Some(stop) = turn.stop {
+            if let Some(stop) = &turn.stop {
                 parts.push(vec![Span::styled("seed ", muted), Span::styled(s.seed.to_string(), text)]);
-                parts.push(vec![Span::styled(stop.label(&app.tok), muted)]);
+                parts.push(vec![Span::styled(stop.clone(), muted)]);
             }
         }
         if turn.role_tokens > 0 {
@@ -1586,15 +2420,15 @@ fn transcript(app: &App, width: usize) -> Transcript {
 }
 
 fn context_lines(app: &App, width: usize) -> Vec<Line<'static>> {
-    let conv = &app.chat.conv;
-    if conv.last_prompt.is_empty() {
+    let last_prompt = &app.chat.last_prompt;
+    if last_prompt.is_empty() {
         return wrap_words(&[("\nNo prompt composed yet.".to_string(), fg(Role::Faint))], width);
     }
     // the words wrap at a space; the tokens after them wrap by the cell, as they were fed
-    let mut lines = wrap_words(&[(format!("\n{} tokens as fed (underlined: the {STREAM_SINK_TOKENS} sink positions the stream mode pins)\n", conv.last_prompt.len()), fg(Role::Muted))], width);
+    let mut lines = wrap_words(&[(format!("\n{} tokens as fed (underlined: the {STREAM_SINK_TOKENS} sink positions the stream mode pins)\n", last_prompt.len()), fg(Role::Muted))], width);
     let mut segs: Vec<(String, Style)> = Vec::new();
     let mut utf8 = Utf8Stream::default();
-    for (i, &id) in conv.last_prompt.iter().enumerate() {
+    for (i, &id) in last_prompt.iter().enumerate() {
         let special = app.tok.is_special(id);
         let text = if special { format!("{}{}", utf8.flush(), String::from_utf8_lossy(&app.tok.pieces[id as usize].text)) } else { utf8.push(app.tok.decode_token(None, id)) };
         let mut style = if app.tok.is_control(id) { fg(Role::Text).add_modifier(Modifier::BOLD) } else if special { fg(Role::Muted) } else { fg(Role::Text) };
@@ -1832,6 +2666,7 @@ fn draw_state_popup(f: &mut Frame, app: &mut App, rect: Rect) {
 /// The token palette: a box in the middle of the body, one row per special token and mood.
 fn draw_palette(f: &mut Frame, app: &App, area: Rect) {
     let items = palette_items(app);
+    let specials = app.chat_tokens()["specials"].as_array().map(|s| s.len()).unwrap_or(0);
     let w = 44u16.min(area.width.saturating_sub(4));
     let h = (items.len() as u16 + 2).min(area.height);
     let rect = Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h };
@@ -1861,7 +2696,7 @@ fn draw_palette(f: &mut Frame, app: &App, area: Rect) {
             put(f, inner.x, y, glyph::CARET, on(Role::Focus, bg).add_modifier(Modifier::BOLD), end);
         }
         // the specials in text, the ready-made mood tags muted
-        let style = if i == sel { on(Role::Text, bg).add_modifier(Modifier::BOLD) } else { on(if i < N_SPECIALS { Role::Text } else { Role::Muted }, bg) };
+        let style = if i == sel { on(Role::Text, bg).add_modifier(Modifier::BOLD) } else { on(if i < specials { Role::Text } else { Role::Muted }, bg) };
         put(f, inner.x + 2, y, label, style, end);
     }
     widgets::scrollbar(f, app, end, inner.y, inner.height, items.len(), rows, first, Scroll::Palette);
@@ -1876,6 +2711,7 @@ pub fn draw(f: &mut Frame, app: &mut App, body: Rect) {
     if body.width < 20 || body.height < 4 {
         return;
     }
+    app.chat_settle();
     let narrow = app.layout.cols == Cols::TwoNarrow;
     let side_w = if narrow { 0 } else { STATE_W.min(body.width / 2) };
     let work = Rect { x: body.x, y: body.y, width: body.width - side_w, height: body.height };

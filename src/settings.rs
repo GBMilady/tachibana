@@ -12,10 +12,20 @@
 //! [`Settings::save_to`] (none: nothing is written) or to a path given to
 //! [`Settings::save_as`]. No environment variable selects a file or a profile.
 //!
-//! Every setting has a scope ([`Scope`]): `this app` is read by the TUI only; `shared` by
-//! the TUI and by a headless run started with `--settings shared|FILE` or a profile;
-//! `profile` by the TUI, and by a headless run only from a profile that sets it. Which of
-//! the two is reading is the [`Reader`] the value was loaded for.
+//! Every setting has a scope ([`Scope`]): `this app` is read by the user's own front end
+//! only (the TUI, the web UI); `shared` by it and by a headless run started with
+//! `--settings shared|FILE` or a profile; `profile` by it, and by a headless run only from
+//! a profile that sets it. Which of the two is reading is the [`Reader`] the value was
+//! loaded for.
+//!
+//! # Two writers
+//!
+//! A save does not replace the file with what this run holds: it reads the file again,
+//! lays over it only what this run changed since it last read or wrote it (the saved
+//! values it set or reset, the profiles it made, changed or deleted, the members of `tui`
+//! it set) and writes that. So a terminal and a browser that save the same file do not
+//! undo each other. A running app does not notice the other's save until it starts again.
+//! A file that has become unreadable in the meantime is not written over.
 //!
 //! # Precedence
 //!
@@ -81,12 +91,23 @@
 //!
 //! A refused file ([`Settings::load_or_refuse`]) leaves no save target on purpose: a save
 //! would replace the file that could not be read. Offer the user the message, not a save.
+//!
+//! # Behind the settings ops
+//!
+//! A front end that goes through the bus calls none of the above itself: `settings_get`,
+//! `settings_set` and `settings_profile` (`ops::settings_ops`) do, on the context's own
+//! settings. What they add to this module's surface: [`Settings::save_into`] (the save,
+//! which lays this run's changes over the file as it is) and [`Settings::is_dirty`];
+//! [`Settings::hold_state`] and [`Settings::states`] beside `state` / `set_state`
+//! ([`STATE_NAMES`]); [`Settings::snapshot`] (what a new profile is made of);
+//! [`Settings::effective_dir`] (the reports and flag-ledger directories in force); and
+//! [`Def::session_settable_by`] (which keys a session value can be set for, by whom).
 
 use crate::ops::OpDef;
 use crate::resources::{self, Policy};
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -183,6 +204,15 @@ impl Scope {
             Scope::Profile => "profile",
         }
     }
+    /// Who reads a setting of this scope, as a sentence (`applies` of a row of
+    /// `settings_get`): what the detail of a settings list says under "applies to".
+    pub fn applies(self) -> &'static str {
+        match self {
+            Scope::App => "this app only",
+            Scope::Shared => "this app; a headless run started with --settings shared, or with a profile",
+            Scope::Profile => "this app; a headless run only from a profile that sets it",
+        }
+    }
 }
 
 /// The groups of the Settings tab, in order ([`GROUPS`]).
@@ -215,6 +245,23 @@ impl Group {
             Group::Display => "Display",
             Group::Mouse => "Mouse and keys",
             Group::Profiles => "MCP and profiles",
+        }
+    }
+
+    /// What the group is for, as a settings list says it after the group's name
+    /// (`groups[].about` of `settings_get`).
+    pub fn about(self) -> &'static str {
+        match self {
+            Group::Sampling => "what a new session starts with",
+            Group::Chat => "what a new conversation starts with",
+            Group::Arena => "the side-by-side view",
+            Group::Eval => "the eval suite",
+            Group::Paths => "where models, reports and flags are",
+            Group::Memory => "what a load that does not fit meets",
+            Group::Threads => "worker threads of jobs",
+            Group::Display => "theme, colour and layout",
+            Group::Mouse => "the pointer and balloon help",
+            Group::Profiles => "named sets of overrides",
         }
     }
 }
@@ -318,9 +365,11 @@ pub const CONFIG_OPS: &[&str] = &["chat_open", "chat_script"];
 pub const CHAT_OPS: &[&str] = &["chat_open", "chat_script", "chat_load"];
 
 /// An op that takes one of these addresses a session that exists (a chat, an RL
-/// environment). Nothing is filled into it: the session's own configuration, a more
-/// specific link of the chain than any setting, is what holds there.
-pub const SESSION_ARGS: &[&str] = &["session_id", "env_id"];
+/// environment, a run). Nothing is filled into it: the session's own configuration, a more
+/// specific link of the chain than any setting, is what holds there. (A run: `run_retune
+/// {pace}` on a run must not be handed the variant of the settings, which would be a
+/// second change nobody asked for.)
+pub const SESSION_ARGS: &[&str] = &["session_id", "env_id", "run_id"];
 
 /// Settings that are not arguments: they configure the governor, the default thread count
 /// and the models root when the run starts, and a result lists the ones in force by key.
@@ -623,6 +672,19 @@ impl Def {
         self.headless() && !matches!(self.key, key::MEM_POLICY | key::MEM_HEADROOM_MB | key::MEM_SAFETY | key::MODELS_ROOT)
     }
 
+    /// Whether `settings_set {scope: "session"}` takes this key from a caller: a headless
+    /// one takes what [`Def::session_settable`] says; the user's own front end also sets
+    /// the settings of scope `this app` (a control of a view). Neither sets the memory
+    /// policy (`resources_policy`), the settings that configure the run when it starts,
+    /// or the profile in use (`settings_profile`) for the session.
+    pub fn session_settable_by(&self, interactive: bool) -> bool {
+        if interactive {
+            !matches!(self.key, key::MEM_POLICY | key::MEM_HEADROOM_MB | key::MEM_SAFETY | key::MODELS_ROOT | key::PROFILE)
+        } else {
+            self.session_settable()
+        }
+    }
+
     /// Checks a value against the type and range, and returns it in its stored form (a
     /// choice in its canonical spelling). The error names what is allowed.
     pub fn check(&self, v: &Value) -> std::result::Result<Value, String> {
@@ -850,14 +912,48 @@ impl Def {
         }
     }
 
+    /// The override order of the setting, the most specific first: the links that exist
+    /// for it (`order` of a row of `settings_get`). A setting has a session link when a
+    /// control of a view moves it (a row of the action table names it), or when it is the
+    /// memory policy.
+    pub fn order(&self) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        if let Some(flag) = self.flag {
+            v.push(format!("{flag} on the command line"));
+        }
+        if self.fill != Fill::None {
+            v.push("the call's argument".into());
+        }
+        if self.key == key::MEM_POLICY || crate::ui::ACTIONS.iter().any(|a| a.setting == Some(self.key)) {
+            v.push("the session".into());
+        }
+        if !self.env.is_empty() {
+            v.push(format!("the environment ({})", self.env.join(", ")));
+        }
+        if self.key != key::PROFILE {
+            v.push("a profile".into());
+        }
+        v.push("this saved value".into());
+        v.push("the built-in".into());
+        v
+    }
+
     /// The definition as `settings_get` and the documentation table give it.
     pub fn to_json(&self) -> Value {
         let (ty, extra) = match self.kind {
             Kind::Bool => ("boolean", json!({})),
             Kind::Number { min, max, step } => ("number", json!({"minimum": min, "maximum": max, "step": step})),
-            Kind::Int { min, max, .. } => ("integer", json!({"minimum": min, "maximum": max})),
-            Kind::Choice(cs) => ("choice", json!({"choices": cs.iter().map(|c| c.value).collect::<Vec<_>>()})),
-            Kind::WordOrInt { words, min, max, only, .. } => ("word_or_integer", json!({"words": words.iter().map(|c| c.value).collect::<Vec<_>>(), "minimum": min, "maximum": max, "only": only})),
+            // (`step` is how a stepper moves the value: a number, or "double" for a value
+            // that doubles and halves; `labels` are the choices as a list shows them)
+            Kind::Int { min, max, step } => (
+                "integer",
+                json!({"minimum": min, "maximum": max, "step": match step {
+                    IntStep::By(n) => json!(n),
+                    IntStep::Double => json!("double"),
+                }}),
+            ),
+            Kind::Choice(cs) => ("choice", json!({"choices": cs.iter().map(|c| c.value).collect::<Vec<_>>(), "labels": cs.iter().map(|c| c.label).collect::<Vec<_>>()})),
+            Kind::WordOrInt { words, min, max, only, step } => ("word_or_integer", json!({"words": words.iter().map(|c| c.value).collect::<Vec<_>>(), "minimum": min, "maximum": max, "only": only, "step": step})),
             Kind::Text => ("text", json!({})),
             Kind::Dir { words, place } => ("directory", json!({"words": words.iter().map(|c| c.value).collect::<Vec<_>>(), "default_place": place})),
             Kind::Paths => ("paths", json!({})),
@@ -929,10 +1025,10 @@ impl Source {
     }
 }
 
-/// Which front end a `Settings` value was loaded for.
+/// Which kind of front end a `Settings` value was loaded for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reader {
-    /// The TUI: reads every scope from the file.
+    /// The user's own front end (the TUI, the web UI): reads every scope from the file.
     App,
     /// The CLI or the MCP server: reads `shared` values from the file, `shared` and
     /// `profile` values from a profile, and never an `app` value.
@@ -1111,7 +1207,19 @@ pub struct Settings {
     /// Where a save goes. `None`: a save writes nothing.
     pub save_to: Option<PathBuf>,
     problems: Vec<Problem>,
+    /// What this run changed since it last read or wrote the file, which is all a save
+    /// lays over the file as it then is: keys of `values`, profiles by name, members of
+    /// `tui`.
+    dirty_values: BTreeSet<String>,
+    dirty_profiles: BTreeSet<String>,
+    dirty_tui: BTreeSet<String>,
+    /// Members of `tui` held for this run only ([`Settings::hold_state`]).
+    held_tui: BTreeSet<String>,
 }
+
+/// What the app remembers between runs: the members of the file's `tui` object besides
+/// the profile ([`Settings::state`]).
+pub const STATE_NAMES: &[&str] = &["last_view", "arena_slots", "browse_dir"];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -1144,6 +1252,10 @@ impl Settings {
             sha256: None,
             save_to: None,
             problems: Vec::new(),
+            dirty_values: BTreeSet::new(),
+            dirty_profiles: BTreeSet::new(),
+            dirty_tui: BTreeSet::new(),
+            held_tui: BTreeSet::new(),
         }
     }
 
@@ -1621,11 +1733,14 @@ impl Settings {
             return self.set_tui_profile(v.as_str());
         }
         self.session.remove(key);
-        self.kept.remove(key);
-        if v == d.default_value() {
-            self.saved.remove(key);
-        } else {
-            self.saved.insert(key.to_string(), v);
+        let changed = self.kept.remove(key).is_some()
+            | if v == d.default_value() {
+                self.saved.remove(key).is_some()
+            } else {
+                self.saved.insert(key.to_string(), v.clone()) != Some(v)
+            };
+        if changed {
+            self.dirty_values.insert(key.to_string());
         }
         Ok(())
     }
@@ -1691,11 +1806,13 @@ impl Settings {
             return Err(format!("there is a profile {name:?} already"));
         }
         self.profiles.insert(name.to_string(), Profile { extends, values: BTreeMap::new(), kept: Map::new() });
+        self.dirty_profiles.insert(name.to_string());
         Ok(())
     }
 
     pub fn profile_copy(&mut self, from: &str, to: &str) -> std::result::Result<(), String> {
         let src = self.profiles.get(from).cloned().ok_or_else(|| format!("no profile {from:?}"))?;
+        // (`profile_create` checks the name and marks the new profile as changed)
         self.profile_create(to, src.extends)?;
         self.profiles.insert(to.to_string(), src);
         Ok(())
@@ -1704,11 +1821,13 @@ impl Settings {
     pub fn profile_rename(&mut self, from: &str, to: &str) -> std::result::Result<(), String> {
         self.profile_copy(from, to)?;
         self.profiles.remove(from);
+        self.dirty_profiles.insert(from.to_string());
         if self.profile.as_deref() == Some(from) {
             self.profile = Some(to.to_string());
         }
         if self.tui.get("profile").and_then(|v| v.as_str()) == Some(from) {
             self.tui.insert("profile".into(), json!(to));
+            self.dirty_tui.insert("profile".into());
         }
         Ok(())
     }
@@ -1716,12 +1835,14 @@ impl Settings {
     /// Deletes a profile; one that is in use is no longer used.
     pub fn profile_delete(&mut self, name: &str) -> std::result::Result<(), String> {
         self.profiles.remove(name).ok_or_else(|| format!("no profile {name:?}"))?;
+        self.dirty_profiles.insert(name.to_string());
         if self.profile.as_deref() == Some(name) {
             self.profile = None;
             self.profile_source = Source::BuiltIn;
         }
         if self.tui.get("profile").and_then(|v| v.as_str()) == Some(name) {
             self.tui.insert("profile".into(), Value::Null);
+            self.dirty_tui.insert("profile".into());
         }
         Ok(())
     }
@@ -1736,17 +1857,23 @@ impl Settings {
         let p = self.profiles.get_mut(name).ok_or_else(|| format!("no profile {name:?}"))?;
         p.kept.remove(key);
         p.values.insert(key.to_string(), v);
+        self.dirty_profiles.insert(name.to_string());
         Ok(())
     }
 
     /// Removes a value from a profile; returns whether it was set.
     pub fn profile_unset(&mut self, name: &str, key: &str) -> std::result::Result<bool, String> {
         let p = self.profiles.get_mut(name).ok_or_else(|| format!("no profile {name:?}"))?;
-        Ok(p.values.remove(key).is_some())
+        let was = p.values.remove(key).is_some();
+        if was {
+            self.dirty_profiles.insert(name.to_string());
+        }
+        Ok(was)
     }
 
     pub fn profile_set_extends(&mut self, name: &str, extends: Extends) -> std::result::Result<(), String> {
         self.profiles.get_mut(name).ok_or_else(|| format!("no profile {name:?}"))?.extends = extends;
+        self.dirty_profiles.insert(name.to_string());
         Ok(())
     }
 
@@ -1767,7 +1894,10 @@ impl Settings {
     pub fn set_tui_profile(&mut self, name: Option<&str>) -> std::result::Result<(), String> {
         self.use_profile(name)?;
         self.profile_source = Source::Saved;
-        self.tui.insert("profile".into(), name.map(|n| json!(n)).unwrap_or(Value::Null));
+        let stored = name.map(|n| json!(n)).unwrap_or(Value::Null);
+        if self.tui.insert("profile".into(), stored.clone()) != Some(stored) {
+            self.dirty_tui.insert("profile".into());
+        }
         Ok(())
     }
 
@@ -1777,10 +1907,74 @@ impl Settings {
         self.tui.get(name)
     }
 
+    /// Remembers something between runs: it is written by the next save.
     pub fn set_state(&mut self, name: &str, value: Value) {
-        if name != "profile" {
-            self.tui.insert(name.to_string(), value);
+        if name == "profile" {
+            return;
         }
+        let held = self.held_tui.remove(name);
+        if (self.tui.insert(name.to_string(), value.clone()) != Some(value)) | held {
+            self.dirty_tui.insert(name.to_string());
+        }
+    }
+
+    /// Holds something for this run only: read back by [`Settings::state`], and not
+    /// written by a save unless [`Settings::set_state`] sets it later. (What the file
+    /// holds under that name stays as it is.)
+    pub fn hold_state(&mut self, name: &str, value: Value) {
+        if name == "profile" {
+            return;
+        }
+        if self.dirty_tui.contains(name) {
+            // a change that is waiting to be saved is not taken back
+            return self.set_state(name, value);
+        }
+        if self.tui.get(name) != Some(&value) {
+            self.tui.insert(name.to_string(), value);
+            self.held_tui.insert(name.to_string());
+        }
+    }
+
+    /// Everything the app remembers (the file's `tui` object without the profile).
+    pub fn states(&self) -> Map<String, Value> {
+        self.tui.iter().filter(|(k, _)| k.as_str() != "profile").map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    /// Whether this run changed anything a save would write.
+    pub fn is_dirty(&self) -> bool {
+        !(self.dirty_values.is_empty() && self.dirty_profiles.is_empty() && self.dirty_tui.is_empty())
+    }
+
+    /// What a new profile is made of ("from the values in force"): the shared and profile
+    /// settings as they are set now by the session, the profile in use or the file. Not
+    /// what the environment or the command line holds (a profile would carry one
+    /// machine's `--root` to the next), not a value nobody set, and not the app's own
+    /// settings (theme, mouse, the app's directories), which no profile replaces.
+    pub fn snapshot(&self) -> Vec<(&'static str, Value)> {
+        DEFS.iter()
+            .filter(|d| d.scope != Scope::App && d.key != key::PROFILE)
+            .filter_map(|d| self.explicit(d.key).map(|(v, src)| (d, v, src)))
+            .filter(|(d, v, src)| matches!(src, Source::Profile(_)) || *v != d.default_value())
+            .map(|(d, v, _)| (d.key, v))
+            .collect()
+    }
+
+    /// The directory in force for one of the app's own directory settings whose default
+    /// place is under the models root: the reports directory (`<root>/reports`) and the
+    /// flag ledger directory (`<root>/flags`). A front end sends it as the explicit
+    /// `out_dir` or `ledger` of a call, so that the call is the one any caller would make.
+    /// `None` for another key, and for a reader that does not read these settings (a
+    /// headless run never has a default place to write).
+    pub fn effective_dir(&self, key: &str, root: &Path) -> Option<PathBuf> {
+        if self.reader != Reader::App {
+            return None;
+        }
+        let place = match key {
+            key::REPORTS => "reports",
+            key::FLAGS => "flags",
+            _ => return None,
+        };
+        Some(self.path(key).unwrap_or_else(|| root.join(place)))
     }
 
     // ---- writing ----
@@ -1815,15 +2009,62 @@ impl Settings {
         text.into_bytes()
     }
 
-    /// Writes the file to the save target, through a temporary file beside it and a
-    /// rename. Without a target nothing is written and the answer is `Saved::NoTarget`.
+    /// Saves to the save target: what this run changed since it last read or wrote the
+    /// file is laid over the file as it is now ([`Settings::save_into`]), through a
+    /// temporary file beside it and a rename. Without a target nothing is written and the
+    /// answer is `Saved::NoTarget`.
     pub fn save(&mut self) -> Result<Saved> {
         let Some(path) = self.save_to.clone() else { return Ok(Saved::NoTarget) };
-        let bytes = self.file_bytes();
-        write_atomic(&path, &bytes)?;
-        self.sha256 = Some(crate::hash::sha256_hex(&bytes));
-        self.file = Some(path.clone());
+        self.save_into(&path)?;
         Ok(Saved::Written(path))
+    }
+
+    /// Saves into the settings file at `path` and returns the SHA-256 of what was written.
+    /// The file is read again first, and only what this run changed is laid over it: the
+    /// keys of `values` it set or reset, the profiles it made, changed or deleted (each
+    /// as a whole), the members of `tui` it set. Everything else in the file stays as
+    /// whoever wrote it last left it, so two writers do not undo each other. A file that
+    /// does not exist is made; one that can no longer be read as a settings file is an
+    /// error and is left as it is. The save target is not changed.
+    pub fn save_into(&mut self, path: &Path) -> Result<String> {
+        let mut disk = match Self::read(path, self.reader) {
+            Ok(Some(disk)) => disk,
+            Ok(None) => Self { reader: self.reader, ..Self::builtin() },
+            Err(e) => return Err(anyhow::anyhow!("not saved: {e:#}")),
+        };
+        for k in &self.dirty_values {
+            disk.kept.remove(k);
+            match self.saved.get(k) {
+                Some(v) => disk.saved.insert(k.clone(), v.clone()),
+                None => disk.saved.remove(k),
+            };
+        }
+        for name in &self.dirty_profiles {
+            match self.profiles.get(name) {
+                Some(p) => {
+                    disk.kept_profiles.remove(name);
+                    disk.profiles.insert(name.clone(), p.clone());
+                }
+                None => {
+                    disk.profiles.remove(name);
+                }
+            }
+        }
+        for member in &self.dirty_tui {
+            match self.tui.get(member) {
+                Some(v) => disk.tui.insert(member.clone(), v.clone()),
+                None => disk.tui.remove(member),
+            };
+        }
+        let bytes = disk.file_bytes();
+        write_atomic(path, &bytes)?;
+        self.dirty_values.clear();
+        self.dirty_profiles.clear();
+        self.dirty_tui.clear();
+        let sha = crate::hash::sha256_hex(&bytes);
+        self.sha256 = Some(sha.clone());
+        self.file = Some(path.to_path_buf());
+        Ok(sha)
     }
 
     /// Writes the file to an explicit path (atomically) and returns its SHA-256. The save
@@ -2303,6 +2544,101 @@ mod tests {
         let blocked = dir.join("copy.json").join("under-a-file.json");
         assert!(b.save_as(&blocked).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two writers of one file: each save reads the file again and lays over it only what
+    /// that writer changed, so neither undoes the other; what cannot be read any more is
+    /// not written over.
+    #[test]
+    fn a_save_lays_only_what_changed_over_the_file_as_it_is() {
+        let dir = temp("merge");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, FILE).unwrap();
+        let (mut a, mut b) = (Settings::load(&path, None).unwrap(), Settings::load(&path, None).unwrap());
+        assert!(!a.is_dirty());
+        a.set(key::TEMPERATURE, json!(1.2)).unwrap();
+        // (a value the file could not be read for is replaced by the one that is set)
+        a.set(key::TOP_P, json!(0.5)).unwrap();
+        a.profile_create("mine", Extends::Shared).unwrap();
+        a.set_state("last_view", json!("arena"));
+        assert!(a.is_dirty());
+        assert_eq!(a.save().unwrap(), Saved::Written(path.clone()));
+        assert!(!a.is_dirty());
+        // b read the file before a wrote it
+        b.set(key::THEME, json!("silver")).unwrap();
+        b.reset(key::SEED).unwrap();
+        b.profile_delete("strict").unwrap();
+        b.profile_set("agent-eval", key::SEED, json!(1)).unwrap();
+        b.set_tui_profile(Some("agent-eval")).unwrap();
+        b.hold_state("browse_dir", json!("held for this run"));
+        b.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["values"], json!({"sampling.temperature": 1.2, "sampling.top_p": 0.5, "display.theme": "silver", "memory.policy": "warn", "future.setting": [1, 2]}));
+        assert_eq!(v["profiles"].as_object().unwrap().keys().collect::<Vec<_>>(), ["agent-eval", "broken", "mine"]);
+        assert_eq!((&v["profiles"]["agent-eval"]["values"]["sampling.seed"], &v["profiles"]["mine"], &v["profiles"]["broken"]), (&json!(1), &json!({"extends": "shared", "values": {}}), &json!({"extends": "everything"})));
+        assert_eq!((&v["tui"], &v["written_by"]), (&json!({"profile": "agent-eval", "last_view": "arena"}), &json!("a later version")));
+        assert_eq!(b.sha256(), Some(crate::hash::sha256_hex(text.as_bytes()).as_str()));
+        // b itself does not notice what a saved until it reads the file again
+        assert_eq!((b.saved_value(key::TEMPERATURE), b.state("last_view")), (Some(&json!(0.3)), Some(&json!("chat"))));
+        // setting a thing to what it is changes nothing; holding a thing is not saving it
+        let mut c = Settings::load(&path, None).unwrap();
+        c.set(key::THEME, json!("silver")).unwrap();
+        c.set_state("last_view", json!("arena"));
+        c.set_tui_profile(Some("agent-eval")).unwrap();
+        c.hold_state("browse_dir", json!("somewhere"));
+        assert!(!c.is_dirty());
+        assert_eq!((c.state("browse_dir"), c.states().get("profile")), (Some(&json!("somewhere")), None));
+        // ... until it is to be remembered after all, also at the value it is held at
+        c.set_state("browse_dir", json!("somewhere"));
+        assert!(c.is_dirty());
+        // the file has become something else: an error, and it is left alone
+        std::fs::write(&path, "{ nope").unwrap();
+        let e = format!("{:#}", c.save().unwrap_err());
+        assert!(e.starts_with("not saved: ") && e.contains("not valid JSON") && e.contains("left as it is"), "{e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ nope");
+        assert!(c.is_dirty(), "what was not written is still to be written");
+        // the file is gone: it is made again, with what this writer has to say and no more
+        std::fs::remove_file(&path).unwrap();
+        c.save().unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v, json!({"schema": SCHEMA, "values": {}, "profiles": {}, "tui": {"browse_dir": "somewhere"}}));
+        // an explicit path is still the whole of what this value holds
+        let copy = dir.join("copy.json");
+        c.save_as(&copy).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&copy).unwrap()).unwrap();
+        assert_eq!((&v["values"]["display.theme"], &v["tui"]["last_view"], v["profiles"].as_object().map(|p| p.len())), (&json!("silver"), &json!("arena"), Some(3)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_profile_is_made_of_what_is_set_and_the_front_end_has_its_own_places() {
+        let mut s = Settings::parse(FILE, Reader::App).unwrap();
+        // saved shared and profile values that differ from the defaults; not the app's theme
+        assert_eq!(s.snapshot(), [(key::TEMPERATURE, json!(0.3)), (key::SEED, json!(7)), (key::MEM_POLICY, json!("warn"))]);
+        // the session counts, the environment and the command line do not
+        s.set_session(key::MAX_TOKENS, json!(64)).unwrap();
+        s.set_session(key::HEAT, json!(true)).unwrap();
+        s.outrank(key::MODELS_ROOT, json!("a/root"), Source::CommandLine);
+        s.capture_env(&|name| (name == "TACHIBANA_MEM_GUARD").then(|| "off".to_string()));
+        assert_eq!(s.snapshot(), [(key::TEMPERATURE, json!(0.3)), (key::MAX_TOKENS, json!(64)), (key::SEED, json!(7)), (key::MEM_POLICY, json!("warn"))]);
+        // under a profile: what it sets (also at a default), over what it extends
+        s.use_profile(Some("agent-eval")).unwrap();
+        assert_eq!(s.snapshot(), [(key::TEMPERATURE, json!(0.0)), (key::MAX_TOKENS, json!(64)), (key::SEED, json!(42)), (key::SEED_RANDOM, json!(false)), (key::THREADS, json!(4))]);
+        // the default places of the user's own front end are under the models root
+        let root = Path::new("the").join("root");
+        assert_eq!((s.effective_dir(key::REPORTS, &root), s.effective_dir(key::FLAGS, &root)), (Some(root.join("reports")), Some(root.join("flags"))));
+        s.set(key::FLAGS, json!("my/flags")).unwrap();
+        assert_eq!((s.effective_dir(key::FLAGS, &root), s.effective_dir(key::BROWSE, &root), s.effective_dir(key::THEME, &root)), (Some(PathBuf::from("my/flags")), None, None));
+        // a headless run has none: every place it writes is given to it
+        let h = Settings::parse(FILE, Reader::Headless).unwrap();
+        assert_eq!((h.effective_dir(key::REPORTS, &root), h.effective_dir(key::FLAGS, &root)), (None, None));
+        // who sets what for a session
+        let by = |k: &str| (def(k).unwrap().session_settable_by(false), def(k).unwrap().session_settable_by(true));
+        assert_eq!((by(key::TEMPERATURE), by(key::THEME), by(key::ARENA_LIMIT_MB)), ((true, true), (false, true), (false, true)));
+        for k in [key::MEM_POLICY, key::MEM_HEADROOM_MB, key::MEM_SAFETY, key::MODELS_ROOT, key::PROFILE] {
+            assert_eq!(by(k), (false, false), "{k}");
+        }
     }
 
     #[test]

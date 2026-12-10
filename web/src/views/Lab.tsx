@@ -1,0 +1,498 @@
+// Lab: operations (a panel below 900 px) / arguments with the jobs under them / result.
+// Every operation of the registry gets the same form, drawn from the tree `describe`
+// gives for it, and the same result view, drawn from the sections `result_view` makes of
+// what the operation returned. A sync operation is one call; a job op answers with its
+// job, which runs beside the others and is followed on its topic.
+
+import { useEffect, useState } from "react";
+import type { KeyboardEvent } from "react";
+import { isControl } from "../actions/focus";
+import { errorText } from "../bus/errors";
+import { GroupName, Item, List } from "../controls/List";
+import { Meter } from "../controls/Meter";
+import { Pane } from "../controls/Pane";
+import { Ruled } from "../controls/Ruled";
+import { TextButton } from "../controls/TextButton";
+import { tip } from "../controls/tip";
+import { Title } from "../controls/Title";
+import { ask } from "../dialogs/Ask";
+import { askMemoryGuard, refusalItems, refusalOf } from "../dialogs/MemoryGuard";
+import { ACTION, GUARD_DIALOG, LOCAL, OP, PANE, VIEW } from "../gen/ids";
+import type { OpName } from "../gen/ops";
+import { Compositor } from "../lab/Compositor";
+import type { WorkflowGraph } from "../lab/Compositor";
+import { browseField, formKey, FormView, RawForm, toggleRawField } from "../lab/Form";
+import { Notebook } from "../lab/Notebook";
+import type { NotebookDoc } from "../lab/Notebook";
+import { SchedulesPanel } from "../lab/SchedulesPanel";
+import type { ScheduleDraft } from "../lab/SchedulesPanel";
+import { FormError, load } from "../lab/draft";
+import { addSite, nextOfGroup, ResultBody, resultKey } from "../lab/Result";
+import { isLive, jobs } from "../store/jobs";
+import { argumentsOf, cancelCall, cancelJob, closeResult, followLab, formOf, lab, loadForm, loadFormFile, openJob, openResultFile, opKind, runCall, saveForm, selectOp, toggleRawAll, touch } from "../store/lab";
+import type { LabState } from "../store/lab";
+import { registerView, setViewShell, status, ui, useStore } from "../store/store";
+import { tables } from "../store/tables";
+import type { Describe, JobStatus, OpInfo } from "../types/common";
+import "../styles/views-table.css";
+import "../styles/views-compositor.css";
+
+// ---- the list of operations ----------------------------------------------------------------------
+
+/** The operations the list shows, in the order it shows them: by group, then registry order. */
+export function listed(d: Describe, state: Pick<LabState, "filter" | "group">): OpInfo[] {
+  const q = state.filter.trim().toLowerCase();
+  const out: OpInfo[] = [];
+  d.groups.forEach((_, g) => {
+    if (state.group !== null && state.group !== g) return;
+    for (const o of d.ops) if (o.group === g && (!q || o.name.includes(q))) out.push(o);
+  });
+  return out;
+}
+
+function focusSection(id: string): void {
+  document.querySelector<HTMLElement>(`section[data-pane="${id}"]`)?.focus();
+}
+
+function pick(op: OpName): void {
+  const d = tables.get();
+  void selectOp(op);
+  const summary = d?.ops.find((o) => o.name === op)?.summary;
+  if (summary) status(summary);
+}
+
+function moveOp(by: number): void {
+  const d = tables.get();
+  if (!d) return;
+  const list = listed(d, lab.get());
+  if (!list.length) return;
+  const at = list.findIndex((o) => o.name === lab.get().op);
+  const next = list[at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + by))];
+  if (next) pick(next.name);
+}
+
+function setFilter(text: string, group: number | null = null): void {
+  const d = tables.get();
+  lab.set((last) => ({ ...last, filter: text, group }));
+  if (!d) return;
+  const list = listed(d, lab.get());
+  const first = list[0];
+  if (first && !list.some((o) => o.name === lab.get().op)) void selectOp(first.name);
+}
+
+// ---- running, files --------------------------------------------------------------------------------
+
+async function run(force = false): Promise<void> {
+  const op = lab.get().op;
+  if (!op) return status("Pick an operation first.");
+  await loadForm(op);
+  let args: Record<string, unknown>;
+  try {
+    args = argumentsOf(op);
+  } catch (e) {
+    return status(`${op} was not run: ${e instanceof FormError ? e.message : errorText(e)}`, "error");
+  }
+  const outcome = await runCall(op, force ? { ...args, mem_guard: "off" } : args);
+  const refusal = refusalOf(outcome.refused);
+  if (!refusal) return;
+  // nothing was started: the dialog, with the governor's numbers
+  status(`${op} was not run: refused by the memory guard`, "warn");
+  askMemoryGuard({
+    kind: GUARD_DIALOG.lab,
+    lead: `${op} was not run.`,
+    text: refusal.message ?? "The memory guard refused this call.",
+    items: refusalItems(refusal, op),
+    retry: (again) => void run(again),
+    cancelled: `${op} cancelled: nothing was loaded`,
+    place: "for the lab",
+  });
+}
+
+/** Stop: the call of this page that has waited longest for its answer is cancelled. */
+function stop(): void {
+  const first = lab.get().calls[0];
+  if (first) cancelCall(first.callId);
+}
+
+function askPath(title: string, verb: string, text: string, done: (path: string) => void): void {
+  ask({ title, label: "file", verb, path: { files: true }, text, done });
+}
+
+function save(): void {
+  const op = lab.get().op;
+  if (!op) return status("Pick an operation first.");
+  askPath("Save the form", "Save", "The arguments of the form are written to this file, and nowhere else.", (path) => void saveForm(op, path));
+}
+
+// ---- what the shell is told, and what it acts through ------------------------------------------
+
+function report(): void {
+  const l = lab.get();
+  const list = jobs.get();
+  const live = list.filter(isLive).length;
+  const done = list.filter((j) => j.state === "done").length;
+  const calling = l.calls.length;
+  setViewShell(VIEW.lab, {
+    // (only a call that blocks makes the button Stop: jobs run side by side with a new Run)
+    running: calling > 0,
+    canRun: l.op !== "",
+    info: live + calling ? `${live + calling} running` : done ? `${done} done` : list.length ? `${list.length} job${list.length === 1 ? "" : "s"}` : "no jobs",
+    readout: calling ? `${l.calls[0]?.op ?? ""}   waiting for its answer` : "",
+  });
+}
+
+/** The rows of the jobs pane: this page's calls in flight, then the jobs, newest first. */
+function jobRows(l: LabState, list: JobStatus[]): { id: string; call: boolean }[] {
+  return [...l.calls.map((c) => ({ id: c.callId, call: true })), ...[...list].reverse().map((j) => ({ id: j.job_id, call: false }))];
+}
+
+function onKey(key: string, e: Event): boolean {
+  const pane = ui.get().pane;
+  const l = lab.get();
+  if ((key === "Enter" || key === "Space") && isControl(e.target)) return false;
+  if (pane === PANE.normal) {
+    if (key === "Down" || key === "Up") return (moveOp(key === "Down" ? 1 : -1), true);
+    if (key === "Enter") return (focusSection(PANE.form), true);
+    if (key === "Esc" && (l.filter || l.group !== null)) return (setFilter(""), true);
+    if (/^[a-z_]$/i.test(key)) {
+      setFilter(l.filter + key.toLowerCase());
+      document.querySelector<HTMLElement>(`[data-pane="${PANE.normal}"] input`)?.focus();
+      return true;
+    }
+    return false;
+  }
+  if (pane === PANE.form) return l.op ? formKey(l.op, key) : false;
+  if (pane === PANE.jobs) {
+    const rows = jobRows(l, jobs.get());
+    const at = Math.max(0, rows.findIndex((r) => r.id === l.jobAt));
+    const row = rows[at];
+    if (key === "Down" || key === "Up") {
+      const next = rows[Math.max(0, Math.min(rows.length - 1, at + (key === "Down" ? 1 : -1)))];
+      if (next) lab.set((last) => ({ ...last, jobAt: next.id }));
+      return true;
+    }
+    if (!row) return false;
+    if (key === "Enter") return (row.call ? status("This call has not answered yet.") : openJob(row.id), true);
+    if (key === "c" || key === "Del") return (row.call ? cancelCall(row.id) : cancelJob(row.id), true);
+    return false;
+  }
+  if (pane === PANE.result) {
+    if (key === "x" && l.shown) return (closeResult(), status("result closed"), true);
+    return resultKey(key);
+  }
+  return false;
+}
+
+/** What the shell asks the Lab to open on: an operation with fields filled, or a group. */
+function openRequest(request: { op?: OpName; group?: number; fill: Record<string, string> }): void {
+  const d = tables.get();
+  if (request.op) {
+    const op = request.op;
+    lab.set((last) => ({ ...last, filter: "", group: null }));
+    void selectOp(op).then((form) => {
+      const filled: string[] = [];
+      for (const [key, value] of Object.entries(request.fill)) {
+        const field = form?.root?.children.find((c) => c.key === key);
+        if (!field) continue;
+        load(field, value);
+        filled.push(`${key} is ${value}`);
+      }
+      touch();
+      focusSection(PANE.form);
+      status(`${op}: ${filled.length ? `${filled.join(", ")}. ` : ""}Run op runs it.`);
+    });
+  } else if (request.group !== undefined && d) {
+    setFilter("", request.group);
+    focusSection(PANE.normal);
+    status(`the ${d.groups[request.group] ?? ""} operations: typing or Esc shows every operation again`);
+  }
+}
+
+let seen = 0;
+function watchRequests(): void {
+  const request = ui.get().lab;
+  if (!request || request.n === seen || !tables.get()) return;
+  seen = request.n;
+  openRequest(request);
+}
+
+/** Back to a view that has shown nothing (tests). */
+export function resetLabView(): void {
+  seen = 0;
+}
+
+registerView(VIEW.lab, {
+  run: () => void run(),
+  stop,
+  locals: {
+    [LOCAL.lab_form_save]: save,
+    [LOCAL.lab_form_load]: () => askPath("Load a form", "Load", "A form file: the operation it names is put into the form, with its arguments.", (path) => void loadFormFile(path)),
+    [LOCAL.lab_form_raw]: () => lab.get().op && toggleRawField(lab.get().op as OpName),
+    [LOCAL.lab_form_raw_all]: () => lab.get().op && toggleRawAll(lab.get().op as OpName),
+    [LOCAL.lab_result_open]: () => askPath("Open a result file", "Open", "A result file, or a job directory that holds result.json.", (path) => void openResultFile(path)),
+    [LOCAL.lab_form_browse]: () => lab.get().op && browseField(lab.get().op as OpName),
+    [LOCAL.lab_sweep_precision]: () => {
+      const { shown, tab } = lab.get();
+      if (shown) nextOfGroup(shown, tab);
+    },
+    [LOCAL.lab_projection_site]: () => {
+      const { shown } = lab.get();
+      if (shown) addSite(shown);
+      else status("No result is on show.");
+    },
+  },
+  onKey,
+});
+followLab();
+lab.subscribe(report);
+jobs.subscribe(report);
+ui.subscribe(watchRequests);
+tables.subscribe(watchRequests);
+
+// ---- drawing ------------------------------------------------------------------------------------------
+
+function Operations({ d, l }: { d: Describe; l: LabState }) {
+  const list = listed(d, l);
+  const filterKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      moveOp(e.key === "ArrowDown" ? 1 : -1);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      focusSection(PANE.form);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setFilter("");
+      focusSection(PANE.normal);
+    }
+  };
+  let last = -1;
+  return (
+    <Pane id={PANE.normal} grow label="Operations" tip={tip.text("Operations", "Every operation of the registry, by group. Type to filter by name. Enter goes to the arguments of the highlighted one.")}>
+      <Title name="Operations" meta={list.length === d.ops.length ? String(d.ops.length) : `${list.length} of ${d.ops.length}`} />
+      <div className="filter-row">
+        <input className="field ui" type="text" spellCheck={false} placeholder="type to filter" aria-label="Filter the operations by name" value={l.filter} onChange={(e) => setFilter(e.target.value)} onKeyDown={filterKey} />
+      </div>
+      {l.group === null ? null : (
+        <p className="pad muted">
+          only <b>{d.groups[l.group]}</b>
+          {"   Esc shows every operation"}
+        </p>
+      )}
+      <List label="Operations">
+        {list.map((o) => {
+          const head = o.group !== last;
+          last = o.group;
+          return (
+            <div key={o.name} role="presentation">
+              {head ? <GroupName>{d.groups[o.group]}</GroupName> : null}
+              <Item indent selected={o.name === l.op} tip={tip.op(o.name)} onSelect={() => pick(o.name)} onOpen={() => (pick(o.name), focusSection(PANE.form))}>
+                <span className="mono cut">{o.name}</span>
+                <span className="muted">{o.kind === "job" ? "job" : ""}</span>
+              </Item>
+            </div>
+          );
+        })}
+        {list.length === 0 ? <p className="empty">{`No operation has ${l.filter.trim()} in its name.`}</p> : null}
+      </List>
+    </Pane>
+  );
+}
+
+function Jobs({ l, list }: { l: LabState; list: JobStatus[] }) {
+  const rows = jobRows(l, list);
+  const live = list.filter(isLive).length + l.calls.length;
+  const at = rows.find((r) => r.id === l.jobAt)?.id ?? rows[0]?.id;
+  const kind = l.op ? opKind(l.op) : undefined;
+  return (
+    <Pane id={PANE.jobs} className="jobs-pane" label="Jobs" tip={tip.text("Jobs", "The operations that run as jobs, newest first, and this page's calls that have not answered. Enter opens a job's result, c cancels.")}>
+      <Ruled name="Jobs" meta={live ? `${live} running` : rows.length ? "none running" : "none"} />
+      <div className="list scroll" role="listbox" aria-label="Jobs">
+        {rows.length === 0 ? <p className="empty">{kind === "job" ? `${l.op} runs here as a job, beside the others.` : `${l.op || "The operation"} returns at once. Operations marked job run here, side by side.`}</p> : null}
+        {rows.map((row) => {
+          const call = row.call ? l.calls.find((c) => c.callId === row.id) : undefined;
+          const job = row.call ? undefined : list.find((j) => j.job_id === row.id);
+          const waits = (job as { waiting_on?: string } | undefined)?.waiting_on;
+          const state = call ? "calling" : waits && job?.state === "queued" ? `waits for ${waits}` : (job?.state ?? "");
+          const p = job?.progress;
+          return (
+            <Item key={row.id} className="prop job" selected={row.id === at} tip={tip.text(row.id, call ? "A call of this page that has not answered yet." : (job?.error ?? `${job?.op ?? ""}: ${state}`))} onSelect={() => lab.set((last) => ({ ...last, jobAt: row.id }))} onOpen={() => (row.call ? undefined : openJob(row.id))}>
+              <span className="mono cut">{call?.op ?? job?.op}</span>
+              <Meter label={<span className={job?.state === "done" ? "good" : job?.state === "failed" ? "error-text" : undefined}>{state}</span>} fraction={job?.state === "done" ? 1 : p && p.total > 0 ? p.done / p.total : 0} value={p && p.total > 0 ? `${p.done}/${p.total}` : ""} text={`${state} ${p?.label ?? ""}`} />
+              <span className="muted cut">{p?.label ?? ""}</span>
+              <TextButton className="small" label={`Cancel ${row.id}`} disabled={job ? !isLive(job) : false} onPress={() => (row.call ? cancelCall(row.id) : cancelJob(row.id))}>
+                ×
+              </TextButton>
+            </Item>
+          );
+        })}
+      </div>
+    </Pane>
+  );
+}
+
+const INITIAL_GRAPH: WorkflowGraph = {
+  id: "custom-lab-dag",
+  name: "Custom Interp Pipeline",
+  description: "Drag nodes and click-drag wires from right sockets to left sockets to shuttle data.",
+  nodes: [
+    { id: "in_1", label: "Model & Prompt", kind: "input", arguments: { model: "tiny-dense", prompt: "Present day, present time." }, position: { x: 40, y: 120 } },
+    { id: "tok_1", label: "Tokenize", kind: "op", op: OP.tokenize, node: "local", arguments: { bos: true }, position: { x: 320, y: 60 } },
+    { id: "gen_1", label: "Generate", kind: "op", op: OP.generate, node: "local", arguments: { max_new: 16, seed: 42 }, position: { x: 320, y: 190 } },
+    { id: "out_1", label: "Lab Artifact", kind: "output", arguments: { name: "lab_bundle" }, position: { x: 610, y: 120 } },
+  ],
+  edges: [
+    { id: "e1", from_node: "in_1", from_path: "prompt", to_node: "tok_1", to_arg: "text" },
+    { id: "e2", from_node: "in_1", from_path: "model", to_node: "gen_1", to_arg: "model" },
+    { id: "e3", from_node: "in_1", from_path: "prompt", to_node: "gen_1", to_arg: "prompt" },
+    { id: "e4", from_node: "gen_1", from_path: "text", to_node: "out_1", to_arg: "text" },
+    { id: "e5", from_node: "tok_1", from_path: "ids", to_node: "out_1", to_arg: "ids" },
+  ],
+};
+
+const INITIAL_NOTEBOOK: NotebookDoc = {
+  id: "lab-notebook",
+  name: "Interactive Interpretability Notebook",
+  cells: [
+    {
+      id: "c1",
+      kind: "code",
+      source: "# TachibanaScript — stateful Jupyter-style cell\nlet model = \"tiny-dense\"\nlet prompt = \"Present day, present time.\"\nlet tok = @tokenize(text: prompt, bos: true)\nemit(\"Tokens: ${len(tok.ids)}\")",
+    },
+    {
+      id: "c2",
+      kind: "code",
+      source: "# Reuse variables from Cell 1 and archive an artifact\nlet gen = @generate(model: model, prompt: prompt, max_new: 16, seed: 42)\nemit(gen.text)\nartifact(\"notebook_gen\", {model: model, text: gen.text})",
+    },
+  ],
+};
+
+type LabMode = "form" | "compositor" | "notebook" | "schedules";
+
+export function Lab() {
+  const d = useStore(tables);
+  const l = useStore(lab);
+  const list = useStore(jobs);
+  const [mode, setMode] = useState<LabMode>("form");
+  const [graph, setGraph] = useState<WorkflowGraph>(INITIAL_GRAPH);
+  const [notebook, setNotebook] = useState<NotebookDoc>(INITIAL_NOTEBOOK);
+  const [schedDraft, setSchedDraft] = useState<ScheduleDraft | null>(null);
+  // the Lab opens on its first operation, and reads that form
+  useEffect(() => {
+    const first = d?.ops[0]?.name;
+    if (!lab.get().op && first) void selectOp(first);
+    watchRequests();
+  }, [d]);
+  if (!d) return null;
+
+  const op = l.op;
+  const info = d.ops.find((o) => o.name === op);
+  const form = op ? formOf(op, l) : undefined;
+  const shown = l.shown;
+  const resultKeys = (e: KeyboardEvent<HTMLElement>) => {
+    // (Backspace is no key of the action table: the pane takes it itself)
+    if (e.key !== "Backspace" || !shown || l.tab < 0 || !shown.view.sections[l.tab]?.child) return;
+    e.preventDefault();
+    lab.set((last) => ({ ...last, tab: last.tab - 1 }));
+  };
+
+  return (
+    <div className="lab-studio-wrap">
+      <div className="lab-modebar">
+        <div className="lab-mode-tabs" role="group" aria-label="Lab mode">
+          <button type="button" aria-pressed={mode === "form"} className={`lab-mode-tab${mode === "form" ? " active" : ""}`} onClick={() => setMode("form")}>
+            Form
+          </button>
+          <button type="button" aria-pressed={mode === "compositor"} className={`lab-mode-tab${mode === "compositor" ? " active" : ""}`} onClick={() => setMode("compositor")}>
+            Compositor (DAG)
+          </button>
+          <button type="button" aria-pressed={mode === "notebook"} className={`lab-mode-tab${mode === "notebook" ? " active" : ""}`} onClick={() => setMode("notebook")}>
+            Notebook (Script)
+          </button>
+          <button type="button" aria-pressed={mode === "schedules"} className={`lab-mode-tab${mode === "schedules" ? " active" : ""}`} onClick={() => setMode("schedules")}>
+            Schedules &amp; Timers
+          </button>
+        </div>
+        <span className="plat-sub">
+          {mode === "form" && `${d.ops.length} operations`}
+          {mode === "compositor" && "Visual Node-Graph DAG · drag wires to shuttle data"}
+          {mode === "notebook" && "TachibanaScript Jupyter Kernel · bi-directional DAG compiler"}
+          {mode === "schedules" && "Cron / Interval / One-Shot Workflow & Script Timers"}
+        </span>
+      </div>
+
+      {mode === "form" && (
+        <div className="lab-classic-grid">
+          <div className="col lab-ops">
+            <Operations d={d} l={l} />
+          </div>
+          <div className="col lab-args">
+            <Pane id={PANE.form} first grow label="Arguments">
+              <Title
+                name="Arguments"
+                meta={
+                  <>
+                    <span className="mono">{op}</span>
+                    <span className="cut">{info ? (info.kind === "job" ? "runs as a job" : "returns at once") : ""}</span>
+                  </>
+                }
+                actions={
+                  <TextButton className="only-narrow" tip={tip.action(ACTION.lab_ops)} onPress={() => focusSection(PANE.normal)}>
+                    operations
+                  </TextButton>
+                }
+              />
+              {op ? form?.rawAll ? <RawForm op={op} /> : <FormView op={op} /> : <p className="empty">Pick an operation.</p>}
+            </Pane>
+            <Jobs l={l} list={list} />
+          </div>
+          <div className="col lab-result">
+            <Pane id={PANE.result} grow label="Result" onKeyDown={resultKeys} tip={tip.text("Result", "What the operation returned. The summary rounds numbers for reading; json keeps every digit; the other tabs are the sections the result has.")}>
+              <Title name="Result" meta={shown ? <span className="mono">{shown.view.op ?? ""}</span> : undefined} actions={shown ? <span className="faint mono cut">{shown.view.title}</span> : undefined} />
+              {shown ? <ResultBody shown={shown} tab={l.tab} /> : <p className="empty">Run the op to see its result here.</p>}
+            </Pane>
+          </div>
+        </div>
+      )}
+
+      {mode === "compositor" && (
+        <Compositor
+          graph={graph}
+          onChangeGraph={setGraph}
+          onOpenScript={(source) => {
+            setNotebook({
+              id: `${graph.id}-nb`,
+              name: `${graph.name} (Script)`,
+              cells: [{ id: "c1", kind: "code", source }],
+            });
+            setMode("notebook");
+          }}
+          onScheduleWorkflow={(wf) => {
+            setSchedDraft({ name: wf.name, kind: "workflow", workflow: wf });
+            setMode("schedules");
+          }}
+        />
+      )}
+
+      {mode === "notebook" && (
+        <Notebook
+          doc={notebook}
+          onChangeDoc={setNotebook}
+          onOpenGraph={(wf) => {
+            setGraph(wf);
+            setMode("compositor");
+          }}
+          onScheduleScript={(source, name) => {
+            setSchedDraft({ name, kind: "script", scriptSource: source });
+            setMode("schedules");
+          }}
+        />
+      )}
+
+      {mode === "schedules" && <SchedulesPanel draft={schedDraft} onClearDraft={() => setSchedDraft(null)} />}
+    </div>
+  );
+}

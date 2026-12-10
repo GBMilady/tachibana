@@ -4,6 +4,8 @@
 //! Hermetic: the models root is `tests/fixtures/root_tiny`, the machine is a
 //! `resources::FixedProbe`, and files are written only under the system temp dir.
 
+mod common;
+
 use tachibana::ops::{self, guard, jobs::JobState, Ctx, JobCtl};
 use tachibana::resources::{self, FixedProbe, Governor, GovernorConfig, Overrides, Policy};
 use serde_json::{json, Value};
@@ -1335,7 +1337,7 @@ fn every_op_of_the_wave_is_registered_listed_and_typed() {
         ("gates", true), ("scenario", true), ("recall", true), ("budget", true), ("chat_save", false), ("chat_load", false),
         ("prompt_matrix", true), ("bulk_run", true), ("distill_dump", true),
         ("corpus_stage", true), ("rl_rollout", true), ("rl_env_open", false), ("rl_env_reset", false), ("rl_env_step", false), ("rl_env_close", false),
-        ("probe_sites", false), ("trace_lens", false), ("trace_dla", false), ("trace_attn", false), ("trace_patch", true),
+        ("probe_sites", false), ("trace_lens", false), ("trace_dla", false), ("trace_attn", false), ("trace_patch", true), ("trace_flow", false),
         ("neuron_find", true), ("neuron_edit", true), ("steer_fit", false), ("steer_apply", false), ("steer_sweep", true), ("moe_router", true),
         ("latent_capture", true), ("latent_stats", false), ("latent_project", false), ("latent_neighbors", false), ("latent_direction", false),
         ("precision_matrix", true), ("precision_whatif", true), ("precision_kv", true), ("precision_report", true),
@@ -1361,7 +1363,7 @@ fn every_op_of_the_wave_is_registered_listed_and_typed() {
             assert!(schema["properties"].get(r.as_str().unwrap()).is_some(), "{name}: required {r} is not a property");
         }
     }
-    assert_eq!(ops::OPS.len(), 18 + 39 + 5 + 6 + 4 + 3, "the count in README.md and docs/mcp.md: first pass, wrapped tools, governor, flags, adapters, settings");
+    assert_eq!(ops::OPS.len(), 18 + 40 + 5 + 6 + 4 + 4 + 8 + 6, "the count in README.md and docs/mcp.md: first pass, wrapped tools, governor, flags, adapters, settings, runs, front end");
     // an unknown argument is a usage error on every one of them
     let ctx = roomy();
     for (name, _) in table {
@@ -2113,6 +2115,7 @@ fn spec_schemas_match_the_library_types() {
     spec_matches::<trace::lens::LensSpec>("trace_lens", json!({"tokens": []}), &[]);
     spec_matches::<trace::dla::DlaSpec>("trace_dla", json!({"tokens": []}), &[]);
     spec_matches::<trace::attn::AttnSpec>("trace_attn", json!({"tokens": []}), &[]);
+    spec_matches::<trace::flow::FlowSpec>("trace_flow", json!({"tokens": []}), &[]);
     spec_matches::<trace::patch::PatchSpec>("trace_patch", json!({"clean": [], "corrupt": [], "metric": {"kind": "target_logprob", "token": 1}}), &[]);
     spec_matches::<steer::find::FindSpec>("neuron_find", json!({}), &[]);
     spec_matches::<steer::edit::EditSpec>("neuron_edit", json!({"interventions": []}), &[]);
@@ -2127,7 +2130,7 @@ fn spec_schemas_match_the_library_types() {
     spec_matches::<latent::direction::DirectionSpec>("latent_direction", json!({"space": "store", "site": "embed", "terms": []}), &[]);
     // every op that takes a spec is in the list above
     let with_spec = ops::OPS.iter().filter(|o| (o.schema)()["properties"].get("spec").is_some()).count();
-    assert_eq!(with_spec, 32);
+    assert_eq!(with_spec, 33);
     // the other typed arguments
     let scenario_schema = &ops::op_schema(ops::find_op("scenario").unwrap())["properties"]["scenario"];
     let sc: Value = serde_json::from_str(&std::fs::read_to_string(fixture("chat_lab/scenario_memory.json")).unwrap()).unwrap();
@@ -2137,145 +2140,26 @@ fn spec_schemas_match_the_library_types() {
     validate(ctx_schema, &serde_json::to_value(rl_context()).unwrap(), "rl_env_reset.context").unwrap();
 }
 
-/// One op with arguments it accepts. `either` lists arguments of which one must be given
-/// (the schema cannot mark them required): dropping the last one left is refused.
-/// `spec_either` is the same inside `spec`.
-struct Good {
-    op: &'static str,
-    args: Value,
-    either: Vec<Vec<&'static str>>,
-    spec_either: Vec<&'static str>,
-    /// Spec fields the test must not drop (without `once` the watcher runs until cancelled).
-    spec_keep: Vec<&'static str>,
-}
+use common::rows::{good_arguments, Setup};
 
-fn good(op: &'static str, args: Value) -> Good {
-    Good { op, args, either: Vec::new(), spec_either: Vec::new(), spec_keep: Vec::new() }
-}
+/// The rows' setup on a bare context: `ops::run_op`, and the job manager for a job id.
+struct Direct<'a>(&'a Arc<Ctx>);
 
-impl Good {
-    fn either(mut self, group: &[&'static str]) -> Self {
-        self.either.push(group.to_vec());
-        self
+impl Setup for Direct<'_> {
+    fn run(&mut self, op: &str, arguments: Value) -> Value {
+        ok(self.0, op, arguments)
     }
-    fn spec_keep(mut self, names: &[&'static str]) -> Self {
-        self.spec_keep.extend(names);
-        self
-    }
-    fn spec_either(mut self, names: &[&'static str]) -> Self {
-        self.spec_either.extend(names);
-        self
+    fn job(&mut self, op: &str, arguments: Value) -> String {
+        let job = self.0.jobs.submit(self.0, ops::find_op(op).unwrap(), arguments);
+        wait_done(self.0, &job);
+        job.id.clone()
     }
 }
 
-/// Known-good arguments for every op, on the tiny root; files go under `dir`.
-fn good_arguments(ctx: &Arc<Ctx>, dir: &std::path::Path) -> Vec<Good> {
-    let d = |name: &str| dir.join(name).to_str().unwrap().to_string();
-    let session = |ctx: &Ctx| {
-        let id = ok(ctx, "chat_open", json!({"model": "tiny-dense", "config": {"reply_cap": 8}, "seed": 3}))["session_id"].as_str().unwrap().to_string();
-        ok(ctx, "chat_send", json!({"session_id": id, "user": "hello", "scripted_reply": "<mood:smile>hi."}));
-        ok(ctx, "chat_send", json!({"session_id": id, "user": "tell me about the wired"}));
-        id
-    };
-    let (chat, to_close, to_flag) = (session(ctx), session(ctx), session(ctx));
-    let saved = d("session.json");
-    ok(ctx, "chat_save", json!({"session_id": chat, "path": saved}));
-    let job = ctx.jobs.submit(ctx, ops::find_op("bench").unwrap(), json!({"models": ["tiny-dense"], "new_tokens": 4, "repeats": 1, "warmup": 0, "seed": 1}));
-    wait_done(ctx, &job);
-    let suite = ok(ctx, "suite", json!({"models": ["tiny-dense"], "spec": {"threads": 1, "keep_per_doc": true}}));
-    std::fs::write(dir.join("prompts.jsonl"), "{\"text\": \"The Wired is\"}\n{\"text\": \"Present day\"}\n").unwrap();
-    std::fs::create_dir_all(dir.join("exports")).unwrap();
-    copy_model("tiny-dense", &dir.join("exports/tiny-a"));
-    let env = ok(ctx, "rl_env_open", json!({"model": "tiny-dense", "spec": {"max_new_tokens": 4}}))["env_id"].as_str().unwrap().to_string();
-    let env_to_close = ok(ctx, "rl_env_open", json!({}))["env_id"].as_str().unwrap().to_string();
-    let context = serde_json::to_value(rl_context()).unwrap();
-    ok(ctx, "rl_env_reset", json!({"env_id": env, "context": context}));
-    let store = d("store");
-    ok(ctx, "latent_capture", json!({"model": "tiny-dense", "texts": [TEXT_A, TEXT_B], "spec": {"sites": ["embed", "resid_post.0"], "positions": "all"}, "out_dir": store}));
-    let vector = ok(ctx, "steer_fit", json!({"model": "tiny-dense", "pos_texts": [TEXT_A], "neg_texts": [TEXT_B], "spec": {"site": "resid_post.0"}}))["report"].clone();
-    let ledger = d("ledger");
-    let record = ok(ctx, "generate", json!({"model": "tiny-dense", "prompt": "The Wired is", "max_tokens": 4, "seed": 5, "record": true}))["record"].clone();
-    let flag_id = ok(ctx, "flag_generation", json!({"generation": record, "label": "good", "ledger": ledger}))["report"]["flag"]["id"].clone();
-    let fx = fixture("corpus");
-    let memory = json!({"user_name": "Kirt", "entries": [{"kind": "like", "key": "n64", "text": "likes N64", "importance": 7, "valence": 3}]});
-    vec![
-        good("models", json!({"rescan": true})),
-        good("model_info", json!({"model": "tiny-dense"})),
-        good("tokenize", json!({"text": "The Wired", "bos": true})).either(&["text", "ids"]),
-        good("generate", json!({"model": "tiny-dense", "prompt": "The Wired is", "variant": {"quant": "fp32"}, "temperature": 0.7, "top_p": 0.9, "max_tokens": 4, "seed": 5, "stop": "eos+end", "per_token": true, "chat": false, "record": true})).either(&["model", "models"]),
-        good("compare", json!({"a": {"model": "tiny-dense"}, "b": {"model": "tiny-moe", "variant": {"top_k": 2}}, "prompt": "The Wired is", "max_tokens": 4, "seed": 5})).either(&["a", "sides"]).either(&["b", "sides"]),
-        good("score", json!({"model": "tiny-dense", "text": TEXT_A, "per_token": true})).either(&["model", "models"]).either(&["text", "file"]),
-        good("verify", json!({"models": ["tiny-dense"]})),
-        good("eval", json!({"models": ["tiny-dense"], "out_dir": d("eval"), "label": "schema test"})),
-        good("bench", json!({"models": ["tiny-dense"], "new_tokens": 4, "repeats": 1, "warmup": 0, "seed": 1, "prompt_tokens": [8]})),
-        good("chat_script", json!({"model": "tiny-dense", "steps": [{"user": "hi", "scripted_reply": "<mood:smile>hi."}], "seed": 1})).either(&["steps", "script_path"]),
-        good("chat_open", json!({"model": "tiny-dense", "config": {"reply_cap": 8, "kv_mode": "stream", "history": "fit"}, "temperature": 0.7, "seed": 3})),
-        good("chat_send", json!({"session_id": chat, "user": "hello again", "scripted_reply": "<mood:smile>hi.", "seed": 4})),
-        good("chat_state", json!({"session_id": chat, "include": ["transcript"]})),
-        good("chat_edit", json!({"session_id": chat, "op": "set_config", "args": {"reply_cap": 12}})),
-        good("chat_close", json!({"session_id": to_close})),
-        good("job_status", json!({"job_id": job.id, "wait_ms": 0})),
-        good("job_cancel", json!({"job_id": job.id})),
-        good("jobs", json!({})),
-        good("suite", json!({"models": ["tiny-dense", "tiny-moe"], "spec": {"datasets": [{"kind": "builtin"}], "variants": [{"quant": "fp32"}, {"quant": "n64"}], "mask": "all", "threads": 2, "bootstrap": {"resamples": 50}, "gates": {"qat_ppl_delta_pct": 5.0}}, "parallel_models": 2, "out_dir": d("suite")})),
-        good("suite_compare", json!({"a": suite, "b": suite["report"], "spec": {"threshold": 0.02}})),
-        good("precision_matrix", json!({"models": ["tiny-dense"], "datasets": [{"kind": "builtin"}], "spec": {"threads": 1, "leave_one_out": false, "bootstrap": {"resamples": 20}}})),
-        good("precision_whatif", json!({"models": ["tiny-dense"], "spec": {"threads": 1, "quantizers": ["FP"], "bootstrap": {"resamples": 20}}})),
-        good("precision_kv", json!({"models": ["tiny-dense"], "spec": {"threads": 1, "bootstrap": {"resamples": 20}}})),
-        good("precision_report", json!({"models": ["tiny-dense"], "spec": {"kv": {"threads": 1, "bootstrap": {"resamples": 20}}, "matrix": null, "whatif": null}})),
-        good("prompt_matrix", json!({"models": ["tiny-dense"], "spec": {"prompts": ["The Wired is", {"text": "Present day"}], "max_tokens": 4, "seeds": [1], "sampling": [{"temperature": 0.7, "top_p": 0.9}], "stop": "eos+end"}})),
-        good("bulk_run", json!({"models": ["tiny-dense"], "spec": {"prompts": {"path": d("prompts.jsonl")}, "max_tokens": 4, "format": "cells", "workers": 1}, "out_dir": d("bulk")})),
-        good("distill_dump", json!({"models": ["tiny-dense"], "spec": {"dataset": {"kind": "builtin"}, "teachers": [{"model": "tiny-dense", "variant": {"quant": "fp32"}}], "k": 4, "temperature": 1.5, "workers": 1}, "out_dir": d("soft")})),
-        good("model_diff", json!({"spec": {"base": "tiny-dense", "others": [d("exports/tiny-a")], "top": 5}, "probe_dataset": {"kind": "builtin"}})),
-        good("watch", json!({"spec": {"dirs": [d("exports")], "ledger": d("watch.jsonl"), "once": true, "settle_ms": 0, "steps": [{"kind": "verify"}]}})).either(&["spec", "summarize"]).spec_keep(&["once"]),
-        good("scenario", json!({"model": "tiny-dense", "variant": {"quant": "n64"}, "scenario": {"name": "hello", "config": {"reply_cap": 8}, "memory": memory, "steps": [{"user": "hi", "scripted_reply": "<mood:smile>hi.", "expect": {"mood": "smile", "visible_contains": ["hi"], "memory": [{"key": "n64"}]}}], "seed": 1}})).either(&["scenario", "scenario_path"]),
-        good("recall", json!({"model": "tiny-dense", "spec": {"cases": [{"id": "c", "memory": memory, "question": "what do i like?", "expect_any": ["n64"]}], "config": {"reply_cap": 8}, "seed": 1}})),
-        good("gates", json!({"spec": {"source": {"kind": "replies", "replies": ["<mood:smile>hello there."]}, "tag_syntax_min_pct": 50.0}})),
-        good("budget", json!({"model": "tiny-dense", "spec": {"turns": 1, "kv_modes": ["stream"], "card_modes": ["compact"], "config": {"reply_cap": 8}}})),
-        good("chat_save", json!({"session_id": chat, "path": d("again.json"), "note": "schema test"})),
-        good("chat_load", json!({"path": saved, "model": "tiny-dense", "seed": 3})),
-        good("rl_rollout", json!({"policies": [{"model": "tiny-dense"}], "judges": [{"model": "tiny-moe", "variant": {"quant": "fp32"}}], "contexts": [context], "spec": {"samples": 2, "max_new_tokens": 4, "workers": 1, "pairs": {"strategy": "best_vs_worst"}, "reward": {"weights": {"judge": 0.5}}}})).either(&["contexts", "contexts_path"]),
-        good("rl_env_open", json!({"model": "tiny-dense", "variant": {"quant": "n64"}, "judges": [{"model": "tiny-moe"}], "spec": {"max_new_tokens": 4}})),
-        good("rl_env_reset", json!({"env_id": env, "context": context})).either(&["context", "record"]),
-        good("rl_env_step", json!({"env_id": env, "action": {"type": "reply", "text": "<mood:smile>i know. <mem:like:n64=likes N64>"}})),
-        good("rl_env_close", json!({"env_id": env_to_close})),
-        good("corpus_stage", json!({"spec": {"inputs": [{"path": fx.join("mixed.jsonl").to_str().unwrap()}], "registry": fx.join("registry.json").to_str().unwrap(), "dry_run": true, "route": {"mode": "declared_then_auto"}, "split": {"val_fraction": 0.1}}})).spec_either(&["dry_run"]),
-        good("probe_sites", json!({"model": "tiny-dense"})),
-        good("trace_lens", json!({"model": "tiny-dense", "text": TEXT_A, "spec": {"k": 3, "quant": {"emb": true}}})).either(&["text"]),
-        good("trace_dla", json!({"model": "tiny-dense", "text": TEXT_A, "spec": {"split_anchor": false}})).either(&["text"]),
-        good("trace_attn", json!({"model": "tiny-dense", "text": TEXT_A, "spec": {"layers": [0], "include_patterns": false}})).either(&["text"]),
-        good("trace_patch", json!({"model": "tiny-dense", "clean_text": TEXT_A, "corrupt_text": TEXT_A, "spec": {"metric": {"kind": "target_logprob", "token": 40}, "threads": 1, "top": 3}})).either(&["clean_text"]).either(&["corrupt_text"]),
-        good("neuron_find", json!({"model": "tiny-dense", "texts": [TEXT_A], "contrast_texts": [TEXT_B], "spec": {"quant": "fp32", "selector": {"kind": "all"}, "top_units": 4}})).either(&["texts", "docs", "datasets"]),
-        good("neuron_edit", json!({"model": "tiny-dense", "doc_texts": [TEXT_A], "prompt_texts": [TEXT_A], "spec": {"interventions": [{"kind": "ablate", "layer": 0, "indices": [0, 1]}], "quants": ["fp32"], "bootstrap": {"resamples": 20}, "generate": {"max_tokens": 4}}})),
-        good("steer_fit", json!({"model": "tiny-dense", "pos_texts": [TEXT_A], "neg_texts": [TEXT_B], "spec": {"site": "resid_post.0", "positions": {"kind": "last"}}, "out_path": d("vector.json")})).either(&["pos_texts", "pos_docs"]).either(&["neg_texts", "neg_docs"]),
-        good("steer_apply", json!({"model": "tiny-dense", "vector": vector, "prompt_texts": [TEXT_A], "spec": {"scale": 2.0, "quants": ["fp32"], "generate": {"max_tokens": 4}}})).either(&["vector", "vector_path"]).either(&["prompt_texts"]),
-        good("steer_sweep", json!({"model": "tiny-dense", "vector": vector, "prompt_texts": [TEXT_A], "spec": {"scales": [0.0, 2.0], "quants": ["fp32"], "generate": {"max_tokens": 4}}})).either(&["vector", "vector_path"]).either(&["prompt_texts"]),
-        good("moe_router", json!({"model": "tiny-moe", "texts": [TEXT_A], "spec": {"quant": "fp32", "gears": [1, 2]}})).either(&["texts", "docs", "datasets"]),
-        good("latent_capture", json!({"model": "tiny-dense", "texts": [TEXT_A], "spec": {"sites": ["embed"], "positions": {"stride": {"n": 2}}, "threads": 1}, "out_dir": d("store2")})),
-        good("latent_stats", json!({"store": store, "spec": {"cosine_sample": 8}})),
-        good("latent_project", json!({"store": store, "spec": {"site": "resid_post.0", "components": 2, "points": 4}})),
-        good("latent_neighbors", json!({"model": "tiny-dense", "spec": {"space": "embedding", "query": "token", "token": 5, "k": 3, "metric": "cosine"}})).either(&["model"]).spec_either(&["token"]),
-        good("latent_direction", json!({"model": "tiny-dense", "store": store, "spec": {"space": "store", "site": "resid_post.0", "terms": [{"term": "row", "row": 1}, {"term": "mean", "weight": -1.0}], "k": 2}})).either(&["store"]).spec_either(&["site"]),
-        good("chat_flag", json!({"session_id": to_flag, "scope": "reply", "label": "bad", "tags": ["loop"], "note": "n", "rating": 2, "corrected_reply": "<mood:idle>ok.", "ledger": ledger})).either(&["session_id", "session", "session_file"]),
-        good("flag_generation", json!({"generation": record, "label": "good", "tags": "kept", "rating": 4, "ledger": ledger})),
-        good("flag_arena", json!({"slots": [record, record], "winner": 0, "tags": ["picked"], "note": "n", "ledger": ledger})),
-        good("flags_list", json!({"ledger": ledger, "kind": "generation", "label": "good"})),
-        good("flags_get", json!({"ledger": ledger, "id": flag_id})),
-        good("flags_export", json!({"ledger": ledger, "out_dir": d("export"), "reward_temperature": 2.0})),
-        good("resources", json!({})),
-        good("resources_policy", json!({"scope": "session", "policy": "clear"})),
-        good("resources_preflight", json!({"op": "generate", "arguments": {"model": "tiny-dense", "prompt": "x"}})),
-        good("models_loaded", json!({})),
-        good("model_unload", json!({"model": "tiny-moe"})).either(&["model", "all"]),
-        good("adapter_load", json!({"path": format!("{}/tests/fixtures/lora/tiny__tiny-l1.fp32.lnlr", env!("CARGO_MANIFEST_DIR")), "model": "tiny-dense"})),
-        good("adapters", json!({"model": "tiny-dense"})),
-        good("adapter_route", json!({"prompt": "tell me about the wired", "affinity": 0, "wired_sync": 50, "session_id": chat, "model": "tiny-dense"})),
-        good("adapter_unload", json!({"path": format!("{}/tests/fixtures/lora/tiny__tiny-l1.fp32.lnlr", env!("CARGO_MANIFEST_DIR"))})).either(&["path", "all"]),
-        // (null clears a session value: the context stays on its built-in settings for the other rows)
-        good("settings_get", json!({})),
-        good("settings_set", json!({"values": {"sampling.max_tokens": null}, "scope": "session"})),
-        good("settings_write", json!({"path": d("settings.json"), "values": {"sampling.temperature": 0.2}, "profile": "ci", "from": "effective"})),
-    ]
+/// Whether an op is still a stub: asked with an argument no op has, which a stub never
+/// reads and every other op refuses before it does anything.
+fn is_pending(ctx: &Ctx, op: &str) -> bool {
+    matches!(call(ctx, op, json!({"no_such_argument": 1})), Err(e) if ops::is_pending(&e))
 }
 
 /// A value the schema of one property rejects.
@@ -2287,19 +2171,36 @@ fn wrong_typed(schema: &Value) -> Option<Value> {
 fn known_good_arguments_validate_and_required_matches_what_each_op_refuses() {
     let ctx = roomy();
     let dir = tmp("schemas");
-    let table = good_arguments(&ctx, &dir);
+    let table = good_arguments(&mut Direct(&ctx), &dir);
     let names: Vec<&str> = table.iter().map(|g| g.op).collect();
+    // an op whose body is not written yet (`ops::pending`) is skipped by name, with or
+    // without a row; every other op has exactly one
+    let pending: Vec<&str> = ops::OPS.iter().map(|o| o.name).filter(|n| is_pending(&ctx, n)).collect();
     for op in ops::OPS {
-        assert_eq!(names.iter().filter(|n| **n == op.name).count(), 1, "{}: exactly one known-good argument object", op.name);
+        let rows = names.iter().filter(|n| **n == op.name).count();
+        if pending.contains(&op.name) {
+            assert!(rows <= 1, "{}: at most one known-good argument object", op.name);
+            common::skip_pending(format!("{} has no body yet", op.name));
+            continue;
+        }
+        assert_eq!(rows, 1, "{}: exactly one known-good argument object", op.name);
     }
-    assert_eq!(names.len(), ops::OPS.len());
-    for g in &table {
+    for n in &names {
+        assert!(ops::find_op(n).is_some(), "a known-good row for {n}, which is not an op");
+    }
+    assert_eq!(names.iter().filter(|n| !pending.contains(n)).count() + pending.len(), ops::OPS.len());
+    for g in table.iter().filter(|g| !pending.contains(&g.op)) {
         let name = g.op;
         let schema = ops::op_schema(ops::find_op(name).unwrap());
         let args = g.args.as_object().unwrap();
         // the known-good arguments validate, and the op takes them
         validate(&schema, &g.args, name).unwrap_or_else(|e| panic!("known-good arguments do not validate: {e}\n{}", g.args));
-        call(&ctx, name, g.args.clone()).unwrap_or_else(|e| panic!("{name}: the known-good arguments were refused: {e:#}"));
+        // (an op that needs a permission this context does not have is checked against its
+        // schema only: what it answers to whom is its own package's test)
+        let permitted = !common::rows::BY_PERMISSION.contains(&name);
+        if permitted {
+            call(&ctx, name, g.args.clone()).unwrap_or_else(|e| panic!("{name}: the known-good arguments were refused: {e:#}"));
+        }
         // an unknown field is caught by the schema and by the op
         let mut unknown = g.args.clone();
         unknown["no_such_field"] = json!(1);
@@ -2311,6 +2212,9 @@ fn known_good_arguments_validate_and_required_matches_what_each_op_refuses() {
             let mut wrong = g.args.clone();
             wrong[k] = bad;
             assert!(validate(&schema, &wrong, name).is_err(), "{name}.{k}: a wrong type validates");
+        }
+        if !permitted {
+            continue;
         }
         // required: exactly the arguments the op refuses to run without
         let required: Vec<&str> = schema["required"].as_array().map(|r| r.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();

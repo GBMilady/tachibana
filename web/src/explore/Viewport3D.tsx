@@ -1,0 +1,674 @@
+// Interactive Three.js WebGL2 viewport for the 3D Observatory:
+// - HDR Post-Processing Bloom Pipeline (`EffectComposer` + `RenderPass` + `UnrealBloomPass` + `OutputPass`)
+// - Cinematic 3rd-Person Follow Camera (`followCam`) gliding behind the golden residual comet head
+//   through the horizontal sky-blue holographic glass grids
+// - Smooth 60fps neuron-by-neuron front-to-back traversal (`traverseT`)
+// - Damped OrbitControls + smooth camera fly-to presets + raycast hover HUD + click-to-edit surgery
+// - Clean WebGL fallback when WebGL is unavailable (e.g., jsdom tests)
+
+import { useEffect, useRef, useState } from "react";
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { TextButton } from "../controls/TextButton";
+import { vars } from "../controls/vars";
+import { useStore } from "../store/store";
+import { readPalette, watchTheme } from "./palette";
+import type { ScenePalette } from "./palette";
+import { buildObservatoryScene, cameraForPreset } from "./scenes";
+import type { BuiltScene, PickMeta } from "./scenes";
+import { explore, patchExplore, queryTokenNeighbors, resolveCompareRef, triggerCameraPreset } from "./store";
+import type { CameraPreset, ExploreMode } from "./types";
+
+const MODES: { id: ExploreMode; key: string; label: string }[] = [
+  { id: "lattice", key: "1", label: "Holo Lattice" },
+  { id: "cathedral", key: "2", label: "Cathedral" },
+  { id: "stream", key: "3", label: "Stream" },
+  { id: "neurons", key: "4", label: "Neurons" },
+  { id: "cascade", key: "5", label: "Cascade" },
+  { id: "galaxy", key: "6", label: "Galaxy" },
+];
+
+const PRESETS: { id: CameraPreset; label: string }[] = [
+  { id: "iso", label: "Iso" },
+  { id: "top", label: "Top" },
+  { id: "front", label: "Front" },
+  { id: "side", label: "Side" },
+];
+
+function createWebGL(canvas: HTMLCanvasElement): THREE.WebGLRenderer | null {
+  try {
+    return new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "high-performance" });
+  } catch {
+    return null;
+  }
+}
+
+export function Viewport3D() {
+  const s = useStore(explore);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [noWebGL, setNoWebGL] = useState(false);
+
+  // Imperative Three.js handles kept in refs so React renders never recreate the WebGL context
+  const threeRef = useRef<{
+    renderer: THREE.WebGLRenderer;
+    composer: EffectComposer;
+    bloomPass: UnrealBloomPass;
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    controls: OrbitControls;
+    keyLight: THREE.DirectionalLight;
+    rimLight: THREE.DirectionalLight;
+    hemi: THREE.HemisphereLight;
+    built: BuiltScene | null;
+    palette: ScenePalette;
+    flyTo: { pos: THREE.Vector3; target: THREE.Vector3; t: number } | null;
+    lastFocus: THREE.Vector3 | undefined;
+    lastMode: ExploreMode | null;
+    /** Smooth 60fps front-to-back traversal cursor (synced with store.traverseT). */
+    liveT: number;
+    lastSyncAt: number;
+  } | null>(null);
+
+  // Keep liveT aligned whenever user scrubs the traversal slider or changes step
+  useEffect(() => {
+    if (threeRef.current) {
+      threeRef.current.liveT = s.traverseT;
+    }
+  }, [s.traverseT, s.step]);
+
+  // Update bloom strength smoothly without recreating composer
+  useEffect(() => {
+    if (threeRef.current) {
+      threeRef.current.bloomPass.strength = s.bloomStrength;
+    }
+  }, [s.bloomStrength]);
+
+  // 1. Mount renderer, HDR UnrealBloomPass composer, camera, lights, OrbitControls, ResizeObserver, RAF loop
+  useEffect(() => {
+    const host = hostRef.current;
+    const canvas = canvasRef.current;
+    if (!host || !canvas) return;
+    const renderer = createWebGL(canvas);
+    if (!renderer) {
+      setNoWebGL(true);
+      return;
+    }
+
+    const palette = readPalette();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    renderer.setPixelRatio(dpr);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+
+    const scene = new THREE.Scene();
+    scene.background = palette.surface.clone();
+    scene.fog = new THREE.FogExp2(palette.surface.getHex(), 0.015);
+
+    const rect = host.getBoundingClientRect();
+    const w = Math.max(1, Math.floor(rect.width));
+    const h = Math.max(1, Math.floor(rect.height));
+    renderer.setSize(w, h, false);
+
+    const camera = new THREE.PerspectiveCamera(46, w / h, 0.08, 220);
+    camera.position.set(11.6, 4.8, 16.5);
+
+    const composer = new EffectComposer(renderer);
+    composer.setPixelRatio(dpr);
+    composer.setSize(w, h);
+    const renderPass = new RenderPass(scene, camera);
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(w, h),
+      explore.get().bloomStrength,
+      0.78,
+      0.16,
+    );
+    const outputPass = new OutputPass();
+    composer.addPass(renderPass);
+    composer.addPass(bloomPass);
+    composer.addPass(outputPass);
+
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.075;
+    controls.rotateSpeed = 0.72;
+    controls.zoomSpeed = 0.9;
+    controls.minDistance = 1.6;
+    controls.maxDistance = 64;
+    controls.autoRotateSpeed = 0.55;
+
+    const hemi = new THREE.HemisphereLight(palette.holoSky, palette.surface, 0.78);
+    const keyLight = new THREE.DirectionalLight(palette.text, 0.95);
+    keyLight.position.set(10, 18, 14);
+    const rimLight = new THREE.DirectionalLight(palette.holoSky, 1.05);
+    rimLight.position.set(-12, 8, -12);
+    scene.add(hemi, keyLight, rimLight);
+
+    const state = {
+      renderer,
+      composer,
+      bloomPass,
+      scene,
+      camera,
+      controls,
+      keyLight,
+      rimLight,
+      hemi,
+      built: null as BuiltScene | null,
+      palette,
+      flyTo: null as { pos: THREE.Vector3; target: THREE.Vector3; t: number } | null,
+      lastFocus: undefined as THREE.Vector3 | undefined,
+      lastMode: null as ExploreMode | null,
+      liveT: explore.get().traverseT,
+      lastSyncAt: 0,
+    };
+    threeRef.current = state;
+
+    const onResize = () => {
+      const r = host.getBoundingClientRect();
+      const rw = Math.max(1, Math.floor(r.width));
+      const rh = Math.max(1, Math.floor(r.height));
+      camera.aspect = rw / rh;
+      camera.updateProjectionMatrix();
+      renderer.setSize(rw, rh, false);
+      composer.setSize(rw, rh);
+      bloomPass.resolution.set(rw, rh);
+    };
+    const ro = new ResizeObserver(onResize);
+    ro.observe(host);
+
+    const applyTheme = (p: ScenePalette) => {
+      state.palette = p;
+      scene.background = p.surface.clone();
+      scene.fog = new THREE.FogExp2(p.surface.getHex(), 0.015);
+      hemi.color.copy(p.holoSky);
+      hemi.groundColor.copy(p.surface);
+      keyLight.color.copy(p.text);
+      rimLight.color.copy(p.holoSky);
+      rebuildScene();
+    };
+    const stopTheme = watchTheme(applyTheme);
+
+    // Raycasting for hover telemetry and click-to-select/focus
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downX = 0;
+    let downY = 0;
+
+    const pickAt = (clientX: number, clientY: number): PickMeta | null => {
+      const built = state.built;
+      if (!built || !built.pickables.length) return null;
+      const r = canvas.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return null;
+      pointer.x = ((clientX - r.left) / r.width) * 2 - 1;
+      pointer.y = -((clientY - r.top) / r.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(built.pickables, false);
+      const hit = hits[0];
+      if (!hit) return null;
+      if (hit.object instanceof THREE.InstancedMesh && hit.instanceId !== undefined) {
+        const list = built.instanceMeta.get(hit.object);
+        return list?.[hit.instanceId] ?? null;
+      }
+      return (hit.object.userData.pick as PickMeta | undefined) ?? null;
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      downX = e.clientX;
+      downY = e.clientY;
+      state.flyTo = null;
+      // Gently release 3rd-person lock if user grabs canvas to manually inspect
+      if (explore.get().followCam) {
+        patchExplore({ followCam: false });
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const r = host.getBoundingClientRect();
+      const meta = pickAt(e.clientX, e.clientY);
+      if (meta) {
+        patchExplore({
+          hovered: {
+            title: meta.title,
+            subtitle: meta.subtitle,
+            metrics: meta.metrics,
+            x: Math.max(12, Math.min(r.width - 248, e.clientX - r.left + 14)),
+            y: Math.max(54, Math.min(r.height - 130, e.clientY - r.top + 14)),
+          },
+        });
+      } else if (explore.get().hovered) {
+        patchExplore({ hovered: null });
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
+      const meta = pickAt(e.clientX, e.clientY);
+      if (!meta) return;
+      state.lastFocus = meta.focusPoint.clone();
+      patchExplore({ selected: meta.selection });
+      if (meta.selection.kind === "token") {
+        patchExplore({ step: meta.selection.step, playing: false });
+      } else if (meta.selection.kind === "cloud" && explore.get().report) {
+        void queryTokenNeighbors(meta.selection.token);
+      }
+    };
+
+    const onPointerLeave = () => {
+      if (explore.get().hovered) patchExplore({ hovered: null });
+    };
+
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerup", onPointerUp);
+    canvas.addEventListener("pointerleave", onPointerLeave);
+
+    function rebuildScene(): void {
+      const cur = explore.get();
+      if (state.built) {
+        scene.remove(state.built.root);
+        state.built.dispose();
+        state.built = null;
+      }
+      const cmpB = resolveCompareRef(cur, cur.compareB);
+      const next = buildObservatoryScene({
+        mode: cur.mode,
+        report: cur.report,
+        compareReport: cmpB?.report ?? null,
+        liveFrames: cur.liveFrames,
+        step: cur.step,
+        depthIndex: cur.depthIndex,
+        interventions: cur.interventions,
+        showGhost: cur.showGhost,
+        showAlternates: cur.showAlternates,
+        showSkips: cur.showSkips,
+        showLabels: cur.showLabels,
+        attnThreshold: cur.attnThreshold,
+        classFilter: cur.classFilter,
+        externalCloud: cur.externalCloud,
+        neighbors: cur.neighbors,
+        neighborOrigin: cur.neighborOrigin,
+        palette: state.palette,
+        pixelRatio: renderer!.getPixelRatio(),
+      });
+      state.built = next;
+      scene.add(next.root);
+      if (state.lastMode !== cur.mode) {
+        state.lastMode = cur.mode;
+        if (!cur.followCam) {
+          state.flyTo = { pos: next.defaultCamera.pos.clone(), target: next.defaultCamera.target.clone(), t: 0 };
+        }
+      }
+    }
+
+    // Reusable temp vectors for 60fps cinematic 3rd-person chase camera
+    const headPos = new THREE.Vector3();
+    const tangent = new THREE.Vector3();
+    const upVec = new THREE.Vector3(0, 1, 0);
+    const rightVec = new THREE.Vector3();
+    const desiredCam = new THREE.Vector3();
+    const desiredLook = new THREE.Vector3();
+
+    const clock = new THREE.Clock();
+    let raf = 0;
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
+      const dt = Math.min(0.05, clock.getDelta());
+      const elapsed = clock.elapsedTime;
+      const cur = explore.get();
+      const built = state.built;
+
+      if (built) {
+        for (const m of built.animatedMaterials) {
+          if (m.uniforms.uTime) m.uniforms.uTime.value = elapsed;
+        }
+
+        // Advance smooth front-to-back neuron/layer glide when playing in "glide" style
+        if (cur.playing && cur.playStyle === "glide" && built.chaseTrack) {
+          // Ultra-slow calibrated base rate: 0.14 full-traversals/sec at 1x -> ~35s at 0.2x, ~140s at 0.05x!
+          state.liveT += dt * cur.speed * 0.14;
+          if (state.liveT >= 1.0) {
+            const totalSteps = cur.report?.steps.length ?? cur.liveFrames.length;
+            if (totalSteps > 1 && cur.step < totalSteps - 1) {
+              state.liveT = 0;
+              patchExplore({ step: cur.step + 1, traverseT: 0 });
+            } else if (cur.loop) {
+              state.liveT = 0;
+              patchExplore({ step: totalSteps > 1 ? 0 : cur.step, traverseT: 0 });
+            } else {
+              state.liveT = 1;
+              patchExplore({ playing: false, traverseT: 1 });
+            }
+          } else if (elapsed - state.lastSyncAt > 0.08) {
+            state.lastSyncAt = elapsed;
+            patchExplore({ traverseT: state.liveT });
+          }
+        }
+
+        // Update golden comet head, wisp reveal progress, and cinematic 3rd-person follow cam!
+        if (built.chaseTrack) {
+          const t = Math.max(0.001, Math.min(0.999, state.liveT));
+          built.chaseTrack.curve.getPointAt(t, headPos);
+          built.chaseTrack.curve.getTangentAt(t, tangent).normalize();
+          built.chaseTrack.comet.position.copy(headPos);
+          built.chaseTrack.comet.rotation.z = elapsed * 1.4;
+          built.chaseTrack.comet.rotation.y = elapsed * 0.9;
+          for (const pm of built.chaseTrack.progressMaterials) {
+            if (pm.uniforms.uProgress) pm.uniforms.uProgress.value = t;
+          }
+
+          if (cur.followCam) {
+            rightVec.crossVectors(tangent, upVec);
+            if (rightVec.lengthSq() < 1e-4) rightVec.set(1, 0, 0);
+            else rightVec.normalize();
+            // Cinematic 3rd-person shoulder cam behind & slightly above-right of the golden residual stream!
+            desiredCam
+              .copy(headPos)
+              .addScaledVector(tangent, -3.95)
+              .addScaledVector(upVec, 1.18)
+              .addScaledVector(rightVec, 0.82);
+            desiredLook.copy(headPos).addScaledVector(tangent, 4.4);
+            const alpha = 1 - Math.exp(-4.5 * dt);
+            camera.position.lerp(desiredCam, alpha);
+            controls.target.lerp(desiredLook, alpha);
+          }
+        }
+      }
+
+      controls.autoRotate = !cur.followCam && cur.autoOrbit;
+      if (!cur.followCam && state.flyTo) {
+        state.flyTo.t = Math.min(1, state.flyTo.t + dt * 3.2);
+        const ease = 1 - Math.pow(1 - state.flyTo.t, 3);
+        camera.position.lerp(state.flyTo.pos, Math.min(1, ease * 0.25 + 0.08));
+        controls.target.lerp(state.flyTo.target, Math.min(1, ease * 0.25 + 0.08));
+        if (state.flyTo.t >= 1) state.flyTo = null;
+      }
+      controls.update();
+      composer.render();
+    };
+    rebuildScene();
+    raf = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      stopTheme();
+      ro.disconnect();
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerup", onPointerUp);
+      canvas.removeEventListener("pointerleave", onPointerLeave);
+      if (state.built) {
+        scene.remove(state.built.root);
+        state.built.dispose();
+      }
+      controls.dispose();
+      composer.dispose();
+      renderer.dispose();
+      threeRef.current = null;
+    };
+  }, []);
+
+  // 2. Rebuild 3D geometry cleanly whenever relevant scene state changes
+  const cmpBResolved = resolveCompareRef(s, s.compareB);
+  const cmpBReport = cmpBResolved?.report ?? null;
+
+  useEffect(() => {
+    const st = threeRef.current;
+    if (!st) return;
+    if (st.built) {
+      st.scene.remove(st.built.root);
+      st.built.dispose();
+      st.built = null;
+    }
+    const next = buildObservatoryScene({
+      mode: s.mode,
+      report: s.report,
+      compareReport: cmpBReport,
+      liveFrames: s.liveFrames,
+      step: s.step,
+      depthIndex: s.depthIndex,
+      interventions: s.interventions,
+      showGhost: s.showGhost,
+      showAlternates: s.showAlternates,
+      showSkips: s.showSkips,
+      showLabels: s.showLabels,
+      attnThreshold: s.attnThreshold,
+      classFilter: s.classFilter,
+      externalCloud: s.externalCloud,
+      neighbors: s.neighbors,
+      neighborOrigin: s.neighborOrigin,
+      palette: st.palette,
+      pixelRatio: st.renderer.getPixelRatio(),
+    });
+    st.built = next;
+    st.scene.add(next.root);
+    if (st.lastMode !== s.mode) {
+      st.lastMode = s.mode;
+      if (!s.followCam) {
+        st.flyTo = { pos: next.defaultCamera.pos.clone(), target: next.defaultCamera.target.clone(), t: 0 };
+      }
+    }
+  }, [
+    s.mode,
+    s.report,
+    cmpBReport,
+    s.liveFrames,
+    s.step,
+    s.depthIndex,
+    s.interventions,
+    s.showGhost,
+    s.showAlternates,
+    s.showSkips,
+    s.showLabels,
+    s.attnThreshold,
+    s.classFilter,
+    s.externalCloud,
+    s.neighbors,
+    s.neighborOrigin,
+    s.followCam,
+  ]);
+
+  // 3. Respond to explicit camera preset triggers
+  useEffect(() => {
+    const st = threeRef.current;
+    if (!st || !st.built || s.cameraSignal === 0) return;
+    if (s.cameraPreset === "follow") return;
+    const target = cameraForPreset(s.cameraPreset, st.built.defaultCamera, st.lastFocus);
+    st.flyTo = { pos: target.pos, target: target.target, t: 0 };
+  }, [s.cameraPreset, s.cameraSignal]);
+
+  const activeStep = s.report?.steps[Math.min(s.step, (s.report?.steps.length ?? 1) - 1)];
+  const pca = s.report?.pca;
+  const classes = s.externalCloud
+    ? [...new Set(s.externalCloud.points.map((pt) => pt.class))].sort()
+    : [...new Set((s.report?.cloud ?? []).map((pt) => pt.class))].sort();
+
+  // Compute live depth waypoint label for the 3rd-person HUD readout
+  const curDepthIdx = s.report
+    ? Math.min(s.report.depths.length - 1, Math.round(s.traverseT * Math.max(0, s.report.depths.length - 1)))
+    : 0;
+  const curDepthName = s.report?.depths[curDepthIdx] ?? "";
+  const curDepthVec = activeStep?.trajectory[curDepthIdx];
+
+  return (
+    <div ref={hostRef} className="x3d-stage" aria-label="3D Observatory viewport">
+      {noWebGL ? (
+        <div className="x3d-fallback">
+          <p className="muted">WebGL2 context unavailable in this browser environment.</p>
+          <p className="faint">The Observatory still records full 3D traces, replay steps, save slots, comparisons, and neuron interventions in the side docks.</p>
+        </div>
+      ) : (
+        <canvas ref={canvasRef} className="x3d-canvas" />
+      )}
+
+      {/* Top HUD Bar: 6 Visualization Modes + 3rd-Person Chase + Camera Presets + Bloom */}
+      <div className="x3d-hud-top">
+        <div className="x3d-modes" role="tablist" aria-label="3D visualization mode">
+          {MODES.map((m) => (
+            <TextButton
+              key={m.id}
+              className="x3d-mode-btn"
+              pressed={s.mode === m.id}
+              onPress={() => patchExplore({ mode: m.id })}
+            >
+              <kbd>{m.key}</kbd>
+              <span>{m.label}</span>
+            </TextButton>
+          ))}
+        </div>
+
+        <div className="x3d-cam-bar">
+          {s.mode === "lattice" ? (
+            <TextButton
+              className="small x3d-chase-btn"
+              pressed={s.followCam}
+              onPress={() => {
+                const next = !s.followCam;
+                patchExplore({
+                  followCam: next,
+                  cameraPreset: next ? "follow" : "iso",
+                  ...(next && s.traverseT >= 0.98 ? { traverseT: 0.02 } : {}),
+                });
+              }}
+            >
+              3rd-Person (C)
+            </TextButton>
+          ) : null}
+          {PRESETS.map((pr) => (
+            <TextButton key={pr.id} className="small" pressed={!s.followCam && s.cameraPreset === pr.id} onPress={() => triggerCameraPreset(pr.id)}>
+              {pr.label}
+            </TextButton>
+          ))}
+          <TextButton className="small" pressed={s.autoOrbit} onPress={() => patchExplore({ autoOrbit: !s.autoOrbit, followCam: false })}>
+            Orbit
+          </TextButton>
+          <TextButton className="small" pressed={s.showLabels} onPress={() => patchExplore({ showLabels: !s.showLabels })}>
+            Labels
+          </TextButton>
+          {s.mode === "lattice" ? (
+            <TextButton className="small" pressed={s.showAlternates} onPress={() => patchExplore({ showAlternates: !s.showAlternates })}>
+              Alt Paths
+            </TextButton>
+          ) : null}
+          {s.report?.compare_base ? (
+            <TextButton className="small" pressed={s.showGhost} onPress={() => patchExplore({ showGhost: !s.showGhost })}>
+              Diff Ghost
+            </TextButton>
+          ) : null}
+          {s.mode === "lattice" || s.mode === "cathedral" ? (
+            <TextButton className="small" pressed={s.showSkips} onPress={() => patchExplore({ showSkips: !s.showSkips })}>
+              Skips
+            </TextButton>
+          ) : null}
+          <label className="x3d-bloom-ctl">
+            <span className="muted">Bloom</span>
+            <input
+              type="range"
+              min="0"
+              max="2.5"
+              step="0.05"
+              value={s.bloomStrength}
+              onChange={(e) => patchExplore({ bloomStrength: Number(e.target.value) })}
+            />
+          </label>
+        </div>
+      </div>
+
+      {/* Mode-specific secondary HUD controls (Cascade threshold / Galaxy class filters) */}
+      {s.mode === "cascade" ? (
+        <div className="x3d-subhud">
+          <label className="x3d-range-label">
+            <span className="muted">arc threshold</span>
+            <input
+              type="range"
+              min="0.04"
+              max="0.50"
+              step="0.02"
+              value={s.attnThreshold}
+              onChange={(e) => patchExplore({ attnThreshold: Number(e.target.value) })}
+            />
+            <span className="mono">{(s.attnThreshold * 100).toFixed(0)}%</span>
+          </label>
+        </div>
+      ) : null}
+
+      {s.mode === "galaxy" && classes.length > 0 ? (
+        <div className="x3d-subhud">
+          <span className="muted">{s.externalCloud ? s.externalCloud.title : "embed cloud"}</span>
+          <TextButton className="small" pressed={s.classFilter === null} onPress={() => patchExplore({ classFilter: null })}>
+            all
+          </TextButton>
+          {classes.map((c) => (
+            <TextButton key={c} className="small" pressed={s.classFilter === c} onPress={() => patchExplore({ classFilter: s.classFilter === c ? null : c })}>
+              {c}
+            </TextButton>
+          ))}
+          {s.externalCloud ? (
+            <TextButton className="small" onPress={() => patchExplore({ externalCloud: null })}>
+              back to live model
+            </TextButton>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Bottom-left live telemetry & 3rd-person vector coordinates HUD badge */}
+      <div className="x3d-hud-meta">
+        {s.running ? (
+          <span className="x3d-pill busy">
+            LIVE · {s.liveFrames.length} steps{s.progress ? ` (${s.progress.done}/${s.progress.total})` : ""}
+          </span>
+        ) : s.report ? (
+          <>
+            <span className="x3d-pill mono">
+              {s.report.model_id} · {s.report.quant_label} · {s.report.arch.n_layers}L d={s.report.arch.dim}
+              {s.report.arch.is_moe ? ` · MoE ${s.report.arch.n_experts}e/${s.report.arch.n_experts_active}k` : ""}
+            </span>
+            {s.mode === "lattice" && curDepthVec ? (
+              <span className="x3d-pill mono x3d-gold-pill">
+                {s.followCam ? "3P CHASE · " : ""}
+                {curDepthName} ({curDepthVec[0].toFixed(2)}, {curDepthVec[1].toFixed(2)}, {curDepthVec[2].toFixed(2)})
+              </span>
+            ) : null}
+            {cmpBResolved ? (
+              <span className="x3d-pill mono moe">
+                3D Overlay B: {cmpBResolved.label}
+              </span>
+            ) : null}
+            {pca ? (
+              <span className="x3d-pill mono muted">
+                PCA3 {(pca.explained.reduce((a, b) => a + b, 0) * 100).toFixed(1)}%
+              </span>
+            ) : null}
+            {activeStep && activeStep.kl_from_base !== undefined ? (
+              <span className={activeStep.diverged ? "x3d-pill mono warn" : "x3d-pill mono good"}>
+                KL {activeStep.kl_from_base.toFixed(4)}{activeStep.diverged ? " · DIVERGED" : ""}
+              </span>
+            ) : null}
+          </>
+        ) : (
+          <span className="x3d-pill muted">Press Run Trace to illuminate the holographic lattice · Key C toggles 3rd-person chase</span>
+        )}
+      </div>
+
+      {/* Floating 3D Raycast Hover Card (positioned strictly via CSS custom properties --x / --y) */}
+      {s.hovered ? (
+        <div className="x3d-hover float" style={vars({ "--x": `${s.hovered.x}px`, "--y": `${s.hovered.y}px` })}>
+          <div className="x3d-hover-title">{s.hovered.title}</div>
+          <div className="x3d-hover-sub muted">{s.hovered.subtitle}</div>
+          <dl className="x3d-hover-grid">
+            {s.hovered.metrics.map((m) => (
+              <div key={m.k} className="x3d-hover-row">
+                <dt className="muted">{m.k}</dt>
+                <dd className="mono">{m.v}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      ) : null}
+    </div>
+  );
+}

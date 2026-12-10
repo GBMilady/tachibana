@@ -1,8 +1,9 @@
 [package]
 name = "tachibana"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Native TUI to test, compare and evaluate Lain64 N64 LLM architectures"
+description = "Production model lab, networked cluster daemon, 3D observatory, and autonomous agent harness for Lain64 N64 LLM architectures"
+license = "MPL-2.0"
 
 [lib]
 name = "tachibana"
@@ -21,6 +22,30 @@ ratatui = "0.29"
 crossterm = "0.28"
 unicode-width = "0.2"
 sha2 = "0.10"
+# Modern async networking, HTTP/2 + SSE server, and TLS
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util"] }
+axum = { version = "0.8", features = ["macros"] }
+tower = { version = "0.5", features = ["limit", "util"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "set-header", "limit", "compression-gzip"] }
+futures-util = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-rustls = "0.26"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
+# Production auth, crypto, and constant-time primitives
+argon2 = "0.5"
+rand = "0.8"
+subtle = "2"
+hex = "0.4"
+# Remote client & multi-node cluster federation
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "blocking"] }
+# Observability, IDs, and timestamps
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
 
 [profile.release]
 opt-level = 3

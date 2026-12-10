@@ -24,7 +24,7 @@ them. tools/check_docs.py (make check-docs) checks the rest of the page. -->
   1 Playground  2 Arena       3 Chat        4 Eval        5 Lab         6 Settings                         Memory guard
     Tiny dense    2 slots       no turns      not run       no jobs       default             enforce  0 MiB / 48.0 GiB
 ──────────────────────────┬──────────────────────────────━━━━━━━━━━━━━━─────────────────────────────────────────────────
- ▸ Operations  75         │  Arguments  models  returns at once      │  Result  models
+ ▸ Operations  128        │  Arguments  models  returns at once      │  Result  models
    type to filter         │▸ mem_guard  -                     1 of 3 │  not run    argument schema
    Operations            █│  rescan     true                  yes/no │
  ▸   models              █│                                          │  Run the op to see its result here.
@@ -55,7 +55,7 @@ them. tools/check_docs.py (make check-docs) checks the rest of the page. -->
      precision_report job││  ops marked job run here, side by side   │
    Bulk and distill      ││                                          │
  run   save form   load form   raw JSON   open result                         nothing is written unless a path is given
- lab: 75 operations in 15 groups                    a-z filter   ↑↓ op   Enter form   Ctrl-R run   F1 menus   ? explain
+ lab: 128 operations in 22 groups                   a-z filter   ↑↓ op   Enter form   Ctrl-R run   F1 menus   ? explain
 ```
 <!-- /snapshot:frame-lab-120x36 -->
 
@@ -83,9 +83,9 @@ or `Backspace` lists every op again.
 
 ## Operations
 
-Every op, in fifteen groups: the operations of the first table of [mcp.md](mcp.md), the
-wrapped library tools split by the tool's doc, the adapter ops, the memory governor and
-the settings ops. An op that fits none of the name rules is listed under "Other tools"
+Every op, in seventeen groups: the operations of the first table of [mcp.md](mcp.md), the
+wrapped library tools split by the tool's doc, the adapter ops, the memory governor, the
+settings ops, the runs and the ops a front end is built from. An op that fits none of the name rules is listed under "Other tools"
 (today the flag ops other than `chat_flag`, which the `chat_` rule puts under "Chat lab").
 Job ops are tagged `job`.
 
@@ -100,13 +100,15 @@ Job ops are tagged `job`.
 | Chat lab | `scenario` (job), `recall` (job), `gates` (job), `budget` (job), `chat_save`, `chat_load`, `chat_flag` |
 | RL | `rl_rollout` (job), `rl_env_open`, `rl_env_reset`, `rl_env_step`, `rl_env_close` |
 | Corpus | `corpus_stage` (job) |
-| Trace | `probe_sites`, `trace_lens`, `trace_dla`, `trace_attn`, `trace_patch` (job) |
+| Trace | `probe_sites`, `trace_lens`, `trace_dla`, `trace_attn`, `trace_patch` (job), `trace_flow` |
 | Steer | `neuron_find` (job), `neuron_edit` (job), `steer_fit`, `steer_apply`, `steer_sweep` (job), `moe_router` (job) |
 | Latent | `latent_capture` (job), `latent_stats`, `latent_project`, `latent_neighbors`, `latent_direction` |
 | Adapters | `adapter_load`, `adapters`, `adapter_unload`, `adapter_route` |
 | Other tools | `flag_generation`, `flag_arena`, `flags_list`, `flags_get`, `flags_export` |
 | Memory governor | `resources`, `resources_policy`, `resources_preflight`, `models_loaded`, `model_unload` |
-| Settings | `settings_get`, `settings_set`, `settings_write` |
+| Settings | `settings_get`, `settings_set`, `settings_write`, `settings_profile` |
+| Runs | `prompts`, `run_plan`, `run_start`, `run_retune`, `run_stop`, `run_state`, `run_flag`, `run_close` |
+| Front end | `events`, `describe`, `result_view`, `form_save`, `form_load`, `fs_list` |
 <!-- /snapshot:lab-groups -->
 
 Typing filters (lowercase letters and `_`; `Backspace` deletes, `Esc` clears): first by op
@@ -271,6 +273,7 @@ row opens on the table it was asked from.
 | `lain-eval/trace-dla/v1` | bars per component; sum, logit and residual error in the footer |
 | `lain-eval/trace-attn/v1` | heatmap of mean entropy, layer x head; `Enter` opens a head as a query x key heatmap (token labels when the run's `text` is known), the selected query's largest keys as bars; `Backspace` returns |
 | `lain-eval/trace-patch/v1` | heatmap site x position, diverging around 0, with the metric and both prompts' token rows above it; a table of the top sites |
+| `lain-eval/trace-flow/v1` | residual norm by depth as bars, plus a layer trajectory table (depth, norm, KL to final, entropy, top-1 token, firing neuron count) |
 | `lain-eval/precision-matrix/v1` | per model: the G-QAT gate strip (pass / fail / inconclusive) over the leave-one-out waterfall with intervals, sum and interaction term in the footer; a table of the plans |
 | `lain-eval/precision-whatif/v1` | table, with `nats_per_saved_kib` added and sorted by it |
 | `lain-eval/precision-kv/v1` | the KV 2 x 2 as a table with a CE column per position bucket; the KV cost table |
@@ -379,7 +382,7 @@ raises the same dialog before the governor is asked. Unset, only the governor de
 
 ## Keys
 
-The keys of the panes are rows of the action table (`src/tui/keymap.rs`), so the status
+The keys of the panes are rows of the action table (`src/ui.rs`), so the status
 row, the key reference (`?` twice) and the Lab menu list them from one source.
 
 | Where | Keys |

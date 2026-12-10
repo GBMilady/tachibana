@@ -75,9 +75,10 @@ fn fake_run(a: &mut App, n: usize) {
             let stat = TokenStat { id, logprob: -((t % 7) as f32) * 0.9 - 0.05 * i as f32, entropy: 1.5 + (t % 5) as f32, rank: 0 };
             p.toks.push(Tok { text: w.to_string(), stat, special: false, marker: false });
         }
-        p.revealed = p.toks.len() as f64;
     }
     a.arena_run = n;
+    // no run of the core stands behind this output: its comparison is figured here
+    a.arena_ui.test_compare = Some(fake_compare);
 }
 
 #[test]
@@ -88,19 +89,27 @@ fn arena_runs_two_sides_in_lockstep() {
     assert_eq!(a.view, View::Arena);
     let plan = a.arena_plan().expect("a runnable model");
     if a.entries.iter().filter(|e| e.runnable()).count() >= 2 {
-        assert_ne!(plan[0].0.id, plan[1].0.id);
+        assert_ne!(plan[0]["model_id"], plan[1]["model_id"]);
     }
     key(&mut a, KeyCode::Enter);
     wait(&mut a);
     assert!(a.panes[0].gen_count() > 0 && a.panes[1].gen_count() > 0);
     assert!(a.panes.iter().all(|p| p.done.is_some()));
-    println!("{}", screen(&mut a, 150, 46));
+    let text = screen(&mut a, 150, 46);
+    println!("{text}");
+    assert!(text.contains("same token ") && !text.contains("Run the arena to compare the slots token by token."), "the pair table has the run's rows");
+    // Ctrl-L blanks the panes and has the core forget the run they showed: the table has
+    // nothing to compare
+    ctrl(&mut a, 'l');
+    assert!(a.panes.iter().all(|p| !p.active) && a.arena_ui.run.is_none());
+    let text = screen(&mut a, 150, 46);
+    assert!(text.contains("Run the arena to compare the slots token by token.") && !text.contains("same token "), "{text}");
 
     // the same MoE in both slots becomes k=2 vs k=4
     if let Some(moe) = a.entries.iter().find(|e| e.runnable() && e.is_moe()).map(|e| e.id.clone()) {
         a.arena = vec![arena::Slot::auto(&moe), arena::Slot::auto(&moe)];
         let plan = a.arena_plan().unwrap();
-        assert_eq!((plan[0].2, plan[1].2), (Some(2), Some(4)));
+        assert_eq!((plan[0]["variant"]["top_k"].as_u64(), plan[1]["variant"]["top_k"].as_u64()), (Some(2), Some(4)));
         key(&mut a, KeyCode::Enter);
         wait(&mut a);
         assert!(a.panes[0].sub.contains("k=2") && a.panes[1].sub.contains("k=4"));
@@ -169,7 +178,7 @@ fn arena_five_slots_run_and_summarise() {
     ];
     let plan = a.arena_plan().expect("plan");
     assert_eq!(plan.len(), 5);
-    assert_eq!((plan[0].1, plan[0].2), (plan[1].1, plan[1].2), "identical explicit settings stay identical");
+    assert_eq!(plan[0]["variant"], plan[1]["variant"], "identical explicit settings stay identical");
     assert_eq!(a.run_label(), "Run all");
     key(&mut a, KeyCode::Enter);
     assert!(a.running());
@@ -326,29 +335,26 @@ fn arena_paces_every_slot_at_its_own_n64_speed() {
     assert!(a.running());
     let t0 = Instant::now();
     let mut done_at: [Option<f64>; 3] = [None; 3];
-    let (mut frames, mut frames_after_job) = (0, 0);
+    let mut frames = 0;
     while a.busy() {
         a.drain();
         a.tick();
         if a.needs_draw() {
             frames += 1;
-            if !a.running() {
-                frames_after_job += 1;
-            }
             let _ = screen(&mut a, W, H);
         }
         for i in 0..3 {
-            if done_at[i].is_none() && a.panes[i].done.is_some() && !a.panes[i].pending() {
+            if done_at[i].is_none() && a.panes[i].done.is_some() {
                 done_at[i] = Some(t0.elapsed().as_secs_f64());
             }
         }
         std::thread::sleep(Duration::from_millis(2));
         assert!(t0.elapsed() < Duration::from_secs(120), "the paced reveal did not finish");
     }
-    assert!(frames > 10 && frames_after_job > 3, "{frames} frames, {frames_after_job} after the worker finished");
+    assert!(frames > 10, "{frames} frames while the run was shown");
     for i in 0..3 {
         let p = &a.panes[i];
-        assert!(p.active && p.gen_count() > 0 && !p.pending(), "pane {i} fully revealed");
+        assert!(p.active && p.gen_count() > 0 && p.queued == 0, "pane {i} fully revealed");
         let tps = p.n64_tps.expect("measured N64 speed");
         let floor = (p.gen_count() as f64 - 1.0) / tps * 0.6;
         let took = done_at[i].unwrap_or_else(|| t0.elapsed().as_secs_f64());

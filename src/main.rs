@@ -21,14 +21,61 @@ tachibana — test, compare and evaluate Lain64 N64 language models
 
 USAGE
   tachibana [--root DIR]                    interactive TUI
+  tachibana [--connect URL --token TOK]     TUI, CLI, or MCP as a remote network client
   tachibana <command> [flags] [--json]      run one operation headless
   tachibana call <op> '<json arguments>'    run an operation with JSON arguments
   tachibana mcp [--root DIR]                MCP server on stdio for agent harnesses
+  tachibana web [--port N] [--open]         local browser app on 127.0.0.1 only;
+                                            prints the single-use URL that opens a session
+  tachibana serve [flags]                   production async network daemon (auth, RBAC,
+                                            TLS, Streamable HTTP /mcp, cluster mesh)
+  tachibana auth <subcommand>               manage users and scoped Bearer API keys
 
-  --root DIR   models root (else $LAIN_MODELS_ROOT, else ./library)
-  --json       print the operation's result object and nothing else on stdout
+  --root DIR        models root (else $LAIN_MODELS_ROOT, else ./library)
+  --json            print the operation's result object and nothing else on stdout
+  --connect URL     connect TUI, CLI, or stdio MCP to a remote `tachibana serve` daemon
+                    (else $TACHIBANA_URL)
+  --token TOKEN     Bearer API key (`tch_...`) for --connect (else $TACHIBANA_TOKEN)
+  --node NAME       target cluster node name or 'auto' when using --connect
+  --insecure        accept self-signed TLS certificates when using --connect
 
-SETTINGS (before the command; for mcp also after it)
+SERVE (after serve: production network daemon)
+  --bind ADDR           socket address to bind (default 127.0.0.1:7164; e.g. 0.0.0.0:7164)
+  --tls-cert FILE       PEM certificate chain for native Rustls HTTPS
+  --tls-key FILE        PEM private key for native Rustls HTTPS
+  --trust-proxy         honor X-Forwarded-For / X-Forwarded-Proto from a reverse proxy
+  --allow-origin URL    add an allowed browser Origin for CORS (repeatable)
+  --auth-file FILE      persistent auth store path (default <config>/tachibana/auth.json)
+  --audit-file FILE     append-only JSONL audit log path (default <config>/tachibana/audit.jsonl)
+  --cluster-file FILE   persistent peer registry path (default <config>/tachibana/cluster.json)
+  --schedules-file FILE persistent schedules path (default <config>/tachibana/schedules.json)
+  --data-dir DIR        writable workspace root for non-admin sandbox (repeatable)
+  --node-name NAME      human-readable cluster node name (default hostname)
+  --node-tag TAG        tag for this node in cluster discovery (repeatable)
+  --peer NAME=URL       register a cluster peer at startup (repeatable; use --peer-token)
+  --peer-token TOKEN    default Bearer token for --peer registrations
+  --admin-user NAME     bootstrap admin username if auth store is empty (default admin)
+  --admin-password PW   bootstrap admin password (else $TACHIBANA_ADMIN_PASSWORD or random)
+  --assets DIR          serve a built page from DIR instead of the embedded copy
+  --selftest            also serve the page's self-test (/?selftest=1)
+
+AUTH (after auth: offline / bootstrap credential management)
+  auth init [--auth-file FILE] [--admin-user NAME] [--admin-password PW]
+  auth user add --username NAME --password PW [--role viewer|researcher|operator|admin]
+  auth user delete --username NAME
+  auth user list
+  auth key create --label NAME [--role ...] [--max-calls N] [--max-wall-ms MS]
+  auth key revoke --id ID
+  auth key list
+
+WEB (after web; the settings flags are the TUI's)
+  --port N                 the port on 127.0.0.1 (default 7164; 0 picks a free one)
+  --open                   hand the address to the system's browser
+  --assets DIR             serve a built page from DIR instead of the one in the binary
+  --selftest               also serve the page's self-test (/?selftest=1)
+  --client-grace SECONDS   how long a window that went quiet keeps its runs (default 60)
+
+SETTINGS (before the command; for mcp and web also after it)
   --settings shared|FILE   read the user's settings file (shared) or FILE
   --profile NAME           use that profile of the file (the user's file unless --settings FILE)
   --no-settings            built-in defaults only: nothing is read, nothing is saved
@@ -70,7 +117,7 @@ fn help() -> String {
         s.push_str(&format!("  {:<20} {}{}\n", op.name, first, kind));
     }
     s.push_str("\nMemory guard: every load, session and job is checked against free memory; nothing else limits how many run at once.\n  --mem-guard enforce|warn|off  after a command: that call (a job: everything it starts); before it: the whole run\n  TACHIBANA_MEM_GUARD=warn|off  always; `resources` shows the policy in force, `resources_policy` sets it until exit\n  call --batch FILE             one {\"op\", \"arguments\", \"mem_guard\"?} per line, run in order in one process (- = stdin)\n");
-    s.push_str("\nSettings: the TUI reads and writes <config>/tachibana/settings.json ($XDG_CONFIG_HOME, else ~/.config). A headless run\n(a command, call, mcp) reads no settings file unless its own command line says so; no environment variable does.\n  --settings shared|FILE, --profile NAME   arguments left out are filled from the saved shared values or the profile;\n                                           the result then carries a `settings` block (file, SHA-256, what was applied)\n  settings_get                             what this run reads, and every setting with its value and where it comes from\n");
+    s.push_str("\nSettings: the TUI and the web UI read and write <config>/tachibana/settings.json ($XDG_CONFIG_HOME, else ~/.config). A headless run\n(a command, call, mcp) reads no settings file unless its own command line says so; no environment variable does.\n  --settings shared|FILE, --profile NAME   arguments left out are filled from the saved shared values or the profile;\n                                           the result then carries a `settings` block (file, SHA-256, what was applied)\n  settings_get                             what this run reads, and every setting with its value and where it comes from\n");
     s.push_str("\nExit codes: 0 success, 1 runtime failure, 2 usage error, 3 refused by the memory guard.\n");
     s
 }
@@ -876,6 +923,267 @@ fn open(root: std::path::PathBuf, st: Settings, flags: &SettingsFlags) -> Result
     Ok(ctx)
 }
 
+/// `tachibana web [--port N] [--open] [--assets DIR] [--selftest] [--client-grace SECONDS]`:
+/// the user's own front end in a browser. Its settings are the TUI's (the user's file, or
+/// `--settings FILE`, or `--no-settings` for the built-in defaults and no save target), and
+/// a settings file that cannot be read does not stop it. Standard output carries the
+/// address, one line, and nothing else; a further line on standard input that is not `q`
+/// prints a fresh one (for a second browser), `q` stops the server.
+fn web(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, session_guard: bool) -> Result<i32> {
+    use tachibana::web;
+    flags.take_all(&mut a)?;
+    let mut options = web::Options::default();
+    if let Some(v) = a.value("--port")? {
+        options.port = v.parse().map_err(|_| bad(format!("--port must be a port number 0..=65535 (0 picks a free one), got {v:?}")))?;
+    }
+    if let Some(v) = a.value("--assets")? {
+        options.assets = Some(registry::expand_home(&v));
+    }
+    if let Some(v) = a.value("--client-grace")? {
+        let seconds: f64 = v.parse().ok().filter(|s: &f64| s.is_finite() && *s >= 0.0 && *s <= 86_400.0).ok_or_else(|| bad(format!("--client-grace must be seconds 0..=86400, got {v:?}")))?;
+        options.client_grace = std::time::Duration::from_secs_f64(seconds);
+    }
+    options.open = a.flag("--open");
+    options.selftest = a.flag("--selftest");
+    a.done()?;
+    if session_guard {
+        return Err(bad("--mem-guard before a command sets the policy of a headless run; the web server follows TACHIBANA_MEM_GUARD, and its page sets a policy per view"));
+    }
+    if flags.write {
+        return Err(bad("--settings-write is for a headless run (a command or mcp); the web server saves to its own settings file"));
+    }
+    let mut st = flags.tui()?;
+    let root = root_of(root_flag, &mut st)?;
+    // a form or a settings export never lands on a settings file: this run's own, and the user's
+    let protect = st.file().map(std::path::Path::to_path_buf).or_else(settings::user_path);
+    let ctx = Ctx::open(root)?;
+    ctx.set_settings(st);
+    ctx.protect_settings_file(protect);
+    let mut announce = |address: &str| {
+        println!("tachibana web: {address}");
+        let _ = std::io::stdout().flush();
+    };
+    web::serve(ctx, options, std::io::BufReader::new(std::io::stdin()), &mut announce)?;
+    Ok(0)
+}
+
+/// `tachibana serve [...]`: production async Tokio/Axum network daemon with Argon2id +
+/// scoped API key authentication, RBAC/ACL, path sandboxing, optional native TLS,
+/// Streamable HTTP `/mcp`, and multi-node Cluster Mesh federation.
+fn serve_cmd(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, session_guard: Option<tachibana::resources::Policy>) -> Result<i32> {
+    use tachibana::auth;
+    use tachibana::server::{self, ServeOptions};
+
+    flags.take_all(&mut a)?;
+    let mut opts = ServeOptions::default();
+    if let Some(v) = a.value("--bind")? {
+        opts.bind = v.parse().map_err(|_| bad(format!("--bind must be HOST:PORT (e.g. 0.0.0.0:7164), got {v:?}")))?;
+    }
+    if let Some(v) = a.value("--tls-cert")? {
+        opts.tls_cert = Some(registry::expand_home(&v));
+    }
+    if let Some(v) = a.value("--tls-key")? {
+        opts.tls_key = Some(registry::expand_home(&v));
+    }
+    if opts.tls_cert.is_some() != opts.tls_key.is_some() {
+        return Err(bad("pass both --tls-cert and --tls-key together"));
+    }
+    opts.trust_proxy = a.flag("--trust-proxy");
+    opts.selftest = a.flag("--selftest");
+    if let Some(v) = a.value("--assets")? {
+        opts.assets = Some(registry::expand_home(&v));
+    }
+    while let Some(o) = a.value("--allow-origin")? {
+        opts.allow_origins.push(o);
+    }
+    let auth_file = a.value("--auth-file")?.map(|v| registry::expand_home(&v)).or_else(auth::default_auth_path);
+    let audit_file = a.value("--audit-file")?.map(|v| registry::expand_home(&v)).or_else(auth::default_audit_path);
+    let cluster_file = a.value("--cluster-file")?.map(|v| registry::expand_home(&v)).or_else(auth::default_cluster_path);
+    let schedules_file = a.value("--schedules-file")?.map(|v| registry::expand_home(&v)).or_else(tachibana::scheduler::default_schedules_path);
+    let mut data_dirs = Vec::new();
+    while let Some(d) = a.value("--data-dir")? {
+        data_dirs.push(registry::expand_home(&d));
+    }
+    let node_name = a.value("--node-name")?;
+    let mut node_tags = Vec::new();
+    while let Some(t) = a.value("--node-tag")? {
+        node_tags.push(t);
+    }
+    let mut peers = Vec::new();
+    while let Some(p) = a.value("--peer")? {
+        peers.push(p);
+    }
+    let peer_token = a.value("--peer-token")?;
+    let admin_user = a.value("--admin-user")?.unwrap_or_else(|| "admin".into());
+    let admin_password = a.value("--admin-password")?.or_else(|| std::env::var("TACHIBANA_ADMIN_PASSWORD").ok());
+    a.done()?;
+
+    // Initialize structured tracing if RUST_LOG is set
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "tachibana=info,tower_http=info".into()))
+        .with_writer(std::io::stderr)
+        .try_init();
+
+    let mut st = flags.tui()?;
+    let root = root_of(root_flag, &mut st)?;
+    if data_dirs.is_empty() {
+        data_dirs.push(root.join("reports"));
+        data_dirs.push(root.join("files"));
+        data_dirs.push(root.join("flags"));
+    }
+    let protect = st.file().map(std::path::Path::to_path_buf).or_else(settings::user_path);
+    let ctx = Ctx::open(root)?;
+    ctx.set_settings(st);
+    ctx.protect_settings_file(protect);
+    ctx.session.set_policy(session_guard);
+
+    ctx.auth.configure(auth_file.clone(), audit_file.clone(), data_dirs, true)?;
+    let bootstrap = ctx.auth.ensure_bootstrap_admin(&admin_user, admin_password.as_deref())?;
+
+    let scheme = if opts.tls_cert.is_some() { "https" } else { "http" };
+    let public_url = format!("{scheme}://{}", opts.bind);
+    ctx.cluster.configure(node_name, Some(public_url), node_tags, cluster_file)?;
+    ctx.scheduler.configure(schedules_file)?;
+    ctx.scheduler.ensure_worker(&ctx);
+    for spec in peers {
+        let Some((name, url)) = spec.split_once('=') else {
+            return Err(bad(format!("--peer must be NAME=URL, got {spec:?}")));
+        };
+        ctx.cluster.upsert_peer(name, url, peer_token.clone(), Vec::new(), false)?;
+    }
+
+    let (_, resolved_node, _) = ctx.cluster.local_identity();
+    server::serve_blocking(ctx, opts, move |addr, tls| {
+        let proto = if tls { "https" } else { "http" };
+        println!("tachibana serve: {proto}://{addr} (node={resolved_node}, mcp={proto}://{addr}/mcp)");
+        if let Some(p) = &auth_file {
+            println!("  auth store: {}", p.display());
+        }
+        if let Some((u, pw)) = &bootstrap {
+            println!("  [BOOTSTRAP ADMIN CREATED] username={u} password={pw}");
+            println!("  Change or rotate this password after signing in, or mint scoped API keys via `auth_key_create`.");
+        }
+        let _ = std::io::stdout().flush();
+    })?;
+    Ok(0)
+}
+
+/// `tachibana auth <init|user|key> ...`: manage persistent credentials and API keys offline.
+fn auth_cmd(mut a: Args, json_out: bool) -> Result<i32> {
+    use tachibana::auth::{self, AuthManager, Budget, Role};
+    let auth_file = a.value("--auth-file")?.map(|v| registry::expand_home(&v)).or_else(auth::default_auth_path);
+    let mgr = AuthManager::new_in_memory();
+    mgr.configure(auth_file.clone(), None, Vec::new(), true)?;
+
+    let sub = if !a.rest.is_empty() { a.rest.remove(0) } else { return Err(bad("auth needs a subcommand: init, user, or key")) };
+    match sub.as_str() {
+        "init" => {
+            let user = a.value("--admin-user")?.unwrap_or_else(|| "admin".into());
+            let pw = a.value("--admin-password")?.or_else(|| std::env::var("TACHIBANA_ADMIN_PASSWORD").ok());
+            a.done()?;
+            match mgr.ensure_bootstrap_admin(&user, pw.as_deref())? {
+                Some((u, pass)) => {
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&json!({"created": true, "username": u, "password": pass, "auth_file": auth_file}))?);
+                    } else {
+                        println!("Initialized auth store with admin user `{u}` password `{pass}`");
+                    }
+                }
+                None => {
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&json!({"created": false, "message": "auth store already has active users"}))?);
+                    } else {
+                        println!("Auth store already has active users.");
+                    }
+                }
+            }
+            Ok(0)
+        }
+        "user" => {
+            let act = if !a.rest.is_empty() { a.rest.remove(0) } else { return Err(bad("auth user needs: add, delete, or list")) };
+            match act.as_str() {
+                "add" => {
+                    let username = a.value("--username")?.ok_or_else(|| bad("--username is required"))?;
+                    let password = a.value("--password")?;
+                    let role_s = a.value("--role")?.unwrap_or_else(|| "researcher".into());
+                    let role = Role::parse(&role_s).ok_or_else(|| bad(format!("invalid --role {role_s:?}")))?;
+                    a.done()?;
+                    let rec = mgr.upsert_user(&username, password.as_deref(), role, true)?;
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&rec.public_json())?);
+                    } else {
+                        println!("Saved user `{}` (role={})", rec.username, rec.role);
+                    }
+                    Ok(0)
+                }
+                "delete" => {
+                    let username = a.value("--username")?.ok_or_else(|| bad("--username is required"))?;
+                    a.done()?;
+                    let deleted = mgr.delete_user(&username)?;
+                    println!("{}", if json_out { json!({"username": username, "deleted": deleted}).to_string() } else if deleted { format!("Deleted user `{username}`") } else { format!("User `{username}` not found") });
+                    Ok(0)
+                }
+                "list" => {
+                    a.done()?;
+                    let users: Vec<Value> = mgr.list_users().iter().map(|u| u.public_json()).collect();
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&users)?);
+                    } else {
+                        for u in mgr.list_users() {
+                            println!("  {:<20} {:<12} active={}", u.username, u.role, u.active);
+                        }
+                    }
+                    Ok(0)
+                }
+                other => Err(bad(format!("unknown auth user action {other:?} (add, delete, list)"))),
+            }
+        }
+        "key" => {
+            let act = if !a.rest.is_empty() { a.rest.remove(0) } else { return Err(bad("auth key needs: create, revoke, or list")) };
+            match act.as_str() {
+                "create" => {
+                    let label = a.value("--label")?.ok_or_else(|| bad("--label is required"))?;
+                    let role_s = a.value("--role")?.unwrap_or_else(|| "researcher".into());
+                    let role = Role::parse(&role_s).ok_or_else(|| bad(format!("invalid --role {role_s:?}")))?;
+                    let max_calls = a.value("--max-calls")?.map(|v| v.parse::<u64>().map_err(|_| bad("--max-calls must be integer"))).transpose()?;
+                    let max_wall_ms = a.value("--max-wall-ms")?.map(|v| v.parse::<u64>().map_err(|_| bad("--max-wall-ms must be integer"))).transpose()?;
+                    let budget = if max_calls.is_some() || max_wall_ms.is_some() { Some(Budget { max_calls, max_wall_ms }) } else { None };
+                    a.done()?;
+                    let (rec, secret) = mgr.create_key(&label, role, None, Vec::new(), budget, None, Some("cli".into()))?;
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&json!({"key": rec.public_json(), "token": secret}))?);
+                    } else {
+                        println!("Created API key `{}` (id={}, role={})", rec.label, rec.id, rec.role);
+                        println!("TOKEN (shown once): {secret}");
+                    }
+                    Ok(0)
+                }
+                "revoke" => {
+                    let id = a.value("--id")?.ok_or_else(|| bad("--id is required"))?;
+                    a.done()?;
+                    let ok = mgr.revoke_key(&id)?;
+                    println!("{}", if json_out { json!({"id": id, "revoked": ok}).to_string() } else if ok { format!("Revoked key `{id}`") } else { format!("Key `{id}` not found") });
+                    Ok(0)
+                }
+                "list" => {
+                    a.done()?;
+                    let keys: Vec<Value> = mgr.list_keys().iter().map(|k| k.public_json()).collect();
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&keys)?);
+                    } else {
+                        for k in mgr.list_keys() {
+                            println!("  {:<22} {:<14} {:<11} revoked={} label={}", k.id, k.prefix, k.role, k.revoked, k.label);
+                        }
+                    }
+                    Ok(0)
+                }
+                other => Err(bad(format!("unknown auth key action {other:?} (create, revoke, list)"))),
+            }
+        }
+        other => Err(bad(format!("unknown auth subcommand {other:?} (init, user, key)"))),
+    }
+}
+
 fn real_main() -> Result<i32> {
     let mut a = Args { rest: std::env::args().skip(1).collect() };
     if a.rest.iter().any(|x| x == "--help" || x == "-h") {
@@ -884,6 +1192,10 @@ fn real_main() -> Result<i32> {
     }
     let root_flag = a.value("--root")?;
     let json_out = a.flag("--json");
+    let connect_url = a.value("--connect")?.or_else(|| std::env::var("TACHIBANA_URL").ok().filter(|s| !s.trim().is_empty()));
+    let connect_token = a.value("--token")?.or_else(|| std::env::var("TACHIBANA_TOKEN").ok().filter(|s| !s.trim().is_empty()));
+    let connect_node = a.value("--node")?;
+    let connect_insecure = a.flag("--insecure");
     // before the command: the settings flags, and `--mem-guard P`, the policy of this
     // whole run (the session scope; after the command it is that op's `mem_guard` argument)
     let mut flags = SettingsFlags::default();
@@ -912,16 +1224,73 @@ fn real_main() -> Result<i32> {
         // the last step before the TUI, after every argument has been checked: its settings
         let mut st = flags.tui()?;
         let root = root_of(root_flag.as_deref(), &mut st)?;
-        tui::run(root, st)?;
+        if let Some(url) = connect_url {
+            let mut cfg = tachibana::client::RemoteConfig::new(url, connect_token, "tui")?;
+            cfg.node = connect_node;
+            cfg.insecure_tls = connect_insecure;
+            let remote = tachibana::client::RemoteClient::connect(cfg)?;
+            tui::run_remote(root, st, remote)?;
+        } else {
+            tui::run(root, st)?;
+        }
         return Ok(0);
     };
+    if cmd == "serve" {
+        return serve_cmd(a, flags, root_flag.as_deref(), session_guard);
+    }
+    if cmd == "auth" {
+        return auth_cmd(a, json_out);
+    }
     if cmd == "mcp" {
         flags.take_all(&mut a)?;
         a.done()?;
+        if let Some(url) = connect_url {
+            let mut cfg = tachibana::client::RemoteConfig::new(url, connect_token, "mcp-bridge")?;
+            cfg.node = connect_node;
+            cfg.insecure_tls = connect_insecure;
+            let remote = tachibana::client::RemoteClient::connect(cfg)?;
+            tachibana::mcp::serve_remote(remote, std::io::stdin().lock(), std::io::stdout())?;
+            return Ok(0);
+        }
         let mut st = flags.headless()?;
         let ctx = open(root_of(root_flag.as_deref(), &mut st)?, st, &flags)?;
         ctx.session.set_policy(session_guard);
         tachibana::mcp::serve(ctx, std::io::stdin().lock(), std::io::stdout())?;
+        return Ok(0);
+    }
+    if cmd == "web" {
+        return web(a, flags, root_flag.as_deref(), session_guard.is_some());
+    }
+    // Remote CLI execution when --connect / TACHIBANA_URL is set
+    if let Some(url) = connect_url {
+        let mut cfg = tachibana::client::RemoteConfig::new(url, connect_token, "cli")?;
+        cfg.node = connect_node;
+        cfg.insecure_tls = connect_insecure;
+        let remote = tachibana::client::RemoteClient::connect(cfg)?;
+        let (op_name, arguments): (String, Value) = match cmd.as_str() {
+            "call" => {
+                if a.rest.is_empty() {
+                    return Err(bad("call needs an operation name: tachibana --connect URL call <op> '<json>'"));
+                }
+                let name = a.rest.remove(0);
+                let raw = if a.rest.is_empty() { "{}".to_string() } else { a.rest.remove(0) };
+                a.done()?;
+                let v: Value = serde_json::from_str(&raw).map_err(|e| bad(format!("call {name}: arguments are not JSON: {e}")))?;
+                (name, v)
+            }
+            "list" => {
+                a.done()?;
+                ("models".into(), json!({}))
+            }
+            "gen" => ("generate".into(), gen_args(&mut a)?),
+            "chat" => ("chat_script".into(), chat_args(&mut a)?),
+            other => {
+                let op = ops::find_op(other).ok_or_else(|| bad(format!("unknown command {other:?} (see --help)")))?;
+                (op.name.to_string(), flags_to_args(op, &mut a)?)
+            }
+        };
+        let res = remote.call(None, &op_name, arguments)?;
+        println!("{}", serde_json::to_string_pretty(&res)?);
         return Ok(0);
     }
     let mut st = flags.headless()?;

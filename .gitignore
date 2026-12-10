@@ -11,3 +11,5 @@ target/
 /library/reports/
 /library/flags/
 /library/checkpoints/
+/web/node_modules/
+/web/dist/

@@ -1,0 +1,500 @@
+{
+  "events": [
+    {
+      "data": {
+        "state": "running"
+      },
+      "kind": "state",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "dropped": 0,
+        "prefix": [
+          {
+            "special": false,
+            "text": "The Wired is"
+          }
+        ],
+        "prompt_tokens": 6,
+        "side": 0
+      },
+      "kind": "primed",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "dropped": 0,
+        "prefix": [
+          {
+            "special": false,
+            "text": "The Wired is"
+          }
+        ],
+        "prompt_tokens": 6,
+        "side": 1
+      },
+      "kind": "primed",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.8044,
+        "id": 350,
+        "index": 0,
+        "logprob": -4.8381,
+        "pending": 0,
+        "piece": "ig",
+        "rank": 15,
+        "side": 0,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.812,
+        "id": 286,
+        "index": 0,
+        "logprob": -4.8425,
+        "pending": 0,
+        "piece": "�",
+        "rank": 15,
+        "side": 1,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.5653,
+        "id": 95,
+        "index": 1,
+        "logprob": -5.0842,
+        "pending": 0,
+        "piece": "?",
+        "rank": 30,
+        "side": 0,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.725,
+        "id": 171,
+        "index": 1,
+        "logprob": -5.4752,
+        "pending": 0,
+        "piece": "�",
+        "rank": 48,
+        "side": 1,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.6829,
+        "id": 384,
+        "index": 2,
+        "logprob": -3.9703,
+        "pending": 0,
+        "piece": "ways",
+        "rank": 1,
+        "side": 0,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.5506,
+        "id": 150,
+        "index": 2,
+        "logprob": -2.9005,
+        "pending": 0,
+        "piece": "v",
+        "rank": 0,
+        "side": 1,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.6396,
+        "id": 444,
+        "index": 3,
+        "logprob": -3.7032,
+        "pending": 0,
+        "piece": " time",
+        "rank": 1,
+        "side": 0,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.3138,
+        "id": 150,
+        "index": 3,
+        "logprob": -2.0859,
+        "pending": 0,
+        "piece": "v",
+        "rank": 0,
+        "side": 1,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "generated": 4,
+        "reason": "max tokens",
+        "side": 0
+      },
+      "kind": "done",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "generated": 4,
+        "reason": "max tokens",
+        "side": 1
+      },
+      "kind": "done",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "state": "finished"
+      },
+      "kind": "state",
+      "topic": "run:run-<id>"
+    }
+  ],
+  "start": {
+    "prompt": "The Wired is",
+    "prompt_tokens": 6,
+    "provenance": {
+      "models": [
+        {
+          "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+          "model_id": "tiny-dense",
+          "weights_bytes": 726452,
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+        }
+      ],
+      "tokenizer": {
+        "bytes": 5408,
+        "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+      }
+    },
+    "run_id": "run-<id>",
+    "schema": "lain-eval/run_start/v1",
+    "seed": 5,
+    "sides": [
+      {
+        "model_id": "tiny-dense",
+        "n64_tps": 30.0,
+        "side": 0,
+        "variant": {
+          "label": "N64-QAT",
+          "quant": "n64",
+          "top_k": null
+        }
+      },
+      {
+        "model_id": "tiny-dense",
+        "n64_tps": 30.0,
+        "side": 1,
+        "variant": {
+          "label": "FP32",
+          "quant": "fp32",
+          "top_k": null
+        }
+      }
+    ],
+    "state": "running",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "state": {
+    "compare": {
+      "agreement": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "pair": {
+        "a": 0,
+        "b": 1,
+        "common": 4,
+        "first_difference": 0,
+        "rows": [
+          {
+            "a": {
+              "entropy": 5.8044,
+              "id": 350,
+              "logprob": -4.8381,
+              "piece": "ig",
+              "special": false
+            },
+            "b": {
+              "entropy": 5.812,
+              "id": 286,
+              "logprob": -4.8425,
+              "piece": "�",
+              "special": false
+            },
+            "delta": -0.0044,
+            "index": 0
+          },
+          {
+            "a": {
+              "entropy": 5.5653,
+              "id": 95,
+              "logprob": -5.0842,
+              "piece": "?",
+              "special": false
+            },
+            "b": {
+              "entropy": 5.725,
+              "id": 171,
+              "logprob": -5.4752,
+              "piece": "�",
+              "special": false
+            },
+            "delta": -0.391,
+            "index": 1
+          },
+          {
+            "a": {
+              "entropy": 5.6829,
+              "id": 384,
+              "logprob": -3.9703,
+              "piece": "ways",
+              "special": false
+            },
+            "b": {
+              "entropy": 5.5506,
+              "id": 150,
+              "logprob": -2.9005,
+              "piece": "v",
+              "special": false
+            },
+            "delta": 1.0698,
+            "index": 2
+          },
+          {
+            "a": {
+              "entropy": 5.6396,
+              "id": 444,
+              "logprob": -3.7032,
+              "piece": " time",
+              "special": false
+            },
+            "b": {
+              "entropy": 5.3138,
+              "id": 150,
+              "logprob": -2.0859,
+              "piece": "v",
+              "special": false
+            },
+            "delta": 1.6172,
+            "index": 3
+          }
+        ],
+        "same_tokens": 0
+      },
+      "summary": [
+        {
+          "differs_at": null,
+          "mean_entropy": 5.6731,
+          "mean_logprob": -4.3989,
+          "n": 4,
+          "n64_tps": 30.0,
+          "ppl": 81.3653,
+          "side": 0
+        },
+        {
+          "differs_at": 0,
+          "mean_entropy": 5.6003,
+          "mean_logprob": -3.826,
+          "n": 4,
+          "n64_tps": 30.0,
+          "ppl": 45.8801,
+          "side": 1
+        }
+      ]
+    },
+    "flags": [],
+    "params": {
+      "chat": false,
+      "max_tokens": 4,
+      "pace": false,
+      "stop": "none",
+      "temperature": 0.7,
+      "top_p": 0.9
+    },
+    "prompt": "The Wired is",
+    "provenance": {
+      "models": [
+        {
+          "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+          "model_id": "tiny-dense",
+          "weights_bytes": 726452,
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+        }
+      ],
+      "tokenizer": {
+        "bytes": 5408,
+        "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+      }
+    },
+    "retuned": false,
+    "run_id": "run-<id>",
+    "schema": "lain-eval/run_state/v1",
+    "seed": 5,
+    "sides": [
+      {
+        "generated": 4,
+        "model_id": "tiny-dense",
+        "n64_tps": 30.0,
+        "pending": 0,
+        "prefix": [
+          {
+            "special": false,
+            "text": "The Wired is"
+          }
+        ],
+        "prime": {
+          "dropped": 0,
+          "prompt_tokens": 6
+        },
+        "side": 0,
+        "stop_reason": "max tokens",
+        "text": "ig?ways time",
+        "tokens": [
+          {
+            "entropy": 5.8044,
+            "id": 350,
+            "logprob": -4.8381,
+            "piece": "ig",
+            "rank": 15,
+            "special": false
+          },
+          {
+            "entropy": 5.5653,
+            "id": 95,
+            "logprob": -5.0842,
+            "piece": "?",
+            "rank": 30,
+            "special": false
+          },
+          {
+            "entropy": 5.6829,
+            "id": 384,
+            "logprob": -3.9703,
+            "piece": "ways",
+            "rank": 1,
+            "special": false
+          },
+          {
+            "entropy": 5.6396,
+            "id": 444,
+            "logprob": -3.7032,
+            "piece": " time",
+            "rank": 1,
+            "special": false
+          }
+        ],
+        "variant": {
+          "label": "N64-QAT",
+          "quant": "n64",
+          "top_k": null
+        }
+      },
+      {
+        "generated": 4,
+        "model_id": "tiny-dense",
+        "n64_tps": 30.0,
+        "pending": 0,
+        "prefix": [
+          {
+            "special": false,
+            "text": "The Wired is"
+          }
+        ],
+        "prime": {
+          "dropped": 0,
+          "prompt_tokens": 6
+        },
+        "side": 1,
+        "stop_reason": "max tokens",
+        "text": "��vv",
+        "tokens": [
+          {
+            "entropy": 5.812,
+            "id": 286,
+            "logprob": -4.8425,
+            "piece": "�",
+            "rank": 15,
+            "special": false
+          },
+          {
+            "entropy": 5.725,
+            "id": 171,
+            "logprob": -5.4752,
+            "piece": "�",
+            "rank": 48,
+            "special": false
+          },
+          {
+            "entropy": 5.5506,
+            "id": 150,
+            "logprob": -2.9005,
+            "piece": "v",
+            "rank": 0,
+            "special": false
+          },
+          {
+            "entropy": 5.3138,
+            "id": 150,
+            "logprob": -2.0859,
+            "piece": "v",
+            "rank": 0,
+            "special": false
+          }
+        ],
+        "variant": {
+          "label": "FP32",
+          "quant": "fp32",
+          "top_k": null
+        }
+      }
+    ],
+    "state": "finished",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  }
+}

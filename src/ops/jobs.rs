@@ -7,8 +7,20 @@
 //! not now stays `queued` with `waiting_on: "memory"` and starts, first come first served,
 //! when enough is released. The reservation is given back when the job ends, is cancelled
 //! or panics. The CLI runs the same op inline instead (`run_op` admits it the same way).
+//!
+//! Every job publishes on the context's bus, topic `job:<job_id>`: `state {state,
+//! elapsed_s?, waiting_on?, ..}` whenever its state changes or it starts waiting for memory
+//! (the first `queued` is `{state}` alone; a wait carries what the status says of it:
+//! `waiting_bytes`, `shortfall_bytes`, `waiting_message` or `waiting_behind`; `running` and
+//! the states a job ends in carry `elapsed_s`, the seconds it has run), and through its
+//! control `progress {done, total, label, elapsed_s}`, `partial {index, item, elapsed_s}`
+//! (an op may say more beside a row: the eval's `best`) and `item`; a model it loads is
+//! `loading {model_id}`. A job
+//! submitted from inside a call through the bus (`Ctx::call`) runs under that call's caller:
+//! the job's thread re-enters the caller's frame, so the op reads the same origin.
 
 use super::{args, bad, guard, is_bad_args, is_cancelled, new_job_id, run_def, Ctx, JobCtl, OpDef};
+use crate::bus;
 use crate::resources::{Overrides, Policy, SessionScope};
 use anyhow::{anyhow, Result};
 use serde::Deserialize;
@@ -124,6 +136,10 @@ impl Job {
             v["resource_refused"] = r;
         }
         if with_partial && !prog.partial.is_empty() && !matches!(state, JobState::Done(_)) {
+            // (what the op said of the rows so far stands beside them: the eval's `best`)
+            for (k, x) in prog.beside {
+                v[k.as_str()] = x;
+            }
             v["partial"] = Value::Array(prog.partial);
         }
         match state {
@@ -133,6 +149,14 @@ impl Job {
         }
         v
     }
+}
+
+/// The `state` event of a job that starts to wait for memory: `queued`, with what its
+/// status says of the wait (`waiting_on`, and `waiting_bytes`, `shortfall_bytes`,
+/// `waiting_message` or `waiting_behind`).
+fn waiting_event(mut waiting: Value) -> Value {
+    waiting["state"] = json!(JobState::Queued.name());
+    waiting
 }
 
 #[derive(Default)]
@@ -180,14 +204,22 @@ impl JobManager {
             if state.finished() || !from(&state) {
                 return false;
             }
-            let now = Some(Instant::now());
+            let at = Instant::now();
+            let now = Some(at);
             if to.finished() {
                 *job.ended.lock().unwrap() = now;
             } else if matches!(to, JobState::Running) {
                 *job.started.lock().unwrap() = now;
+                job.ctl.mark_began(at);
             }
             job.history.lock().unwrap().push(to.name());
+            let name = to.name();
             *state = to;
+            // how long the job has run: 0 as it begins, its whole time as it ends (a job
+            // that ends without having run has none)
+            let elapsed = job.started.lock().unwrap().map(|s| at.duration_since(s).as_secs_f64()).unwrap_or(0.0);
+            // under the state lock, so the events of a job are in the order of its states
+            job.ctl.publish("state", json!({"state": name, "elapsed_s": elapsed}));
         }
         self.bump();
         true
@@ -240,7 +272,7 @@ impl JobManager {
         let ov = Overrides { invocation: None, job: mem_guard, session: Some(session.unwrap_or_else(|| ctx.session.clone())) };
         let plan = guard::plan_for(ctx, op, &arguments);
         let job = Arc::new(Job {
-            ctl: JobCtl::new(id.clone()),
+            ctl: JobCtl::new(id.clone()).on_bus(&ctx.bus, bus::job_topic(&id)),
             id,
             op: op.name,
             def: op,
@@ -258,6 +290,10 @@ impl JobManager {
         job.ctl.set_overrides(ov.clone());
         job.ctl.set_prepaid();
         self.jobs.lock().unwrap().push(job.clone());
+        job.ctl.publish("state", json!({"state": JobState::Queued.name()}));
+        // the caller of the call this job is submitted from, for the job's own thread; what
+        // that thread publishes about its work (a model it loads) goes to the job's topic
+        let frame = bus::CallFrame::current().map(|f| f.on_topic(bus::job_topic(&job.id)));
 
         // could it ever fit? Alone means: with nothing else pending on the books
         let verdict = ctx.governor.preflight(&plan, &ov);
@@ -289,19 +325,24 @@ impl JobManager {
                     let adm = ctx.governor.admit(&plan, &ov);
                     if adm.admitted() {
                         if let crate::resources::Verdict::Warn { report } = &adm.verdict {
-                            guard::emit_warning(&report.message);
+                            guard::warn_on(&ctx.bus, report);
                             admission_warning = serde_json::to_value(report).ok();
                         }
                         ctx.jobs.leave_queue(&job.id);
                         break (ctx, adm.reservations);
                     }
                     let r = adm.verdict.report();
-                    let first = job.waiting.lock().unwrap().replace(json!({"waiting_on": "memory", "waiting_bytes": r.needed_bytes, "shortfall_bytes": r.shortfall_bytes, "waiting_message": r.message})).is_none();
+                    let waiting = json!({"waiting_on": "memory", "waiting_bytes": r.needed_bytes, "shortfall_bytes": r.shortfall_bytes, "waiting_message": r.message});
+                    let first = job.waiting.lock().unwrap().replace(waiting.clone()).is_none();
                     if first {
+                        // (the event says what the status says: what it waits for, and how much)
+                        job.ctl.publish("state", waiting_event(waiting));
                         ctx.jobs.bump();
                     }
                 } else if job.waiting.lock().unwrap().is_none() {
-                    *job.waiting.lock().unwrap() = Some(json!({"waiting_on": "memory", "waiting_behind": ctx.jobs.queue.lock().unwrap().front().cloned()}));
+                    let waiting = json!({"waiting_on": "memory", "waiting_behind": ctx.jobs.queue.lock().unwrap().front().cloned()});
+                    *job.waiting.lock().unwrap() = Some(waiting.clone());
+                    job.ctl.publish("state", waiting_event(waiting));
                     ctx.jobs.bump();
                 }
                 let g = ctx.jobs.changed.0.lock().unwrap();
@@ -318,6 +359,7 @@ impl JobManager {
                 return;
             }
             let finish = Finish { ctx: ctx.clone(), job: job.clone() };
+            let _frame = frame.as_ref().map(|f| f.enter());
             let arguments = job.arguments.lock().unwrap().take().unwrap_or(Value::Null);
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_def(&ctx, job.def, arguments, &job.ctl)));
             let state = match r {

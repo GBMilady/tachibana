@@ -16,8 +16,8 @@ Where the data comes from, and nothing else:
   on the hermetic test root with a temporary home and no settings flag, so nothing saved
   on this machine is read; only the columns that define a setting are used, never its
   value in force.
-- `tools/themes.json`: the themes (the tables of `src/tui/theme.rs` are written from the
-  same file by `tools/gen_themes.py`).
+- `tools/themes.json`: the themes (the table of `src/themes.rs` is written from the same
+  file by `tools/gen_themes.py`).
 
   python3 tools/gen_docs.py            write the blocks
   python3 tools/gen_docs.py --check    write nothing; exit 1 when a block is out of date
@@ -188,7 +188,7 @@ def blocks(binary):
 
 
 def pages():
-    out = ["README.md"]
+    out = sorted(f for f in os.listdir(CRATE) if f.endswith(".md") and os.path.isfile(os.path.join(CRATE, f)))
     out += sorted(os.path.join("docs", f) for f in os.listdir(os.path.join(CRATE, "docs")) if f.endswith(".md"))
     return out
 

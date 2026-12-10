@@ -42,8 +42,8 @@ fn lab_view_browses_filters_and_is_wired_through_keymap_and_mouse() {
         assert!(ops::find_op(op).is_some(), "{op} is registered");
         assert_eq!(lab::GROUPS[lab::group_of(op)], "Settings", "{op}");
     }
-    assert_eq!(a.lab.ops.iter().filter(|o| lab::GROUPS[lab::group_of(o.name)] == "Settings").map(|o| o.name).collect::<Vec<_>>(), ["settings_get", "settings_set", "settings_write"]);
-    assert_eq!(lab::GROUPS.len(), 15);
+    assert_eq!(a.lab.ops.iter().filter(|o| lab::GROUPS[lab::group_of(o.name)] == "Settings").map(|o| o.name).collect::<Vec<_>>(), ["settings_get", "settings_set", "settings_write", "settings_profile"]);
+    assert_eq!(lab::GROUPS.len(), 17);
     let groups: Vec<usize> = a.lab.ops.iter().map(|o| lab::group_of(o.name)).collect();
     assert!(groups.windows(2).all(|w| w[0] <= w[1]), "the browser lists the ops group by group");
     type_text(&mut a, "adapter");
@@ -378,7 +378,12 @@ fn lab_renderers_draw_every_claimed_schema_and_fall_back_to_the_tree() {
         assert_eq!(a.lab.result.as_ref().unwrap().schema, *schema);
         assert_eq!((names.first(), a.lab.result.as_ref().unwrap().tab), (Some(&"summary"), 0), "{schema}: a result opens on its summary");
         assert_eq!(names.last(), Some(&"tree"), "{schema}: the JSON tree is always there");
-        for w in widgets.split(' ') {
+        // (the library names the kinds of section; two of them are other words on this screen)
+        for w in widgets.split(' ').map(|w| match w {
+            "text_pair" => "side",
+            "tokens" => "strip",
+            w => w,
+        }) {
             assert!(names.contains(&w), "{schema} claims a {w} and has {names:?}");
             if !kinds.contains(&w) {
                 kinds.push(w);
@@ -546,7 +551,7 @@ fn lab_jobs_panel_shows_cancels_and_reopens_results_from_disk() {
     // one worker's reservation fits, two do not: the second job queues on memory
     let probe = Arc::new(FixedProbe::machine(64 * GIB, GIB + GIB / 2, 8));
     let cfg = GovernorConfig { headroom_bytes: Some(0), safety_factor: 1.0, worker_overhead_bytes: GIB, probe_ttl_ms: 0, ..Default::default() };
-    let mut a = App::with_ctx(Ctx::open_with(tiny_root(), Governor::new(probe, cfg, None)).unwrap()).unwrap();
+    let mut a = owned(App::with_ctx(Ctx::open_with(tiny_root(), Governor::new(probe, cfg, None)).unwrap()).unwrap());
     key(&mut a, KeyCode::Char('5'));
     let out = lab_tmp("jobs");
     let slow = |seed: u64| json!({"models": ["tiny-dense"], "new_tokens": 48, "prompt_tokens": [16], "repeats": 400, "warmup": 0, "seed": seed});
@@ -1188,4 +1193,40 @@ fn lab_scrollbars_move_their_cursor_and_a_click_in_the_text_box_finds_the_cursor
     assert_eq!((0..3).map(|i| buf[(x0 + i, r.y)].symbol().to_string()).collect::<String>(), "The", "the first text column is where the text is");
     mouse(&mut a, MouseEventKind::Down(MouseButton::Left), x0 + 4, r.y);
     assert_eq!((a.focus, a.lab.edit.cursor), (Focus::LabEdit, 4), "the cursor is on the W");
+}
+
+/// What the lab runs is on the bus: a sync op in flight is a call of the app that the
+/// jobs panel lists and `c` stops through the bus; the memory readout follows the books
+/// by their `changed` events, with nothing running in the lab and no timer.
+#[test]
+fn lab_runs_are_calls_on_the_bus_and_the_readout_follows_the_books() {
+    let (_probe, mut a) = lab_app(64 * GIB);
+    // a call that would wait twenty seconds for an event that never comes
+    let t0 = Instant::now();
+    a.lab_start(ops::find_op("events").unwrap(), json!({"topics": ["no such topic"], "wait_ms": 20_000}));
+    pump(&mut a);
+    let rows = a.lab_jobs();
+    assert_eq!((rows.len(), rows[0].op.as_str(), rows[0].state.as_str(), rows[0].sync.is_some(), a.lab.runs.len()), (1, "events", "running", true, 1));
+    let call = rows[0].id.clone();
+    assert!(a.ctx.bus.calls().iter().any(|c| c.call_id == call && c.op == "events" && c.origin == "tui"), "the run is a call of the TUI on the bus");
+    assert!(screen(&mut a, W, H).contains(" Jobs  1 running "));
+    a.focus = Focus::LabJobs;
+    key(&mut a, KeyCode::Char('c'));
+    assert_eq!(a.status, "events: cancel requested");
+    lab_wait(&mut a, "the cancelled call answers", |a| a.lab.runs.is_empty());
+    assert!(t0.elapsed() < Duration::from_secs(10) && a.lab_jobs().is_empty() && !a.ctx.bus.calls().iter().any(|c| c.call_id == call), "{:?}", t0.elapsed());
+    // the readout: a model loaded by a run of the lab is on it when the run has answered
+    let reserved = |a: &App| a.lab.res.as_ref().and_then(|r| r["status"]["reserved_bytes"].as_u64()).unwrap_or(0);
+    assert_eq!(reserved(&a), 0);
+    lab_goto(&mut a, "generate");
+    a.lab.form.load(&json!({"model": "tiny-dense", "prompt": "the wired is", "max_tokens": 4, "seed": 1}));
+    ctrl(&mut a, 'r');
+    lab_wait(&mut a, "generate", |a| a.lab.result.is_some());
+    let held = reserved(&a);
+    assert!(held > 0 && held == lab_resources(&a, &scope_of(&a, Some("lab")))["status"]["reserved_bytes"].as_u64().unwrap());
+    // and when another caller changes the books, with the lab idle, the next pass shows it
+    a.client.call(None, "model_unload", json!({"all": true})).unwrap();
+    assert_eq!(reserved(&a), held, "not before the event loop has turned");
+    pump(&mut a);
+    assert_eq!(reserved(&a), 0, "the `changed` event of the books was read");
 }

@@ -1,8 +1,8 @@
 # Residual stream tracing (`tachibana::trace`)
 
-Four tools on top of the engine probes (`docs/engine-probes.md`). They read or edit the
+Five tools on top of the engine probes (`docs/engine-probes.md`). They read or edit the
 forward pass through `Probe`s and never change it. The ops `trace_lens`, `trace_dla`,
-`trace_attn`, `trace_patch` and `probe_sites` (`src/ops/interp_ops.rs`) run them.
+`trace_attn`, `trace_patch`, `trace_flow` and `probe_sites` (`src/ops/interp_ops.rs`) run them.
 
 | Tool | Question | Entry point | Schema |
 |---|---|---|---|
@@ -10,6 +10,7 @@ forward pass through `Probe`s and never change it. The ops `trace_lens`, `trace_
 | DLA | which component wrote this logit? | `trace::dla::run` | `lain-eval/trace-dla/v1` |
 | Attention | what does each head attend to? | `trace::attn::run` | `lain-eval/trace-attn/v1` |
 | Patching | which (site, position) carries the difference between two prompts? | `trace::patch::run` | `lain-eval/trace-patch/v1` |
+| Flow | how do residual streams, neurons, attention, MoE routers, and interventions evolve across steps and depth in 3D? | `trace::flow::run` | `lain-eval/trace-flow/v1` |
 
 Every `run` is `(&Arc<Model>, &Spec, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress))
 -> Result<Report, TraceError>`. Specs and reports are serde types. Inputs are token IDs; the
@@ -262,3 +263,20 @@ Two things differ from the spec this package was written to:
   (the engine has no site for cached K/V).
 - A lens cell costs one classifier pass (`vocab x dim`); the report reads every depth at
   every selected position.
+
+## Flow (`trace_flow`, `lain-eval/trace-flow/v1`)
+
+`trace_flow` (`src/trace/flow.rs`) performs a single instrumented forward pass across
+every depth (`embed`, `L0..Ln`, `final`) designed for 3D latent & residual-stream
+exploration ([observatory.md](observatory.md)):
+
+- **Inputs (`FlowSpec`)**: `text` (or `tokens`), `quant`, `lens_top_k`, `top_neurons`,
+  `neuron_bins`, `embed_cloud`, plus optional live surgical `edits` (`ablate` / `boost` /
+  `clamp`), steering `doses` (`layer`, `vector`, `scale`), and MoE `force_experts` /
+  `ban_experts`.
+- **Outputs (`FlowReport`)**: per-layer `residual_norm`, 3D PCA trajectory coordinates
+  `(x, y, z)`, `kl_to_final`, `entropy`, `top_logits`, top firing `neurons`, binned neuron
+  activation terrain, top attention arcs, MoE router weights, and (when interventions are
+  active) exact baseline-vs-intervened diffs.
+- Rendered interactively in Three.js in the Web **3D Observatory** (`7 3D`) and as a
+  residual-norm bar chart plus layer trajectory table in the TUI Lab (`src/ops/view.rs`).

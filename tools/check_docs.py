@@ -126,8 +126,11 @@ def main(argv):
     helptext = gen_docs.run(binary, ["--help"])
     tools = tools_list(binary)
     tui_source = "\n".join(read(os.path.join("src", "tui", f)) for f in sorted(os.listdir(os.path.join(CRATE, "src", "tui"))) if f.endswith(".rs"))
+    # tables every front end shares live in the library (`src/ui.rs`), not under `src/tui`
+    shared_ui = read(os.path.join("src", "ui.rs")) if os.path.isfile(os.path.join(CRATE, "src", "ui.rs")) else ""
+    tui_source += "\n" + shared_ui
     source = tui_source + "\n" + read(os.path.join("src", "settings.rs"))
-    keymap = read(os.path.join("src", "tui", "keymap.rs"))
+    keymap = shared_ui
 
     # 1. generated blocks
     made = gen_docs.blocks(binary)
@@ -185,10 +188,10 @@ def main(argv):
     # 6. counts
     n_ops, n_themes, n_settings = len(tools), len(themes["themes"]), len(settings)
     n_setting_groups = len(gen_docs.groups_of(settings))
-    lab_groups = re.search(r"pub const GROUPS: \[&str; (\d+)\]", read(os.path.join("src", "tui", "lab.rs")))
+    lab_groups = re.search(r"pub const GROUPS: \[&str; (\d+)\]", shared_ui + "\n" + read(os.path.join("src", "tui", "lab.rs")))
     n_lab_groups = int(lab_groups.group(1)) if lab_groups else None
     if n_lab_groups is None:
-        bad("(source)", "src/tui/lab.rs has no `GROUPS: [&str; N]` to count the lab's groups from")
+        bad("(source)", "neither src/ui.rs nor src/tui/lab.rs has a `GROUPS: [&str; N]` to count the lab's groups from")
     for page, text in pages.items():
         t = flat(text)
         for n, word in re.findall(r"\b(\d+) (operations|ops)\b", t):

@@ -5,36 +5,36 @@
 //! string selects (`lab_render`). From 160 columns the jobs have a column of their own
 //! beside the result; below 100 the op browser is a popup, up while it has the focus.
 //!
-//! The view implements no tool: it builds an argument object, runs the op through the
-//! registry on a worker thread (sync ops) or the job manager (job ops), and shows what
-//! comes back. A governor refusal opens the memory dialog (`arena::MemWarn`).
+//! The view implements no tool: it builds an argument object, calls the op through the bus
+//! (`client`: a call of its own for a sync op, the job manager for a job op), and shows
+//! what comes back. What runs is on the stream: the progress of a call, the states and the
+//! progress of every job, the books of the memory guard. A governor refusal opens the
+//! memory dialog (`arena::MemWarn`).
 //!
 //! Drawing follows the frame's conventions (`widgets`): a section is a title or a header
 //! rule, never a box; only the popups (the model picker, the directory browser, the narrow
 //! op browser) are boxed. The strip under the view is the shell's, from the action table.
 
 use super::arena::{MemCheck, MemPending, MemWarn};
+use super::client::Reply;
 use super::lab_form::{self, Form, Kind};
-use super::lab_render::{self, Ask, Cx, ResultView};
-use super::mouse::{Hit, InputBox, LabHit, Scroll, Tip};
+use super::lab_render::{self, Ask, ResultView};
+use super::mouse::{Hit, LabHit, Scroll, Tip};
 use super::theme::{fg, Role};
 use super::ui::{self, fit, rfit, sp};
 use super::{glyph, widgets, App, Cols, Focus, LineEdit};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tachibana::ops::jobs::{Job, JobState};
-use tachibana::ops::{self, guard, Ctx, JobCtl, OpDef, OpKind};
-use tachibana::resources::{human, SessionScope};
+use tachibana::bus::{self, Event};
+use tachibana::ops::{self, OpDef, OpKind};
+use tachibana::resources::human;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use serde_json::{json, Value};
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
 
@@ -44,71 +44,33 @@ pub const FORM: u8 = 1;
 pub const RESULT: u8 = 2;
 pub const JOBS: u8 = 3;
 
-/// The groups of the op browser, in the order they are listed. The Tools menu has one entry
-/// per group that holds an op (`keymap.rs` reads this list), so a name here is a menu label.
-pub const GROUPS: [&str; 15] = ["Operations", "Eval suite", "Precision", "Bulk and distill", "Model diff and watch", "Chat lab", "RL", "Corpus", "Trace", "Steer", "Latent", "Adapters", "Other tools", "Memory governor", "Settings"];
+/// The groups the operations are listed under, and the group of an op: the library's table
+/// (`tachibana::ui`), the one every front end reads. The count follows the registry.
+pub use tachibana::ui::{group_of, GROUPS};
 
-/// The group an op is listed under: the tables of docs/mcp.md (operations, wrapped library
-/// tools, memory governor, adapters, settings), the wrapped tools split by the tool's doc.
-/// Only the grouping reads names; an op nobody placed is listed under "Other tools".
-pub fn group_of(name: &str) -> usize {
-    const CORE: [&str; 18] = ["models", "model_info", "tokenize", "generate", "compare", "score", "verify", "eval", "bench", "chat_script", "chat_open", "chat_send", "chat_state", "chat_edit", "chat_close", "job_status", "job_cancel", "jobs"];
-    let p = |s: &str| name.starts_with(s);
-    if CORE.contains(&name) {
-        0
-    } else if p("resources") || matches!(name, "models_loaded" | "model_unload") {
-        13
-    } else if p("settings_") {
-        // settings_get, settings_set, settings_write
-        14
-    } else if p("adapter") {
-        // adapter_load, adapters, adapter_unload, adapter_route (docs/lora.md)
-        11
-    } else if p("suite") {
-        1
-    } else if p("precision") {
-        2
-    } else if p("bulk") || matches!(name, "prompt_matrix" | "distill_dump") {
-        3
-    } else if matches!(name, "model_diff" | "watch") {
-        4
-    } else if p("chat_") || matches!(name, "scenario" | "recall" | "gates" | "budget") {
-        5
-    } else if p("rl_") {
-        6
-    } else if p("corpus") {
-        7
-    } else if p("trace") || name == "probe_sites" {
-        8
-    } else if p("neuron") || p("steer") || p("moe") {
-        9
-    } else if p("latent") {
-        10
-    } else {
-        12
-    }
-}
+/// The memory-guard scope of the lab's calls ("this session" in the dialog), by its name
+/// on the bus.
+pub const SCOPE: &str = "lab";
+/// The arena's (`arena::SCOPE`, which is private to its file).
+const ARENA_SCOPE: &str = "arena";
 
-/// A sync op running on a worker thread.
+/// A sync op in flight: a call of the view on the bus.
 pub struct Run {
-    pub id: u64,
+    /// The id of the call: its events are on `call:<id>`, `Client::cancel` stops it.
+    pub call: String,
     pub op: &'static str,
-    pub ctl: Arc<JobCtl>,
     pub started: Instant,
-}
-
-enum Out {
-    Result(Value),
-    Refused(Value),
-    Cancelled,
-    Failed(String),
-}
-
-enum LabMsg {
-    /// `merge`: the result is added to the one shown (another site of a projection).
-    Done { id: u64, op: &'static str, args: Value, out: Out, merge: bool },
-    Submitted { op: &'static str, args: Value, job: Arc<Job> },
-    Resources(Value),
+    /// The arguments it was called with.
+    args: Value,
+    /// Its result is added to the one on screen (another site of a projection).
+    merge: bool,
+    /// How far it says it is (its `progress` events).
+    done: usize,
+    total: usize,
+    label: String,
+    /// The call said it had ended with this error. Its answer follows at once, unless the
+    /// op unwound: then this is all that is heard of it.
+    ended: Option<(Instant, String)>,
 }
 
 /// What the edit box is for.
@@ -147,8 +109,9 @@ pub struct BrowseEntry {
 }
 
 /// The directory browser: a list of one directory, to pick a file or a directory from
-/// instead of typing its path. It only reads (`read_dir`): nothing is created, renamed or
-/// removed, and a directory that does not exist yet is typed after picking its parent.
+/// instead of typing its path. The list is the answer of `fs_list`, which only reads names:
+/// nothing is created, renamed or removed, and a directory that does not exist yet is typed
+/// after picking its parent.
 pub struct Browser {
     pub dir: PathBuf,
     /// The entries of `dir`: directories first, then files, each by name.
@@ -160,92 +123,25 @@ pub struct Browser {
     pub target: BrowseFor,
     /// Why the directory could not be read.
     pub error: Option<String>,
-    /// Where `~` returns to: the models root.
+    /// Where `~` returns to: where file browsers open (`fs_list`'s `home`).
     pub root: PathBuf,
+    /// The directory above `dir`, when there is one.
+    parent: Option<PathBuf>,
 }
 
 /// Rows above the entries: "this directory" and `..`.
 pub const BROWSE_HEAD: usize = 2;
 
 impl Browser {
-    /// Opens on the directory `text` names: itself when it is a directory, else the
-    /// nearest directory above it that exists (a file is selected in its directory).
-    /// Empty text opens on `root`. A relative path is taken from the working directory
-    /// when its first part exists there, else from `root`.
-    pub fn open(text: &str, root: &Path, target: BrowseFor) -> Browser {
-        let t = text.trim();
-        let mut b = Browser { dir: root.to_path_buf(), entries: Vec::new(), sel: 0, hidden: false, target, error: None, root: root.to_path_buf() };
-        let mut select: Option<String> = None;
-        if !t.is_empty() {
-            let p = tachibana::registry::expand_home(t);
-            // a relative path that does not start in the working directory is one under the root
-            let here = p.components().next().map(|c| Path::new(c.as_os_str()).exists()).unwrap_or(false);
-            let p = if p.is_relative() && !here { root.join(&p) } else { p };
-            let mut below: Option<&Path> = None;
-            for a in p.ancestors() {
-                if a.as_os_str().is_empty() {
-                    break;
-                }
-                if a.is_dir() {
-                    b.dir = a.to_path_buf();
-                    select = below.and_then(|c| c.file_name()).and_then(|n| n.to_str()).map(String::from);
-                    break;
-                }
-                below = Some(a);
-            }
-        }
-        b.hidden = select.as_deref().map(|n| n.starts_with('.')).unwrap_or(false);
-        b.read(select.as_deref());
-        b
-    }
-
-    /// Reads `dir` again; the entry called `select` (when it is there) becomes the
-    /// selected row, else "this directory".
-    fn read(&mut self, select: Option<&str>) {
-        self.entries.clear();
-        self.error = None;
-        match std::fs::read_dir(&self.dir) {
-            Ok(rd) => {
-                for e in rd.filter_map(|e| e.ok()) {
-                    let Ok(name) = e.file_name().into_string() else { continue };
-                    if name.starts_with('.') && !self.hidden {
-                        continue;
-                    }
-                    self.entries.push(BrowseEntry { dir: e.path().is_dir(), name });
-                }
-                self.entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.name.cmp(&b.name)));
-            }
-            Err(e) => self.error = Some(format!("{e}")),
-        }
-        self.sel = select.and_then(|n| self.entries.iter().position(|e| e.name == n)).map(|i| i + BROWSE_HEAD).unwrap_or(0);
-    }
-
     pub fn rows(&self) -> usize {
         BROWSE_HEAD + self.entries.len()
-    }
-
-    fn enter(&mut self, dir: PathBuf) {
-        self.dir = dir;
-        self.read(None);
-    }
-
-    /// To the parent directory, with the directory just left selected.
-    fn up(&mut self) {
-        let from = self.dir.file_name().and_then(|n| n.to_str()).map(String::from);
-        if let Some(parent) = self.dir.parent().map(Path::to_path_buf) {
-            self.dir = parent;
-            if from.as_deref().map(|n| n.starts_with('.')).unwrap_or(false) {
-                self.hidden = true;
-            }
-            self.read(from.as_deref());
-        }
     }
 
     /// The path of row `i`, and whether it is a directory.
     fn row_path(&self, i: usize) -> Option<(PathBuf, bool)> {
         match i {
             0 => Some((self.dir.clone(), true)),
-            1 => self.dir.parent().map(|p| (p.to_path_buf(), true)),
+            1 => self.parent.clone().map(|p| (p, true)),
             _ => self.entries.get(i - BROWSE_HEAD).map(|e| (self.dir.join(&e.name), e.dir)),
         }
     }
@@ -263,8 +159,14 @@ pub struct JobRow {
     pub waiting: String,
     pub elapsed: f64,
     pub out_dir: Option<String>,
-    /// A sync run (its run ID), not a job.
-    pub sync: Option<u64>,
+    /// A sync run (the id of its call), not a job.
+    pub sync: Option<String>,
+    /// A job that failed: why.
+    pub error: Option<String>,
+    /// A job the memory guard refused: its refusal.
+    pub refused: Option<Value>,
+    /// A job that is running: since when, by this app's clock.
+    since: Option<Instant>,
 }
 
 pub struct LabUi {
@@ -298,31 +200,31 @@ pub struct LabUi {
     pub job_sel: usize,
     /// The job whose result opens by itself when it finishes.
     follow: Option<String>,
-    /// A run asked from a row of the result (a re-query): its ID and the section it was
+    /// A run asked from a row of the result (a re-query): its call and the section it was
     /// asked from, which its result opens on in place of the summary.
-    reopen: Option<(u64, String)>,
+    reopen: Option<(String, String)>,
     /// Arguments of the lab's jobs, for the result's labels and re-queries.
     job_args: HashMap<String, Value>,
-    /// The lab tab's memory-guard scope ("this session" in the dialog).
-    pub scope: SessionScope,
     /// The last `resources` result.
     pub res: Option<Value>,
-    res_at: Option<Instant>,
-    res_pending: bool,
-    tx: Sender<LabMsg>,
-    rx: Receiver<LabMsg>,
-    next_run: u64,
-    jobs_print: String,
-    /// Rows of finished jobs: a finished job's status is not read again (it clones the
-    /// result).
-    done_rows: RefCell<HashMap<String, JobRow>>,
+    /// The books changed since (a `changed` event on `resources`): they are read again.
+    res_stale: bool,
+    /// Calls of job ops that have not answered yet: (call, op, arguments).
+    submits: Vec<(String, &'static str, Value)>,
+    /// The jobs of this process as `jobs` listed them last, oldest first, with what their
+    /// `progress` events said since.
+    jobs: Vec<JobRow>,
+    /// A job changed its state since (a `state` event on a `job:` topic): they are listed
+    /// again.
+    jobs_stale: bool,
+    /// The bus's sequence number when the jobs were listed: an older event says nothing new.
+    jobs_seq: u64,
 }
 
 impl LabUi {
-    pub fn new(ctx: &Ctx) -> LabUi {
+    pub fn new() -> LabUi {
         let mut list: Vec<&'static OpDef> = ops::OPS.iter().collect();
         list.sort_by_key(|o| group_of(o.name));
-        let (tx, rx) = channel();
         let first = list[0];
         LabUi {
             ops: list,
@@ -346,15 +248,12 @@ impl LabUi {
             follow: None,
             reopen: None,
             job_args: HashMap::new(),
-            scope: ctx.governor.session("lab"),
             res: None,
-            res_at: None,
-            res_pending: false,
-            tx,
-            rx,
-            next_run: 1,
-            jobs_print: String::new(),
-            done_rows: RefCell::new(HashMap::new()),
+            res_stale: false,
+            submits: Vec::new(),
+            jobs: Vec::new(),
+            jobs_stale: false,
+            jobs_seq: 0,
         }
     }
 
@@ -402,58 +301,157 @@ fn info_view(op: &OpDef) -> ResultView {
     v
 }
 
-/// Completes a path as far as the directory's entries agree: one match is completed (a
-/// directory gets its `/`), several are completed to their common prefix.
-pub fn complete_path(text: &str) -> Option<String> {
-    let (dir, stem) = match text.rfind('/') {
-        Some(i) => (&text[..=i], &text[i + 1..]),
-        None => ("", text),
-    };
-    let base = if dir.is_empty() { PathBuf::from(".") } else { tachibana::registry::expand_home(dir) };
-    let mut names: Vec<String> = std::fs::read_dir(&base).ok()?.filter_map(|e| e.ok()).filter_map(|e| e.file_name().into_string().ok().map(|n| if e.path().is_dir() { format!("{n}/") } else { n })).filter(|n| n.starts_with(stem) && (!n.starts_with('.') || stem.starts_with('.'))).collect();
-    names.sort();
-    let first = names.first()?.clone();
-    let common = names.iter().fold(first, |acc, n| acc.chars().zip(n.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a).collect());
-    (common.len() > stem.len()).then(|| format!("{dir}{common}"))
-}
-
-fn read_json(path: &Path) -> Result<Value, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("{}: not JSON ({e})", path.display()))
-}
-
-/// Where a finished job's result is on disk, when it wrote one.
-fn disk_result(result: &Value, out_dir: Option<&str>, job_id: &str) -> Option<PathBuf> {
-    let art = result.get("artifacts");
-    let mut cands: Vec<PathBuf> = ["result", "json"].iter().filter_map(|k| art.and_then(|a| a.get(*k)).and_then(|p| p.as_str()).map(PathBuf::from)).collect();
-    if let Some(d) = out_dir {
-        cands.push(Path::new(d).join(job_id).join("result.json"));
-        cands.push(Path::new(d).join("result.json"));
-    }
-    cands.into_iter().find(|p| p.is_file())
+/// The refusal of the memory guard as the dialog takes it, from the error of a call.
+fn refusal(e: &anyhow::Error) -> Value {
+    let a = bus::error_json(e)["assessment"].clone();
+    json!({"error": "resource_refused", "message": a["message"], "assessment": a})
 }
 
 impl App {
-    fn lab_cx_view(&self, title: String, value: Value, args: Option<Value>) -> ResultView {
-        let tok = self.tok.clone();
-        let tok2 = self.tok.clone();
-        let piece = move |id: u32| tok.decode(&[id]);
-        let ids = move |s: &str| tok2.encode(s, true, false);
-        ResultView::new(title, value, args, &Cx { piece: &piece, ids: &ids, args: None })
+    /// SEAM (the shell calls it for every event of the bus, once per pass of the event
+    /// loop). The lab's events: `progress` of a call it made (a sync op in flight), `state`
+    /// and `progress` of every job of the process (the jobs panel lists them all), and
+    /// `changed` on `resources` (the memory readout). True when it changed what is shown.
+    /// A change of a job's state or of the books is only noted here: `lab_tick` reads the
+    /// list or the books once per pass, however many events said so.
+    pub(super) fn lab_event(&mut self, ev: &Event) -> bool {
+        if ev.is_gap() {
+            // events were lost: both are read again
+            self.lab.jobs_stale = true;
+            self.lab.res_stale = true;
+            return true;
+        }
+        if ev.topic == bus::TOPIC_RESOURCES {
+            // (`warning` is still the shell's: its sink puts it on the status line)
+            if ev.kind == "changed" {
+                self.lab.res_stale = true;
+            }
+            return ev.kind == "changed";
+        }
+        if let Some(id) = ev.topic.strip_prefix(bus::job_topic("").as_str()) {
+            return match ev.kind {
+                "state" => {
+                    self.lab.jobs_stale = true;
+                    true
+                }
+                "progress" if ev.seq > self.lab.jobs_seq => match self.lab.jobs.iter_mut().find(|r| r.id == id) {
+                    Some(row) => {
+                        row.done = ev.data["done"].as_u64().unwrap_or(0) as usize;
+                        row.total = ev.data["total"].as_u64().unwrap_or(0) as usize;
+                        row.label = ev.data["label"].as_str().unwrap_or_default().to_string();
+                        true
+                    }
+                    None => false,
+                },
+                _ => false,
+            };
+        }
+        if let Some(id) = ev.topic.strip_prefix(bus::call_topic("").as_str()) {
+            if let Some(run) = self.lab.runs.iter_mut().find(|r| r.call == id) {
+                match ev.kind {
+                    "progress" => {
+                        run.done = ev.data["done"].as_u64().unwrap_or(0) as usize;
+                        run.total = ev.data["total"].as_u64().unwrap_or(0) as usize;
+                        run.label = ev.data["label"].as_str().unwrap_or_default().to_string();
+                        return true;
+                    }
+                    "finished" if ev.data["ok"] == false => run.ended = Some((Instant::now(), ev.data["error"]["message"].as_str().unwrap_or("the operation failed").to_string())),
+                    _ => {}
+                }
+            }
+        }
+        false
     }
 
-    /// Shows a result in the result panel.
+    /// SEAM (the shell calls it with the answer of a call this view made with
+    /// `self.client.spawn(Some(View::Lab), ..)`): the result of a sync op, or the status of
+    /// a job that was queued. It is the lab's news, on the lab's own status line, also
+    /// while another view is in front.
+    pub(super) fn lab_reply(&mut self, reply: Reply) {
+        self.with_status_of(super::View::Lab, |app| app.lab_answer(reply));
+    }
+
+    fn lab_answer(&mut self, reply: Reply) {
+        self.dirty = true;
+        if let Some(i) = self.lab.runs.iter().position(|r| r.call == reply.call_id) {
+            let run = self.lab.runs.remove(i);
+            self.lab_run_ended(run, reply.result);
+        } else if let Some(i) = self.lab.submits.iter().position(|(call, ..)| *call == reply.call_id) {
+            let (_, op, args) = self.lab.submits.remove(i);
+            match reply.result {
+                Ok(status) => {
+                    let id = status["job_id"].as_str().unwrap_or_default().to_string();
+                    self.status = format!("{id}: {} (Jobs: Enter opens the result, c cancels)", status["state"].as_str().unwrap_or("queued"));
+                    self.lab.job_args.insert(id.clone(), args);
+                    self.lab.follow = Some(id);
+                    self.lab.job_sel = 0;
+                    self.lab.jobs_stale = true;
+                }
+                // a job that could never fit is refused when it is queued
+                Err(e) if bus::error_kind(&e) == "resource_refused" => self.lab_refused(op, args, refusal(&e)),
+                Err(e) => self.lab_failed(op, args, format!("{e:#}")),
+            }
+            self.mem_refresh();
+        }
+    }
+
+    /// A sync op has answered.
+    fn lab_run_ended(&mut self, run: Run, result: anyhow::Result<Value>) {
+        let Run { call, op, args, merge, .. } = run;
+        match result {
+            Ok(v) if merge => self.lab_merge(op, &v, &args),
+            Ok(v) => {
+                self.status = format!("{op}: done");
+                self.lab_show(op.to_string(), v, Some(args));
+                // a re-query stays on the section it was asked from
+                if let Some((_, name)) = self.lab.reopen.take_if(|(asked, _)| *asked == call) {
+                    if let Some(r) = self.lab.result.as_mut() {
+                        if let Some(i) = r.sections.iter().position(|s| s.name == name) {
+                            r.set_tab(i);
+                        }
+                    }
+                }
+            }
+            Err(e) => match bus::error_kind(&e) {
+                "resource_refused" => self.lab_refused(op, args, refusal(&e)),
+                "cancelled" => self.status = format!("{op}: cancelled"),
+                // a site that could not be added leaves the plot as it is
+                _ if merge => self.status = format!("{op}: not added: {e:#}"),
+                _ => self.lab_failed(op, args, format!("{e:#}")),
+            },
+        }
+        self.mem_refresh();
+    }
+
+    /// An op that failed: its error on the status line and as the result.
+    fn lab_failed(&mut self, op: &'static str, args: Value, e: String) {
+        self.status = format!("{op}: {e}");
+        self.lab.result = Some(ResultView::message(format!("{op} · failed"), vec![e.clone()], json!({"error": e, "arguments": args})));
+    }
+
+    /// What `result_view` is asked for a result: the result as the op returned it, and
+    /// the arguments of its run when they are known (the follow-up calls are made of them).
+    fn lab_view_of(value: &Value, args: Option<&Value>) -> Value {
+        let mut ask = json!({"result": value});
+        if let Some(a) = args.filter(|a| a.is_object()) {
+            ask["arguments"] = a.clone();
+        }
+        ask
+    }
+
+    /// Shows a result in the result panel, as `result_view` shapes it.
     pub(super) fn lab_show(&mut self, title: String, value: Value, args: Option<Value>) {
-        self.lab.result = Some(self.lab_cx_view(title, value, args));
+        self.lab.result = Some(match self.client.call(Some(SCOPE), "result_view", Self::lab_view_of(&value, args.as_ref())) {
+            Ok(shaped) => ResultView::of(title, &shaped, args),
+            // (what cannot be shaped is shown as it is, with why)
+            Err(e) => ResultView::message(title, vec![format!("{e:#}")], value),
+        });
         self.dirty = true;
     }
 
     /// Adds a result to the one on screen: another site of a projection, as another layer
-    /// of its scatter.
+    /// of its scatter (`result_view` of the first result with the others as `overlay`).
     fn lab_merge(&mut self, op: &str, value: &Value, args: &Value) {
-        let (tok, tok2) = (self.tok.clone(), self.tok.clone());
-        let piece = move |id: u32| tok.decode(&[id]);
-        let ids = move |s: &str| tok2.encode(s, true, false);
         // the same run but for the site: another result may have been opened meanwhile
         let but_site = |v: &Value| {
             let mut v = v.clone();
@@ -462,15 +460,37 @@ impl App {
             }
             v
         };
-        let added = match self.lab.result.as_mut() {
-            Some(r) if r.args.as_ref().map(|a| but_site(a) == but_site(args)).unwrap_or(false) => r.add_layer(value, &Cx { piece: &piece, ids: &ids, args: None }),
+        let shaped = match self.lab.result.as_ref() {
+            Some(r) if r.args.as_ref().map(|a| but_site(a) == but_site(args)).unwrap_or(false) => {
+                let mut ask = Self::lab_view_of(&r.value, r.args.as_ref());
+                ask["overlay"] = json!(r.overlaid(value));
+                self.client.call(Some(SCOPE), "result_view", ask).map_err(|e| format!("{e:#}"))
+            }
             Some(_) => Err("the result on screen is not the run it was asked from".into()),
             None => Err("the result it belongs to was closed".into()),
         };
-        self.status = match added {
-            Ok(site) => format!("{op}: {site} added to the plot, in its own PC1 x PC2; coloured by layer (o changes)"),
-            Err(e) => format!("{op}: not added: {e}"),
+        self.status = match (shaped, self.lab.result.as_mut()) {
+            (Ok(shaped), Some(r)) => format!("{op}: {} added to the plot, in its own PC1 x PC2; coloured by layer (o changes)", r.add_layer(&shaped, value.clone())),
+            (Err(e), _) => format!("{op}: not added: {e}"),
+            (Ok(_), None) => format!("{op}: not added: the result it belongs to was closed"),
         };
+        self.dirty = true;
+    }
+
+    /// Enter on a cell of a map that opens (an attention head): the view of the result
+    /// with that cell drilled into, whose new section is shown after the map.
+    fn lab_open_cell(&mut self, section: usize, row: usize, col: usize) {
+        let Some(r) = self.lab.result.as_ref() else { return };
+        let mut ask = Self::lab_view_of(&r.value, r.args.as_ref());
+        ask["drill"] = json!({"section": section, "row": row, "col": col});
+        match self.client.call(Some(SCOPE), "result_view", ask) {
+            Ok(shaped) => {
+                if let Some(r) = self.lab.result.as_mut() {
+                    r.open_child(&shaped, section);
+                }
+            }
+            Err(e) => self.status = format!("{e:#}"),
+        }
         self.dirty = true;
     }
 
@@ -609,39 +629,43 @@ impl App {
         }
     }
 
-    /// Entering the view: the first snapshot of the governor's books, and what the lab
-    /// holds on the status line (the shell shows the lab's own last message in its place
+    /// Entering the view: the governor's books and the jobs of the process, read once, and
+    /// what the lab holds on the status line (the shell shows the lab's own last message in its place
     /// when it has one: `App::switch_view`).
     pub(super) fn lab_enter(&mut self) {
         self.mem_refresh();
+        // (the jobs are listed once here; after that their events say when to list again)
+        self.lab.jobs_stale = true;
         self.status = format!("lab: {} operations in {} groups", self.lab.ops.len(), GROUPS.iter().enumerate().filter(|(g, _)| self.lab.ops.iter().any(|o| group_of(o.name) == *g)).count());
     }
 
-    /// The memory-guard scope of the current view.
-    pub(super) fn view_scope(&self) -> SessionScope {
+    /// The memory-guard scope the current view's calls are made in, by its name on the
+    /// bus: the lab's, the arena's, or with none the scope the other views share.
+    fn view_scope(&self) -> Option<&'static str> {
         match self.view {
-            super::View::Lab => self.lab.scope.clone(),
-            super::View::Arena => self.arena_scope.clone(),
-            _ => self.ctx.session.clone(),
+            super::View::Lab => Some(SCOPE),
+            super::View::Arena => Some(ARENA_SCOPE),
+            _ => None,
         }
     }
 
-    /// Reads the governor's books through the `resources` op, for the status line.
+    /// Reads the governor's books through the `resources` op, for the memory readout: in
+    /// the scope of the current view, so the policy in force is the one its runs go by.
+    /// After this the books are read again when a `changed` event on `resources` says so.
     pub(super) fn mem_refresh(&mut self) {
-        let ctl = JobCtl::new("tui-resources").in_session(&self.view_scope());
-        if let Ok(v) = ops::run_op(&self.ctx, "resources", json!({}), &ctl) {
+        if let Ok(v) = self.client.call(self.view_scope(), "resources", json!({})) {
             self.lab.res = Some(v);
         }
-        self.lab.res_at = Some(Instant::now());
+        self.lab.res_stale = false;
         self.dirty = true;
     }
 
-    /// Sets (or with `None` clears) the memory-guard policy of a scope through the
-    /// `resources_policy` op: `"session"` is the given view scope, `"process"` holds until
-    /// the TUI exits.
-    pub(super) fn mem_set_policy(&mut self, scope: &str, session: &SessionScope, policy: Option<&str>) {
-        let ctl = JobCtl::new("tui-policy").in_session(session);
-        if let Err(e) = ops::run_op(&self.ctx, "resources_policy", json!({"scope": scope, "policy": policy.unwrap_or("clear")}), &ctl) {
+    /// Sets (or with `None` clears) the memory-guard policy that holds until the TUI exits,
+    /// through the `resources_policy` op. (A scope's own policy is set by the call the
+    /// dialog's choice names, in that scope: `arena::mem_choose`.)
+    fn mem_set_process_policy(&mut self, policy: Option<&str>) {
+        let args = json!({"scope": "process", "policy": policy.unwrap_or("clear")});
+        if let Err(e) = self.client.call(self.view_scope(), "resources_policy", args) {
             self.status = format!("memory guard: {e:#}");
         }
         self.mem_refresh();
@@ -650,7 +674,7 @@ impl App {
     /// The status-bar toggle: the process policy, default -> off -> enforce -> default.
     /// (`warn` is not in the cycle. It can be set through `TACHIBANA_MEM_GUARD`, the
     /// `resources_policy` op or a call's `mem_guard`; its warnings are shown on the status
-    /// line, see `App::warnings_drain`.)
+    /// line, see `App::drain`.)
     pub(super) fn mem_cycle(&mut self) {
         let now = self.lab.res.as_ref().and_then(|r| r["status"]["policy"]["process"].as_str().map(String::from));
         let next = match now.as_deref() {
@@ -658,8 +682,7 @@ impl App {
             Some("off") => Some("enforce"),
             _ => None,
         };
-        let scope = self.view_scope();
-        self.mem_set_policy("process", &scope, next);
+        self.mem_set_process_policy(next);
         self.mem_exit_ok = next == Some("off");
         self.status = match next {
             Some(p) => format!("memory guard: {p} until exit (every view, every job)"),
@@ -678,54 +701,30 @@ impl App {
         }
     }
 
-    /// Starts an op off the UI thread: a sync op on a worker thread, a job op on the job
-    /// manager. Both run under the lab tab's session scope.
+    /// Starts an op off the event loop, as a call through the bus in the lab tab's
+    /// memory-guard scope: a sync op runs in its call, a job op is queued by it.
     pub(super) fn lab_start(&mut self, op: &'static OpDef, args: Value) {
         self.lab_start_as(op, args, false);
     }
 
     /// As `lab_start`. With `merge`, the result of a sync op is added to the result on
-    /// screen instead of replacing it. Returns the run's ID for a sync op.
-    fn lab_start_as(&mut self, op: &'static OpDef, args: Value, merge: bool) -> Option<u64> {
+    /// screen instead of replacing it. Returns the run's call for a sync op.
+    fn lab_start_as(&mut self, op: &'static OpDef, args: Value, merge: bool) -> Option<String> {
         self.lab.sent = Some((op.name, args.clone()));
-        let (ctx, scope, tx) = (self.ctx.clone(), self.lab.scope.clone(), self.lab.tx.clone());
-        let mut started = None;
+        let call = self.client.spawn(Some(super::View::Lab), Some(SCOPE), op.name, args.clone());
+        self.dirty = true;
         match op.kind {
             OpKind::Sync => {
-                let id = self.lab.next_run;
-                started = Some(id);
-                self.lab.next_run += 1;
-                let ctl = Arc::new(JobCtl::new(format!("lab-{id}")).in_session(&scope));
-                self.lab.runs.push(Run { id, op: op.name, ctl: ctl.clone(), started: Instant::now() });
+                self.lab.runs.push(Run { call: call.clone(), op: op.name, started: Instant::now(), args, merge, done: 0, total: 0, label: String::new(), ended: None });
                 self.status = format!("{}: running", op.name);
-                std::thread::spawn(move || {
-                    let sent = args.clone();
-                    let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ops::run_op(&ctx, op.name, args, &ctl))) {
-                        Ok(Ok(v)) => Out::Result(v),
-                        Ok(Err(e)) => match guard::refusal(&e) {
-                            Some(a) => Out::Refused(guard::refusal_json(a)),
-                            None if ops::is_cancelled(&e) => Out::Cancelled,
-                            None => Out::Failed(format!("{e:#}")),
-                        },
-                        Err(_) => Out::Failed("the operation panicked".into()),
-                    };
-                    let _ = tx.send(LabMsg::Done { id, op: op.name, args: sent, out, merge });
-                });
+                Some(call)
             }
             OpKind::Job => {
+                self.lab.submits.push((call, op.name, args));
                 self.status = format!("{}: submitting", op.name);
-                std::thread::spawn(move || {
-                    // the job's memory is planned from the arguments as the settings fill
-                    // them (as the MCP server's jobs are); the lab keeps what was typed
-                    let mut filled = args.clone();
-                    ctx.prefill(op, &mut filled);
-                    let job = ctx.jobs.submit_in(&ctx, op, filled, Some(scope));
-                    let _ = tx.send(LabMsg::Submitted { op: op.name, args, job });
-                });
+                None
             }
         }
-        self.dirty = true;
-        started
     }
 
     fn lab_refused(&mut self, op: &'static str, args: Value, refusal: Value) {
@@ -736,123 +735,89 @@ impl App {
         self.dirty = true;
     }
 
-    /// Worker results. Called from the event loop with the other channels, on the lab's own
-    /// status line (`App::with_status_of`): a run that ends while another view is in front is
-    /// still the lab's news, and is on screen when the lab comes back.
-    pub(super) fn lab_drain(&mut self) {
-        while let Ok(msg) = self.lab.rx.try_recv() {
-            self.dirty = true;
-            match msg {
-                LabMsg::Done { id, op, args, out, merge } => {
-                    self.lab.runs.retain(|r| r.id != id);
-                    match out {
-                        Out::Result(v) if merge => self.lab_merge(op, &v, &args),
-                        Out::Result(v) => {
-                            self.status = format!("{op}: done");
-                            self.lab_show(op.to_string(), v, Some(args));
-                            // a re-query stays on the section it was asked from
-                            if let Some((_, name)) = self.lab.reopen.take_if(|(run, _)| *run == id) {
-                                if let Some(r) = self.lab.result.as_mut() {
-                                    if let Some(i) = r.sections.iter().position(|s| s.name == name) {
-                                        r.set_tab(i);
-                                    }
-                                }
-                            }
-                        }
-                        Out::Refused(r) => self.lab_refused(op, args, r),
-                        Out::Cancelled => self.status = format!("{op}: cancelled"),
-                        // a site that could not be added leaves the plot as it is
-                        Out::Failed(e) if merge => self.status = format!("{op}: not added: {e}"),
-                        Out::Failed(e) => {
-                            self.status = format!("{op}: {e}");
-                            self.lab.result = Some(ResultView::message(format!("{op} · failed"), vec![e.clone()], json!({"error": e, "arguments": args})));
-                        }
-                    }
-                    self.mem_refresh();
+    /// Once per pass, after the events: the books and the list of jobs are read again when
+    /// an event said they changed, a finished job the lab is following opens its result,
+    /// and a call that ended without an answer is given up.
+    pub(super) fn lab_tick(&mut self) {
+        if self.lab.res_stale {
+            self.mem_refresh();
+        }
+        if self.lab.jobs_stale {
+            self.lab_jobs_read();
+        }
+        if let Some(id) = self.lab.follow.clone() {
+            if self.lab.jobs.iter().any(|r| r.id == id && matches!(r.state.as_str(), "done" | "failed" | "cancelled")) {
+                self.lab.follow = None;
+                if self.view == super::View::Lab {
+                    self.lab_open_job(&id);
                 }
-                LabMsg::Submitted { op, args, job } => {
-                    if let Some(r) = job.refusal() {
-                        self.lab_refused(op, args, r);
-                    } else {
-                        self.status = format!("{}: {} (Jobs: Enter opens the result, c cancels)", job.id, job.state().name());
-                        self.lab.job_args.insert(job.id.clone(), args);
-                        self.lab.follow = Some(job.id.clone());
-                        self.lab.job_sel = 0;
-                    }
-                    self.mem_refresh();
-                }
-                LabMsg::Resources(v) => {
-                    self.lab.res_pending = false;
-                    self.lab.res = Some(v);
-                    continue;
-                }
+                self.mem_refresh();
             }
+        }
+        // an op that unwound sends no answer: its call said how it ended
+        while let Some(i) = self.lab.runs.iter().position(|r| r.ended.as_ref().map(|(at, _)| at.elapsed() > Duration::from_secs(1)).unwrap_or(false)) {
+            let run = self.lab.runs.remove(i);
+            let said = run.ended.as_ref().map(|(_, e)| e.clone()).unwrap_or_default();
+            self.lab_run_ended(run, Err(anyhow::anyhow!(said)));
         }
     }
 
-    /// Job progress. A finished job the lab is following opens its result.
-    pub(super) fn lab_tick(&mut self) {
-        let rows = self.lab_jobs();
-        let print: String = rows.iter().map(|r| format!("{}|{}|{}|{}|{}|{};", r.id, r.state, r.done, r.total, r.label, r.waiting)).collect();
-        if print != self.lab.jobs_print {
-            self.lab.jobs_print = print;
-            self.dirty = true;
-        }
-        if let Some(id) = self.lab.follow.clone() {
-            if let Some(job) = self.ctx.jobs.get(&id) {
-                if job.state().finished() {
-                    self.lab.follow = None;
-                    if self.view == super::View::Lab {
-                        self.lab_open(&job);
-                    }
-                    self.mem_refresh();
+    /// Lists the jobs of this process again (`jobs`): each row as its status says, and for
+    /// one that is running since when.
+    fn lab_jobs_read(&mut self) {
+        self.lab.jobs_stale = false;
+        let seq = self.ctx.bus.last_seq();
+        let Ok(v) = self.client.call(Some(SCOPE), "jobs", json!({})) else { return };
+        self.lab.jobs_seq = seq;
+        self.lab.jobs = v["jobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| {
+                let text = |k: &str| s[k].as_str().unwrap_or_default().to_string();
+                let waiting = match s["waiting_on"].as_str() {
+                    Some(w) => format!("waits: {w} {}", s["waiting_bytes"].as_u64().map(human).unwrap_or_default()),
+                    None => String::new(),
+                };
+                let elapsed = s["elapsed_s"].as_f64().unwrap_or(0.0);
+                let state = s["state"].as_str().unwrap_or("?").to_string();
+                JobRow {
+                    id: text("job_id"),
+                    op: text("op"),
+                    since: (state == "running").then(|| Instant::now().checked_sub(Duration::from_secs_f64(elapsed.max(0.0))).unwrap_or_else(Instant::now)),
+                    state,
+                    done: s["progress"]["done"].as_u64().unwrap_or(0) as usize,
+                    total: s["progress"]["total"].as_u64().unwrap_or(0) as usize,
+                    label: s["progress"]["label"].as_str().unwrap_or("").to_string(),
+                    waiting,
+                    elapsed,
+                    out_dir: s["out_dir"].as_str().map(String::from),
+                    sync: None,
+                    error: s["error"].as_str().map(String::from),
+                    refused: s.get("resource_refused").cloned(),
                 }
-            }
-        }
-        // the books move while work runs: refresh them off the UI thread
-        let active = !self.lab.runs.is_empty() || rows.iter().any(|r| matches!(r.state.as_str(), "queued" | "running"));
-        if self.view == super::View::Lab && active && !self.lab.res_pending && self.lab.res_at.map(|t| t.elapsed() > Duration::from_secs(2)).unwrap_or(true) {
-            self.lab.res_pending = true;
-            self.lab.res_at = Some(Instant::now());
-            let (ctx, tx, scope) = (self.ctx.clone(), self.lab.tx.clone(), self.lab.scope.clone());
-            std::thread::spawn(move || {
-                if let Ok(v) = ops::run_op(&ctx, "resources", json!({}), &JobCtl::new("tui-resources").in_session(&scope)) {
-                    let _ = tx.send(LabMsg::Resources(v));
-                }
-            });
-        }
+            })
+            .collect();
+        self.dirty = true;
     }
 
     /// The jobs panel: sync runs in flight, then every job of this process, newest first.
+    /// (But the suites the eval view runs: they are that view's runs, shown there.)
     pub fn lab_jobs(&self) -> Vec<JobRow> {
         let mut rows: Vec<JobRow> = self
             .lab
             .runs
             .iter()
             .rev()
-            .map(|r| {
-                let p = r.ctl.snapshot();
-                JobRow { id: r.ctl.job_id.clone(), op: r.op.to_string(), state: "running".into(), done: p.done, total: p.total, label: p.label, waiting: String::new(), elapsed: r.started.elapsed().as_secs_f64(), out_dir: None, sync: Some(r.id) }
-            })
+            .map(|r| JobRow { id: r.call.clone(), op: r.op.to_string(), state: "running".into(), done: r.done, total: r.total, label: r.label.clone(), waiting: String::new(), elapsed: r.started.elapsed().as_secs_f64(), out_dir: None, sync: Some(r.call.clone()), error: None, refused: None, since: None })
             .collect();
-        let mut done = self.lab.done_rows.borrow_mut();
-        for j in self.ctx.jobs.list().iter().rev() {
-            if let Some(row) = done.get(&j.id) {
-                rows.push(row.clone());
-                continue;
-            }
-            let s = j.status(false, false);
-            let waiting = match s["waiting_on"].as_str() {
-                Some(w) => format!("waits: {w} {}", s["waiting_bytes"].as_u64().map(human).unwrap_or_default()),
-                None => String::new(),
-            };
-            let row = JobRow { id: j.id.clone(), op: j.op.to_string(), state: s["state"].as_str().unwrap_or("?").to_string(), done: s["progress"]["done"].as_u64().unwrap_or(0) as usize, total: s["progress"]["total"].as_u64().unwrap_or(0) as usize, label: s["progress"]["label"].as_str().unwrap_or("").to_string(), waiting, elapsed: s["elapsed_s"].as_f64().unwrap_or(0.0), out_dir: j.out_dir.clone(), sync: None };
-            if matches!(row.state.as_str(), "done" | "failed" | "cancelled") {
-                done.insert(row.id.clone(), row.clone());
+        for j in self.lab.jobs.iter().rev().filter(|j| !self.eval.is_own(&j.id)) {
+            let mut row = j.clone();
+            if let Some(t) = row.since {
+                row.elapsed = t.elapsed().as_secs_f64();
             }
             rows.push(row);
         }
-        drop(done);
         rows
     }
 
@@ -860,18 +825,18 @@ impl App {
     pub(super) fn lab_cancel(&mut self, i: usize) {
         let Some(row) = self.lab_jobs().get(i).cloned() else { return };
         match row.sync {
-            Some(id) => {
-                if let Some(r) = self.lab.runs.iter().find(|r| r.id == id) {
-                    r.ctl.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
+            Some(call) => {
+                self.client.cancel(&call);
                 self.status = format!("{}: cancel requested", row.op);
             }
+            // (the op waits a moment for the job to notice, so that its answer says how it
+            // ended: the row says so at once)
             None => {
-                let r = ops::run_op(&self.ctx, "job_cancel", json!({"job_id": row.id}), &JobCtl::new("tui-cancel").in_session(&self.lab.scope));
-                self.status = match r {
+                self.status = match self.client.call(Some(SCOPE), "job_cancel", json!({"job_id": row.id})) {
                     Ok(v) => format!("{}: {}", row.id, v["state"].as_str().unwrap_or("cancel requested")),
                     Err(e) => format!("{}: {e:#}", row.id),
                 };
+                self.lab_jobs_read();
             }
         }
         self.dirty = true;
@@ -879,57 +844,76 @@ impl App {
 
     /// Opens a job's result: the copy it wrote under its `out_dir` when there is one,
     /// else the one in memory.
-    fn lab_open(&mut self, job: &Job) {
-        let args = self.lab.job_args.get(&job.id).cloned();
-        match job.state() {
-            JobState::Done(v) => match disk_result(&v, job.out_dir.as_deref(), &job.id).and_then(|p| read_json(&p).ok().map(|d| (p, d))) {
-                Some((p, disk)) => {
-                    self.status = format!("{}: result reopened from {}", job.id, p.display());
-                    self.lab_show(format!("{} · {}", job.id, p.display()), disk, args);
+    fn lab_open_job(&mut self, id: &str) {
+        let Some(row) = self.lab.jobs.iter().find(|r| r.id == id).cloned() else { return };
+        let args = self.lab.job_args.get(id).cloned();
+        if !matches!(row.state.as_str(), "done" | "failed" | "cancelled") {
+            self.status = format!("{id}: still {} (c cancels)", row.state);
+            return;
+        }
+        if let (Some(r), Some(op)) = (&row.refused, ops::find_op(&row.op)) {
+            self.lab_refused(op.name, args.unwrap_or_else(|| json!({})), r.clone());
+            return;
+        }
+        let shown = match self.client.call(Some(SCOPE), "result_view", json!({"job_id": id})) {
+            Ok(v) => v,
+            Err(e) => {
+                self.status = format!("{id}: {e:#}");
+                return;
+            }
+        };
+        match row.state.as_str() {
+            "done" => {
+                // where it wrote its result, when it did: the first of these that reads
+                let art = &shown["result"]["artifacts"];
+                let mut files: Vec<PathBuf> = ["result", "json"].iter().filter_map(|k| art[*k].as_str().map(PathBuf::from)).collect();
+                if let Some(d) = &row.out_dir {
+                    files.push(Path::new(d).join(id).join("result.json"));
+                    files.push(Path::new(d).join("result.json"));
                 }
-                None => {
-                    self.status = format!("{}: done", job.id);
-                    self.lab_show(job.id.clone(), v, args);
-                }
-            },
-            JobState::Failed(e) => {
-                if let Some(r) = job.refusal() {
-                    let arguments = args.unwrap_or_else(|| json!({}));
-                    if let Some(op) = ops::find_op(job.op) {
-                        self.lab_refused(op.name, arguments, r);
-                        return;
+                let disk = files.iter().find_map(|p| self.client.call(Some(SCOPE), "result_view", json!({"path": p.display().to_string()})).ok());
+                match disk {
+                    Some(file) => {
+                        let path = file["title"].as_str().unwrap_or_default().to_string();
+                        self.status = format!("{id}: result reopened from {path}");
+                        self.lab_show(format!("{id} · {path}"), file["result"].clone(), args);
+                    }
+                    None => {
+                        self.status = format!("{id}: done");
+                        self.lab_show(id.to_string(), shown["result"].clone(), args);
                     }
                 }
-                self.status = format!("{}: failed: {e}", job.id);
-                self.lab.result = Some(ResultView::message(format!("{} · failed", job.id), vec![e.clone()], job.status(false, true)));
             }
-            JobState::Cancelled => {
-                self.status = format!("{}: cancelled", job.id);
-                self.lab.result = Some(ResultView::message(format!("{} · cancelled", job.id), vec!["The job was cancelled.".into()], job.status(false, true)));
+            "failed" => {
+                let e = row.error.clone().unwrap_or_default();
+                self.status = format!("{id}: failed: {e}");
+                self.lab.result = Some(ResultView::message(format!("{id} · failed"), vec![e], shown["result"].clone()));
             }
-            _ => self.status = format!("{}: still {} (c cancels)", job.id, job.state().name()),
+            _ => {
+                self.status = format!("{id}: cancelled");
+                self.lab.result = Some(ResultView::message(format!("{id} · cancelled"), vec!["The job was cancelled.".into()], shown["result"].clone()));
+            }
         }
         self.dirty = true;
     }
 
     pub(super) fn lab_open_row(&mut self, i: usize) {
         let Some(row) = self.lab_jobs().get(i).cloned() else { return };
-        match self.ctx.jobs.get(&row.id) {
-            Some(job) => self.lab_open(&job),
-            None => self.status = format!("{}: still running", row.op),
+        match row.sync {
+            Some(_) => self.status = format!("{}: still running", row.op),
+            None => self.lab_open_job(&row.id),
         }
     }
 
     /// Opens a result file, or the `result.json` of a job directory.
     pub(super) fn lab_open_path(&mut self, path: &str) {
-        let p = tachibana::registry::expand_home(path.trim());
-        let file = if p.is_dir() { p.join("result.json") } else { p };
-        match read_json(&file) {
+        match self.client.call(Some(SCOPE), "result_view", json!({"path": path})) {
             Ok(v) => {
-                self.status = format!("opened {}", file.display());
-                self.lab_show(file.display().to_string(), v, None);
+                let file = v["title"].as_str().unwrap_or_default().to_string();
+                self.status = format!("opened {file}");
+                self.lab_show(file, v["result"].clone(), None);
             }
-            Err(e) => self.status = e,
+            Err(e) => self.status = format!("{e:#}"),
         }
     }
 
@@ -1075,41 +1059,49 @@ impl App {
     }
 
     fn lab_save_form(&mut self, path: &str) {
-        let p = tachibana::registry::expand_home(path.trim());
-        let text = serde_json::to_string_pretty(&self.lab.form.file()).unwrap_or_default();
-        let r = p.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&p, text + "\n"));
-        self.status = match r {
-            Ok(()) => format!("form saved to {}", p.display()),
-            Err(e) => format!("saving {}: {e}", p.display()),
+        let saved = self.client.call(Some(SCOPE), "form_save", json!({"op": self.lab.form.op, "arguments": self.lab.form.partial(), "path": path}));
+        self.status = match saved {
+            Ok(v) => format!("form saved to {}", v["path"].as_str().unwrap_or_default()),
+            Err(e) => format!("saving {}: {e:#}", path.trim()),
         };
     }
 
     pub(super) fn lab_load_form(&mut self, path: &str) {
-        let p = tachibana::registry::expand_home(path.trim());
-        let v = match read_json(&p) {
+        let file = match self.client.call(Some(SCOPE), "form_load", json!({"path": path})) {
             Ok(v) => v,
             Err(e) => {
-                self.status = e;
+                self.status = format!("{e:#}");
                 return;
             }
         };
-        let (op, arguments) = lab_form::parse_file(&v);
-        if let Some(name) = op {
-            match ops::find_op(&name) {
-                Some(op) => {
-                    self.lab.filter.clear();
-                    self.lab.group = None;
-                    self.lab_set_op(op);
-                }
-                None => {
-                    self.status = format!("{}: the form is for {name:?}, which is not an operation of this build", p.display());
-                    return;
-                }
-            }
+        // a form file names its op; a bare argument object is loaded into the form shown
+        if let Some(op) = file["op"].as_str().and_then(ops::find_op) {
+            self.lab.filter.clear();
+            self.lab.group = None;
+            self.lab_set_op(op);
         }
-        self.lab.form.load(&arguments);
+        self.lab.form.load(&file["arguments"]);
         self.lab.form_sel = 0;
-        self.status = format!("form loaded from {}", p.display());
+        self.status = format!("form loaded from {}", file["path"].as_str().unwrap_or_default());
+    }
+
+    /// Completes a path as far as the entries of its directory agree (`fs_list` with the
+    /// name typed so far as `prefix`): one match is completed (a directory gets its `/`),
+    /// several are completed to what they share.
+    fn lab_complete(&self, text: &str) -> Option<String> {
+        let (dir, stem) = match text.rfind('/') {
+            Some(i) => (&text[..=i], &text[i + 1..]),
+            None => ("", text),
+        };
+        let asked = if dir.is_empty() { PathBuf::from(".") } else { tachibana::registry::expand_home(dir) };
+        let listed = self.client.call(Some(SCOPE), "fs_list", json!({"dir": if dir.is_empty() { "." } else { dir }, "prefix": stem})).ok()?;
+        // the op lists the nearest directory that exists: only the one typed completes
+        let asked = if asked.is_relative() { std::env::current_dir().ok()?.join(asked) } else { asked };
+        if Path::new(listed["dir"].as_str()?) != asked {
+            return None;
+        }
+        let common = listed["completion"].as_str()?;
+        (common.len() > stem.len()).then(|| format!("{dir}{common}"))
     }
 
     fn lab_edit_commit(&mut self) {
@@ -1232,9 +1224,51 @@ impl App {
                 }
             }
         };
-        self.lab.browser = Some(Browser::open(&text, &self.ctx.root, target));
+        self.lab.browser = Some(Browser { dir: PathBuf::new(), entries: Vec::new(), sel: 0, hidden: false, target, error: None, root: PathBuf::new(), parent: None });
+        self.lab_browse_list(&text, false, None);
         self.dirty = true;
         true
+    }
+
+    /// Lists a directory in the browser (`fs_list`). `dir` is a path as typed or picked:
+    /// the op goes to the directory it names, else to the nearest one above it that
+    /// exists, and with no text to where file browsers open. The cursor goes to the entry
+    /// called `select`, else to the one the op says the path leads to, else to "this
+    /// directory".
+    fn lab_browse_list(&mut self, dir: &str, hidden: bool, select: Option<&str>) {
+        let listed = self.client.call(Some(SCOPE), "fs_list", json!({"dir": dir, "hidden": hidden}));
+        let Some(b) = self.lab.browser.as_mut() else { return };
+        b.entries.clear();
+        b.sel = 0;
+        match listed {
+            Ok(v) => {
+                let path = |k: &str| v[k].as_str().map(PathBuf::from);
+                b.dir = path("dir").unwrap_or_default();
+                b.parent = path("parent");
+                b.root = path("home").unwrap_or_default();
+                b.hidden = v["hidden"].as_bool().unwrap_or(hidden);
+                b.error = v["error"].as_str().map(String::from);
+                b.entries = v["entries"].as_array().into_iter().flatten().map(|e| BrowseEntry { name: e["name"].as_str().unwrap_or_default().to_string(), dir: e["kind"] == "dir" }).collect();
+                let want = select.or(v["select"].as_str());
+                b.sel = want.and_then(|n| b.entries.iter().position(|e| e.name == n)).map(|i| i + BROWSE_HEAD).unwrap_or(0);
+            }
+            Err(e) => b.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// Into a directory of the browser.
+    fn lab_browse_enter(&mut self, dir: PathBuf) {
+        let hidden = self.lab.browser.as_ref().map(|b| b.hidden).unwrap_or(false);
+        self.lab_browse_list(&dir.display().to_string(), hidden, None);
+    }
+
+    /// To the parent directory, with the directory just left selected.
+    fn lab_browse_up(&mut self) {
+        let Some(b) = self.lab.browser.as_ref() else { return };
+        let Some(parent) = b.parent.clone() else { return };
+        let from = b.dir.file_name().and_then(|n| n.to_str()).map(String::from);
+        let hidden = b.hidden || from.as_deref().map(|n| n.starts_with('.')).unwrap_or(false);
+        self.lab_browse_list(&parent.display().to_string(), hidden, from.as_deref());
     }
 
     /// Puts the picked path where the browser was opened for. Nothing is written to disk.
@@ -1262,8 +1296,8 @@ impl App {
         b.sel = i.min(b.rows().saturating_sub(1));
         match (b.sel, b.row_path(b.sel)) {
             (0, Some((p, _))) => self.lab_browse_pick(p, true),
-            (1, Some(_)) => b.up(),
-            (_, Some((p, true))) => b.enter(p),
+            (1, Some(_)) => self.lab_browse_up(),
+            (_, Some((p, true))) => self.lab_browse_enter(p),
             (_, Some((p, false))) => self.lab_browse_pick(p, false),
             (_, None) => {}
         }
@@ -1281,7 +1315,7 @@ impl App {
             KeyCode::Home => b.sel = 0,
             KeyCode::End => b.sel = n.saturating_sub(1),
             KeyCode::Esc => self.lab.browser = None,
-            KeyCode::Left | KeyCode::Backspace => b.up(),
+            KeyCode::Left | KeyCode::Backspace => self.lab_browse_up(),
             KeyCode::Enter | KeyCode::Right => {
                 let i = b.sel;
                 self.lab_browse_open(i);
@@ -1294,12 +1328,12 @@ impl App {
             }
             KeyCode::Char('.') => {
                 let keep = b.sel.checked_sub(BROWSE_HEAD).and_then(|i| b.entries.get(i)).map(|e| e.name.clone());
-                b.hidden = !b.hidden;
-                b.read(keep.as_deref());
+                let (dir, hidden) = (b.dir.display().to_string(), !b.hidden);
+                self.lab_browse_list(&dir, hidden, keep.as_deref());
             }
             KeyCode::Char('~') => {
                 let root = b.root.clone();
-                b.enter(root);
+                self.lab_browse_enter(root);
             }
             // a letter or digit: the next entry that starts with it
             KeyCode::Char(c) if c.is_alphanumeric() => {
@@ -1377,7 +1411,7 @@ impl App {
                 KeyCode::Tab => {
                     // a path completes from the file system
                     if self.lab_edit_is_path() || self.lab.editing == Some(Editing::PickText) {
-                        match complete_path(&self.lab.edit.text) {
+                        match self.lab_complete(&self.lab.edit.text) {
                             Some(t) => self.lab.edit.set(&t),
                             None => self.status = "no further completion for this path".into(),
                         }
@@ -1509,11 +1543,15 @@ impl App {
                     KeyCode::Esc => self.focus = Focus::Normal,
                     _ => {}
                 }
-                if let Some(Ask::Run { op, arguments }) = ask {
-                    if let Some(op) = ops::find_op(op) {
-                        let from = self.lab.shown().section().name.clone();
-                        self.lab.reopen = self.lab_start_as(op, arguments, false).map(|id| (id, from));
+                match ask {
+                    Some(Ask::Run { op, arguments }) => {
+                        if let Some(op) = ops::find_op(op) {
+                            let from = self.lab.shown().section().name.clone();
+                            self.lab.reopen = self.lab_start_as(op, arguments, false).map(|call| (call, from));
+                        }
                     }
+                    Some(Ask::Open { section, row, col }) => self.lab_open_cell(section, row, col),
+                    None => {}
                 }
             }
             Focus::LabJobs => {
@@ -1682,7 +1720,7 @@ impl App {
 // ---- rendering -------------------------------------------------------------------------------
 
 /// The window of `total` rows that keeps `sel` in view in `h` rows.
-fn window(sel: usize, total: usize, h: usize) -> usize {
+pub(super) fn window(sel: usize, total: usize, h: usize) -> usize {
     if total <= h {
         0
     } else {
@@ -1690,7 +1728,7 @@ fn window(sel: usize, total: usize, h: usize) -> usize {
     }
 }
 
-fn strong(role: Role) -> Style {
+pub(super) fn strong(role: Role) -> Style {
     fg(role).add_modifier(Modifier::BOLD)
 }
 
@@ -1772,7 +1810,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
     if let Some(ops) = p.ops {
         draw_ops(f, app, ops, false);
     }
-    draw_form(f, app, p.form);
+    lab_form::draw(f, app, p.form);
     draw_jobs(f, app, p.jobs, p.jobs_beside);
     draw_result(f, app, p.result);
     // below 100 columns the op browser floats over the form while it has the focus
@@ -1867,198 +1905,6 @@ fn draw_ops(f: &mut Frame, app: &App, col: Rect, floating: bool) {
     if floating {
         widgets::fill(f, col, Role::Raised);
     }
-    if let Some(y) = cursor {
-        lab_render::cursor_row(f, col, y, focused);
-    }
-}
-
-/// How a form row is edited, for the form's foot.
-fn row_keys(n: &lab_form::Node) -> String {
-    if n.kind == Kind::Raw {
-        "Enter types JSON. Del clears it.".into()
-    } else if n.kind == Kind::Path {
-        "Enter types a path, Tab completes it, b browses. Del clears it.".into()
-    } else if n.number_items().is_some() {
-        "Enter: one line, as -2, 0, 2 or -4..4 step 2. Space shows the items.".into()
-    } else if n.choice_items().is_some() {
-        "Enter steps through: all, then each alone. ← steps back.".into()
-    } else if let Some((tag, alts)) = n.sum_items() {
-        let names: Vec<String> = alts.iter().filter_map(|a| a["properties"][&tag]["enum"][0].as_str().map(String::from)).collect();
-        format!("Enter types a - b + c, as {0}:5 - {0}:9 + 2*{0}:12. Terms: {1}.", names.first().cloned().unwrap_or_default(), names.join(", "))
-    } else if n.is_union() {
-        "The first field chooses the shape. Space folds it.".into()
-    } else {
-        match n.kind {
-            Kind::Str => "Enter types the text. Del clears it.",
-            Kind::Int | Kind::Num => "Enter types a number. Del clears it.",
-            Kind::Bool => "Enter switches it. Del puts the default back.",
-            Kind::Enum => "Enter steps through the choices, ← back. Del puts the default back.",
-            Kind::Model => "Enter picks a model. Del clears it.",
-            Kind::Models => "Enter picks models. Del clears them.",
-            Kind::Array => "+ adds an item, Del removes the selected one. Space folds it.",
-            _ => "Space folds it.",
-        }
-        .into()
-    }
-}
-
-/// What a form row shows as its value, and the role it is shown in.
-fn row_value(n: &lab_form::Node) -> (String, Role, bool) {
-    let shown = n.shown();
-    if n.is_group() {
-        // a group that holds nothing has nothing to fold
-        if n.children.is_empty() {
-            return (shown, Role::Muted, false);
-        }
-        return (format!("{} {shown}", if n.open { glyph::DOWN } else { glyph::CARET }), if n.touched() { Role::Text } else { Role::Muted }, false);
-    }
-    // an optional field that is not set and has no default sends nothing
-    let silent = !n.set && !n.required && n.schema.get("default").is_none();
-    if shown.is_empty() || (silent && matches!(n.kind, Kind::Enum | Kind::Bool)) {
-        return if n.required { ("required".into(), Role::Text, false) } else { ("-".into(), Role::Faint, false) };
-    }
-    (shown.replace('\n', glyph::NEWLINE), if n.set { Role::Text } else { Role::Faint }, n.set)
-}
-
-/// The edit line of a text box: the text on the raised surface, scrolled so that the cursor
-/// stays in view, with the terminal's cursor on it. Records the box for the mouse.
-fn draw_edit(f: &mut Frame, app: &App, row: Rect) {
-    if row.width < 2 || row.height == 0 {
-        return;
-    }
-    let skipped = widgets::text_row(f, &app.lab.edit, true, row, "", Role::Raised);
-    app.regions.borrow_mut().hit(row, Hit::Input { which: InputBox::Lab, x0: row.x, skipped });
-}
-
-fn draw_form(f: &mut Frame, app: &App, col: Rect) {
-    let lab = &app.lab;
-    let focused = matches!(app.focus, Focus::LabForm | Focus::LabEdit);
-    let kind = lab.op().map(|o| if o.kind == OpKind::Job { "runs as a job" } else { "returns at once" }).unwrap_or("");
-    widgets::title_in(f, col.x, col.y, col.width.saturating_sub(1), "Arguments", &[sp(lab.form.op.clone(), fg(Role::Text)), sp(kind, fg(Role::Muted))], focused);
-    let (tx, w) = (col.x + 2, col.width.saturating_sub(3) as usize);
-    let rows = lab.form.rows();
-    let sel = lab.form_sel.min(rows.len().saturating_sub(1));
-    let mut cursor = None;
-    let bar;
-    {
-        let mut reg = app.regions.borrow_mut();
-        reg.pane(col, Focus::LabForm);
-        reg.hit(col, Hit::Lab(LabHit::Pane(FORM)));
-        if let Some(op) = lab.op() {
-            // below 100 columns the browser is a popup, and the op's name in the title is
-            // the mouse's way to it; at every width the title says what the op is
-            if app.layout.cols == Cols::TwoNarrow {
-                let name = Rect { x: (col.x + 13).min(col.right()), y: col.y, width: (op.name.width() as u16).min(col.right().saturating_sub(col.x + 13)), height: 1 };
-                reg.hit(name, Hit::Lab(LabHit::Pane(OPS)));
-            }
-            reg.tip(Rect { height: 1, ..col }, Tip::Op(op.name));
-        }
-        if col.height < 3 || w < 8 {
-            return;
-        }
-        let inner = Rect { y: col.y + 1, height: col.height - 1, ..col };
-        // the box holds a field, a path of a form or result file, or a site; a model typed
-        // into the picker is edited inside the picker
-        let editing = app.focus == Focus::LabEdit && lab.editing.is_some() && lab.editing != Some(Editing::PickText);
-        // the foot: the edit box while typing; else what the op does while the form does
-        // not have the keyboard (an op is being chosen), and with it what the selected
-        // field is and how it is edited
-        let node = rows.get(sel).and_then(|r| lab.form.node(&r.path));
-        let name = rows.get(sel).map(|r| lab.form.name(&r.path)).unwrap_or_default();
-        let whole = |r: &lab_form::Row| r.path.is_empty();
-        let of_op = !focused || rows.get(sel).map(whole).unwrap_or(true);
-        let desc = if of_op { lab.op().map(|o| o.summary.to_string()).unwrap_or_default() } else { node.map(|n| n.description()).unwrap_or_default() };
-        let how = if focused { node.map(row_keys).unwrap_or_default() } else { String::new() };
-        let mut about = if desc.is_empty() { Vec::new() } else { ui::wrap_words(&[(desc, fg(Role::Text))], w) };
-        let how = if how.is_empty() { Vec::new() } else { ui::wrap_words(&[(how, fg(Role::Muted))], w) };
-        // how the row is edited always shows; what it is takes the lines that are left,
-        // and what does not fit is in the balloon of the row
-        let most: usize = if inner.height < 14 { 2 } else if inner.height < 24 { 3 } else { 5 };
-        let room = most.saturating_sub(how.len()).max(1);
-        if about.len() > room {
-            about.truncate(room);
-            if let Some(last) = about.last_mut() {
-                let text: String = last.spans.iter().map(|s| s.content.as_ref()).collect();
-                let mut kept = String::new();
-                for c in text.chars() {
-                    if kept.width() + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) + 1 > w {
-                        break;
-                    }
-                    kept.push(c);
-                }
-                *last = Line::from(sp(format!("{}{}", kept.trim_end(), glyph::ELLIPSIS), fg(Role::Text)));
-            }
-        }
-        about.extend(how);
-        about.truncate(most.max(1));
-        let bottom_h = (if editing { 3 } else { about.len().max(1) as u16 + 1 }).min(inner.height.saturating_sub(1));
-        let list = Rect { height: inner.height - bottom_h, ..inner };
-        let bottom = Rect { y: inner.y + list.height, height: bottom_h, ..inner };
-        reg.scroll(list, Scroll::Lab(FORM));
-        let h = list.height as usize;
-        let first = window(sel, rows.len(), h);
-        // one key column for the rows on screen: a child is indented under its group
-        let key_of = |row: &lab_form::Row, n: &lab_form::Node| format!("{}{}{}", " ".repeat(row.depth.saturating_sub(1) * 2), n.key, if n.required && row.depth > 0 { "*" } else { "" });
-        let on_screen: Vec<(usize, &lab_form::Row, &lab_form::Node)> = rows.iter().enumerate().skip(first).take(h).filter_map(|(i, r)| lab.form.node(&r.path).map(|n| (i, r, n))).collect();
-        let kw = on_screen.iter().map(|(_, r, n)| key_of(r, n).width()).max().unwrap_or(0).min((w * 2 / 5).max(8));
-        let mut lines = Vec::new();
-        for (i, row, n) in &on_screen {
-            let key = key_of(row, n);
-            let tag = n.tag();
-            // the kind of the field at the right edge, where the row has room for it
-            let tag_w = if w >= kw + 2 + 6 + 1 + tag.width() { tag.width() } else { 0 };
-            let vw = w.saturating_sub(kw + 2 + if tag_w > 0 { tag_w + 1 } else { 0 });
-            let (value, role, bold) = row_value(n);
-            let here = *i == sel;
-            let value_style = if bold || here { strong(role) } else { fg(role) };
-            let mut spans = vec![sp(format!("{:<kw$}  ", fit(&key, key.width().min(kw))), if here { strong(Role::Text) } else { fg(Role::Muted) }), sp(format!("{:<vw$}", fit(&value, value.width().min(vw))), value_style)];
-            if tag_w > 0 {
-                spans.push(sp(format!(" {tag}"), fg(Role::Faint)));
-            }
-            lines.push(Line::from(spans));
-            let y = list.y + (*i - first) as u16;
-            let r = Rect { y, height: 1, ..list };
-            reg.hit(r, Hit::Lab(LabHit::Field(*i)));
-            // the balloon: what the field is, whole, and its value, whole
-            let mut tip = vec![format!("{}  ({tag})", lab.form.name(&row.path))];
-            let d = if whole(row) { lab.op().map(|o| o.summary.to_string()).unwrap_or_default() } else { n.description() };
-            if !d.is_empty() {
-                tip.push(d);
-            }
-            let shown = n.shown();
-            if !shown.is_empty() && !n.is_group() {
-                tip.push(format!("now  {}", shown.replace('\n', glyph::NEWLINE)));
-            }
-            reg.tip(r, Tip::Text(tip.join("\n")));
-            if here {
-                cursor = Some(y);
-            }
-        }
-        f.render_widget(Paragraph::new(lines), Rect { x: tx, width: w as u16, ..list });
-        bar = (list, rows.len(), h, first);
-        // the foot, under its rule
-        if bottom.height > 0 {
-            f.render_widget(Paragraph::new(sp("─".repeat(col.width as usize), fg(Role::Rule))), Rect { height: 1, ..bottom });
-        }
-        if editing && bottom.height >= 3 {
-            let label = match lab.editing {
-                Some(Editing::Save) => "save the form as".to_string(),
-                Some(Editing::Load) => "load a form from".to_string(),
-                Some(Editing::Open) => "open a result file or job directory".to_string(),
-                Some(Editing::Site) => "add a site of the same store (its own PCA)".to_string(),
-                _ => name,
-            };
-            f.render_widget(Paragraph::new(sp(fit(&label, w), fg(Role::Muted))), Rect { x: tx, y: bottom.y + 1, width: w as u16, height: 1 });
-        } else if bottom.height > 1 {
-            f.render_widget(Paragraph::new(about), Rect { x: tx, y: bottom.y + 1, width: w as u16, height: bottom.height - 1 });
-        }
-        drop(reg);
-        if editing && bottom.height >= 3 {
-            draw_edit(f, app, Rect { x: tx, y: bottom.y + 2, width: w as u16, height: 1 });
-        }
-    }
-    let (list, total, visible, first) = bar;
-    widgets::scrollbar(f, app, col.right() - 1, list.y, list.height, total, visible, first, Scroll::Lab(FORM));
     if let Some(y) = cursor {
         lab_render::cursor_row(f, col, y, focused);
     }
@@ -2276,7 +2122,7 @@ fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
         lab_render::cursor_row(f, list, y, true);
         // the last row is the text box while an ID or a directory is typed
         if typing && p.sel + 1 == n {
-            draw_edit(f, app, Rect { x: list.x + 2, y, width: w as u16, height: 1 });
+            lab_form::draw_edit(f, app, Rect { x: list.x + 2, y, width: w as u16, height: 1 });
         }
     }
 }
@@ -2307,7 +2153,7 @@ fn draw_browser(f: &mut Frame, app: &App, area: Rect) {
             let y = list.y + (i - first) as u16;
             let (mark, label, role) = match i {
                 0 => ("✓ ", "use this directory".to_string(), Role::Text),
-                1 => ("↑ ", if b.dir.parent().is_some() { "../".to_string() } else { "(no directory above)".to_string() }, Role::Muted),
+                1 => ("↑ ", if b.parent.is_some() { "../".to_string() } else { "(no directory above)".to_string() }, Role::Muted),
                 _ => {
                     let e = &b.entries[i - BROWSE_HEAD];
                     if e.dir { ("▸ ", format!("{}/", e.name), Role::Text) } else { ("  ", e.name.clone(), Role::Muted) }
@@ -2345,7 +2191,9 @@ mod tests {
     use super::super::lab_render::{Widget, GROUP_ROLES};
     use super::super::View;
     use super::*;
+    use tachibana::ops::{Ctx, JobCtl};
     use tachibana::resources::{FixedProbe, Governor, GovernorConfig};
+    use std::sync::Arc;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
     use ratatui::style::Color;
@@ -2362,7 +2210,8 @@ mod tests {
         let d = std::env::temp_dir().join(format!("tachibana-lab-items-{}-{name}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d
+        // (removed when the test ends, also when it fails)
+        crate::tui::tests::support::scratch(d)
     }
 
     /// The app in the lab view, on the hermetic root over a fake machine with memory to spare.
@@ -2373,6 +2222,7 @@ mod tests {
         let mut a = App::with_ctx(Ctx::open_with(root, Governor::new(probe, cfg, None)).unwrap()).unwrap();
         // nothing here writes a report: a path under the temp directory that is never made
         a.report_dir = std::env::temp_dir().join(format!("tachibana-lab-items-{}-reports-unused", std::process::id()));
+        let mut a = crate::tui::tests::support::owned(a);
         key(&mut a, KeyCode::Char('5'));
         assert_eq!(a.view, View::Lab);
         a
@@ -2865,7 +2715,7 @@ mod tests {
         wait(&mut a, "the second site", |a| a.lab.result.as_ref().map(|r| r.sites.len() == 2).unwrap_or(false));
         assert!(a.status.contains("resid_post.1 added"), "{}", a.status);
         let r = a.lab.result.as_ref().unwrap();
-        let Widget::Scatter { pts } = &r.section().widget else { panic!("the scatter stays the section") };
+        let Widget::Scatter { pts, .. } = &r.section().widget else { panic!("the scatter stays the section") };
         let of = |layer: &str| -> Vec<String> { pts.iter().filter(|p| p.groups[2] == layer).map(|p| p.label.split("  ").nth(1).unwrap_or("").to_string()).collect() };
         let (l0, l1) = (of("L0 resid_post.0"), of("L1 resid_post.1"));
         assert_eq!((pts.len(), l0.len(), l1.len()), (24, 12, 12));
@@ -3126,19 +2976,36 @@ mod tests {
         assert_eq!((a.lab.browser.is_none(), a.lab.edit.text.clone()), (true, at("beta/inner/deep.txt")));
         key(&mut a, KeyCode::Esc);
         // a directory that cannot be read says so and still leaves by `..`
-        let mut gone = Browser::open(&at("alpha"), &a.ctx.root, BrowseFor::Edit);
-        gone.enter(dir.join("no-such-directory"));
-        assert!(gone.error.is_some() && gone.entries.is_empty() && gone.rows() == BROWSE_HEAD);
-        gone.up();
-        assert_eq!((gone.dir.clone(), gone.error.clone()), (dir.clone(), None));
-        // `~` returns to the models root, and a value with nothing above it opens there
-        gone.up();
-        a.lab.browser = Some(gone);
+        let lock = |mode: u32| std::fs::set_permissions(dir.join("alpha"), <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(mode)).unwrap();
+        ctrl(&mut a, 'p');
+        ctrl(&mut a, 'u');
+        type_text(&mut a, &at(""));
+        key(&mut a, KeyCode::Down);
+        assert_eq!(a.lab.browser.as_ref().map(|b| b.dir.clone()), Some(dir.clone()));
+        lock(0o000);
+        key(&mut a, KeyCode::Char('a'));
+        key(&mut a, KeyCode::Enter);
+        let gone = a.lab.browser.as_ref().unwrap();
+        assert!(gone.dir == dir.join("alpha") && gone.error.is_some() && gone.entries.is_empty() && gone.rows() == BROWSE_HEAD, "{:?} {:?}", gone.dir, gone.error);
+        assert!(screen(&mut a, W, H).contains("cannot read this directory"));
+        key(&mut a, KeyCode::Left);
+        lock(0o755);
+        assert_eq!(a.lab.browser.as_ref().map(|b| (b.dir.clone(), b.error.clone())), Some((dir.clone(), None)));
+        // `~` returns to where file browsers open (the models root), and a value with
+        // nothing above it opens there
+        key(&mut a, KeyCode::Left);
         key(&mut a, KeyCode::Char('~'));
         assert_eq!(a.lab.browser.as_ref().map(|b| b.dir.clone()), Some(a.ctx.root.clone()));
-        a.lab.browser = None;
-        assert_eq!(Browser::open("no-such-relative/dir", &a.ctx.root, BrowseFor::Edit).dir, a.ctx.root);
-        assert_eq!(Browser::open("models/tiny-dense/config.json", &a.ctx.root, BrowseFor::Edit).dir, a.ctx.root.join("models/tiny-dense"), "a relative path is looked up under the root");
+        key(&mut a, KeyCode::Esc);
+        for (typed, opens) in [("no-such-relative/dir", a.ctx.root.clone()), ("models/tiny-dense/config.json", a.ctx.root.join("models/tiny-dense"))] {
+            ctrl(&mut a, 'u');
+            type_text(&mut a, typed);
+            key(&mut a, KeyCode::Down);
+            assert_eq!(a.lab.browser.as_ref().map(|b| b.dir.clone()), Some(opens), "{typed}: a relative path is looked up under the root");
+            key(&mut a, KeyCode::Esc);
+        }
+        key(&mut a, KeyCode::Esc);
+        assert!(a.lab.browser.is_none() && a.focus != Focus::LabEdit);
         // nothing was written, anywhere it looked
         assert_eq!(snapshot(&dir), before, "the browser (and flags_list) only read");
         assert_eq!(snapshot(&a.ctx.root), root_before);

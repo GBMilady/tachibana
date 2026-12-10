@@ -1,10 +1,13 @@
 # tachibana
 
-A model lab for the Lain64 N64 language models: a native Rust engine matched against the
-PyTorch reference, behind a ratatui TUI, a headless CLI and an MCP server, all three over
-one registry of 75 operations. It is for feeling,
-comparing, evaluating and probing small transformer architectures that have to run on a
-Nintendo 64: quantisation, speed and memory on the console are first-class numbers here.
+A model lab, networked cluster daemon, 3D interpretability observatory, and autonomous
+agent harness for the Lain64 N64 language models: a native Rust engine matched against the
+PyTorch reference, behind a ratatui TUI, an authenticated web UI, a headless CLI, a
+Visual DAG Workflow Compositor, a Jupyter-style TachibanaScript notebook kernel, and
+dual-transport MCP servers (stdio and Streamable HTTP `/mcp`), all over one bus and one
+registry of 128 operations. It is for feeling, comparing, evaluating and probing small
+transformer architectures that have to run on a Nintendo 64: quantisation, speed and
+memory on the console are first-class numbers here.
 
 The models it works on ship in [`library/`](library/), the models root: `manifest.json`,
 `models/<id>/{config.json,model.safetensors,golden_check.json}`, `tokenizers/lain16k.tok`,
@@ -14,16 +17,35 @@ The models it works on ship in [`library/`](library/), the models root: `manifes
 
 ```bash
 cargo build --release
-./target/release/tachibana              # TUI
+./target/release/tachibana              # TUI (or add --connect URL --token TOK for remote daemon)
+./target/release/tachibana web          # local browser app (127.0.0.1 only, single-use code)
+./target/release/tachibana serve --bind 0.0.0.0:7164   # production async daemon (auth, RBAC, TLS, /mcp, cluster)
+./target/release/tachibana auth init    # initialize Argon2id admin & scoped Bearer API keys
 ./target/release/tachibana list
 ./target/release/tachibana bench        # tok/s: median and spread, FP32 and N64-QAT
 ./target/release/tachibana eval --file my.jsonl
 ./target/release/tachibana gen --model <id> --qat --prompt "..."
 ./target/release/tachibana chat --model <id> --script turns.txt   # headless multi-turn chat
 ./target/release/tachibana verify       # every model against its golden_check.json
-./target/release/tachibana mcp          # MCP server on stdio, for agent harnesses
+./target/release/tachibana mcp          # MCP server on stdio (or --connect URL for remote bridge)
 cargo test                                  # parity against the PyTorch reference and the C runtime
 ```
+
+## Documentation Index
+
+| Topic | Guide |
+|---|---|
+| System architecture & bus | [docs/architecture.md](docs/architecture.md) |
+| Production security, Argon2id auth, RBAC, path sandbox & audit | [docs/security.md](docs/security.md) |
+| Deploying `tachibana serve`, TLS, reverse proxies & `--connect` clients | [docs/deployment.md](docs/deployment.md) |
+| Multi-node Cluster Mesh federation, dispatch & broadcast | [docs/cluster.md](docs/cluster.md) |
+| Lab Visual DAG Compositor, TachibanaScript Notebooks & Scheduler | [docs/workflows.md](docs/workflows.md) |
+| Autonomous Agent Harness, Streamable HTTP `/mcp`, budgets & artifacts | [docs/agent-harness.md](docs/agent-harness.md) |
+| 3D Interpretability Observatory, Holo Lattice & `trace_flow` | [docs/observatory.md](docs/observatory.md) |
+| Full 128-operation registry & MCP protocol | [docs/mcp.md](docs/mcp.md) |
+| Terminal UI & Lab | [docs/tui.md](docs/tui.md), [docs/tui-lab.md](docs/tui-lab.md), [docs/settings.md](docs/settings.md) |
+| Web UI, security & self-test | [docs/web.md](docs/web.md) |
+| Contributing, security policy & changelog | [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md) |
 
 The models root is `--root`, else `$LAIN_MODELS_ROOT`, else the setting "Models root" for a
 run that reads settings, else the crate's `library/` (found from the working directory or
@@ -33,6 +55,13 @@ The TUI keeps its settings (sampling defaults, chat defaults, paths, the memory 
 theme) in one file in the user's configuration directory and saves to it from its Settings
 tab. A headless run reads that file only when its command line says so, so a pipeline is
 never changed by what somebody saved: [docs/settings.md](docs/settings.md).
+
+The web UI is the TUI's app in a browser: the same views, menus, keys and themes, served
+by `tachibana web` on the loopback address only, behind a single-use code. Its page is a
+React and TypeScript app in `web/`; `make build` builds the page and the release binary
+with the page in it, while `cargo build` alone needs no Node and gives a binary whose web
+command says how to build the page. How to use it, how it is secured and how the page is
+built: [docs/web.md](docs/web.md).
 
 `make test` runs the whole suite and passes when nothing fails outside
 `tests/known-failures.txt` (one test, with the reason, is listed there); a plain
@@ -52,11 +81,13 @@ Testing: a test that needs the real models root and finds no root, tokenizer or 
 
 Every operation lives once, in `tachibana::ops`, as a function from a JSON argument object
 to a JSON result object. The CLI and the MCP server are both shells over that registry, so
-a harness can run everything unattended and get the same objects either way. Full reference:
-[docs/mcp.md](docs/mcp.md).
+a harness can run everything unattended and get the same objects either way. The TUI and
+the web UI are clients of the same registry through one bus (`src/bus.rs`: one path for a
+call, one stream of events), so what a person does in a view and what a harness does with a
+tool are the same operations. Full reference: [docs/mcp.md](docs/mcp.md).
 
 ```bash
-tachibana <op> [flags] [--json]           # any of the 75 operations (tachibana --help lists them)
+tachibana <op> [flags] [--json]           # any of the 128 operations (tachibana --help lists them)
 tachibana call <op> '<json arguments>'    # the same, with arguments as JSON
 tachibana call --batch FILE               # one {"op", "arguments", "mem_guard"?} per line, in one process
 tachibana mcp [--root DIR]                # every op as an MCP tool
@@ -68,7 +99,7 @@ tachibana --no-settings                   # the TUI on built-in defaults: nothin
 tachibana mcp --settings-write            # this server may write the settings file the TUI reads
 ```
 
-The 75 operations (one `OpDef` each in `ops::OPS`; `tools/list` and `--help` are generated
+The 128 operations (one `OpDef` each in `ops::OPS`; `tools/list` and `--help` are generated
 from it, and each has a full JSON Schema: types, closed sets, required fields, defaults):
 
 | Group | Operations |
@@ -80,14 +111,21 @@ from it, and each has a full JSON Schema: types, closed sets, required fields, d
 | Exports | `model_diff`, `watch` |
 | Chat | `chat_script`, `chat_open`, `chat_send`, `chat_state`, `chat_edit`, `chat_close`, `chat_save`, `chat_load`, `scenario`, `recall`, `gates`, `budget` |
 | RL, corpus | `rl_rollout`, `rl_env_open`, `rl_env_reset`, `rl_env_step`, `rl_env_close`, `corpus_stage` |
-| Tracing | `probe_sites`, `trace_lens`, `trace_dla`, `trace_attn`, `trace_patch` |
+| Tracing | `probe_sites`, `trace_lens`, `trace_dla`, `trace_attn`, `trace_patch`, `trace_flow` |
 | Steering | `neuron_find`, `neuron_edit`, `steer_fit`, `steer_apply`, `steer_sweep`, `moe_router` |
 | Latent space | `latent_capture`, `latent_stats`, `latent_project`, `latent_neighbors`, `latent_direction` |
 | Flag and capture | `chat_flag`, `flag_generation`, `flag_arena`, `flags_list`, `flags_get`, `flags_export` |
 | Jobs | `job_status`, `job_cancel`, `jobs` |
 | Memory governor | `resources`, `resources_policy`, `resources_preflight`, `models_loaded`, `model_unload` |
 | Cart-LoRA adapters | `adapter_load`, `adapters`, `adapter_unload`, `adapter_route` |
-| Settings | `settings_get`, `settings_set`, `settings_write` |
+| Settings | `settings_get`, `settings_set`, `settings_write`, `settings_profile` |
+| Runs | `prompts`, `run_plan`, `run_start`, `run_retune`, `run_stop`, `run_state`, `run_flag`, `run_close` |
+| Front end | `events`, `describe`, `result_view`, `form_save`, `form_load`, `fs_list` |
+| Security & RBAC | `auth_whoami`, `auth_users`, `auth_user_upsert`, `auth_user_delete`, `auth_keys`, `auth_key_create`, `auth_key_revoke`, `audit_log` |
+| Cluster mesh | `cluster_nodes`, `cluster_node_add`, `cluster_node_remove`, `cluster_dispatch`, `cluster_broadcast` |
+| Agent harness & artifacts | `harness_run`, `harness_status`, `harness_list`, `harness_control`, `artifacts_list`, `artifact_read` |
+| Lab DAG workflows & dataflow | `workflow_validate`, `workflow_run`, `workflow_status`, `workflow_save`, `workflow_load`, `workflow_list`, `workflow_delete`, `data_transform`, `prompt_template`, `batch_fanout` |
+| Scripting, notebooks & scheduler | `script_run`, `script_compile`, `notebook_list`, `notebook_save`, `notebook_load`, `schedule_create`, `schedule_list`, `schedule_control` |
 
 `generate`, `compare`, `score`, `eval`, `suite` and `bench` take any number of models and
 variants. Nothing caps how many models are loaded or how many jobs and chat sessions run
@@ -215,7 +253,7 @@ with each reply); playground and arena default to a fixed seed.
 ### The Lab view
 
 `5` opens the lab: one generic front end for every operation of the registry. The
-operations list has the 75 ops in 15 groups (typing filters them), the form is generated
+operations list has the 128 ops in 22 groups (typing filters them), the form is generated
 from the op's JSON Schema, `Ctrl-R` runs it (job ops go to the Jobs pane, any number at
 once), and the result opens on a summary and is then drawn by a renderer chosen from its
 schema: heatmaps, bars, tables, a scatter, token strips, a JSON tree. An op added to
@@ -311,12 +349,17 @@ cartridge's AUTO routing would pick for a turn, and attaches nothing.
 | `src/lora.rs` | Cart-LoRA adapters: the LNLR v1 image, LoRA state dicts, the cartridge's routing rule ([docs/lora.md](docs/lora.md)) |
 | `src/resources.rs` | the memory governor: machine probe, size estimates, reservations, policy scopes |
 | `src/eval/`, `src/precision/`, `src/bulk/`, `src/modeldiff.rs`, `src/watch.rs`, `src/chat/`, `src/rl/`, `src/corpus/`, `src/trace/`, `src/steer/`, `src/latent/`, `src/flag.rs` | the library tools behind the wrapped ops, one doc each under `docs/` |
-| `src/ops/` | every operation as JSON in, JSON out: the registry the CLI and MCP share; job manager |
+| `src/ops/` | every operation as JSON in, JSON out: the registry every front end shares; job manager |
+| `src/bus.rs` | the bus: one path for a call (who calls, through which door), one stream of events, cancellation, pacing |
+| `src/runs.rs` | a run of the playground or the arena as a session behind operations: the token stream, pacing, retune, comparison |
+| `src/ui.rs`, `src/themes.rs` | the tables every front end draws from: actions, menus, keys, views, panes, dialogs, columns; the themes |
+| `src/web/`, `build.rs` | the web server (`tachibana web`: HTTP on the standard library, loopback only) and the script that embeds the built page ([docs/web.md](docs/web.md)) |
+| `web/` | the page of the web UI: React and TypeScript, built into `web/dist` by `make web` |
 | `src/mcp/` | MCP server on stdio (2026-07-28, plus the legacy handshake) |
 | `src/settings.rs` | the settings: one table of every setting, the settings file, profiles, and the one place a setting fills an operation's argument ([docs/settings.md](docs/settings.md)) |
 | `src/main.rs` | argument parsing and human rendering of the ops' results |
-| `src/tui/` | the ratatui app: the frame, the menus and the action table, one file per view, the themes ([docs/tui.md](docs/tui.md)) |
-| `tools/themes.json`, `tools/gen_themes.py` | the themes' colour values, and the script that writes the tables of `src/tui/theme.rs` from them |
+| `src/tui/` | the ratatui app, a client of the bus: the frame, the menus drawn from the action table, one file per view ([docs/tui.md](docs/tui.md)) |
+| `tools/themes.json`, `tools/gen_themes.py` | the themes' colour values, and the script that writes the table of `src/themes.rs` from them |
 | `tools/gen_docs.py`, `tools/check_docs.py` | the generated blocks of the docs (from `settings_get --json` and `tools/themes.json`), and the check of the docs against the code |
 | `tools/gen_fixtures.py` | regenerates `tests/fixtures/` from the reference (needs torch) |
 

@@ -1,10 +1,13 @@
 //! The NAVI terminal: model browser, streaming playground, A/B arena, multi-turn chat and
 //! eval suite.
-//! Inference never runs on this thread; jobs run on worker threads and report over a channel.
+//! The app is a client of the bus: a run, a chat turn, an eval suite and every op of the lab
+//! is a call (`client.rs`), and what happens arrives as events, which `App::drain` hands to
+//! the views. Nothing here loads a model, generates, or starts a thread.
 
 mod arena;
 mod chat_view;
 mod chrome;
+mod client;
 mod eval_view;
 mod flag_view;
 mod glyph;
@@ -17,31 +20,30 @@ mod menu;
 mod models_panel;
 mod mouse;
 mod playground;
+mod run_flags;
 mod settings_view;
 mod theme;
 mod ui;
+mod web_bridge;
 mod widgets;
+
+pub use eval_view::EvalState;
+pub use playground::{Pane, StopReason, Tok};
 
 use anyhow::{bail, Result};
 use crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
-use tachibana::eval::{self, EvalPrompt, Report, VariantResult};
-use tachibana::chat::ChatEvent;
-use tachibana::gen::{self, GenEvent, GenParams, Side, StopReason};
-use tachibana::model::{Model, QuantMode};
-use tachibana::ops::{guard, Ctx, SessionHold};
-use tachibana::resources::{Governor, Overrides, Policy, SessionScope};
-use tachibana::registry::{self, Entry, Support};
-use tachibana::sample::{SampleParams, TokenStat};
+use tachibana::bus;
+use tachibana::ops::{guard, Ctx};
+use tachibana::resources::Governor;
+use tachibana::registry::{self, Entry};
 use tachibana::settings::{self, Settings};
-use tachibana::tok::{Tokenizer, Utf8Stream};
+use tachibana::tok::Tokenizer;
 use ratatui::layout::Rect;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -71,16 +73,9 @@ impl View {
         }
     }
 
-    /// The name on the tab.
+    /// The name on the tab: the view's name in the table every front end shares.
     pub fn name(self) -> &'static str {
-        match self {
-            View::Playground => "Playground",
-            View::Arena => "Arena",
-            View::Chat => "Chat",
-            View::Eval => "Eval",
-            View::Lab => "Lab",
-            View::Settings => "Settings",
-        }
+        tachibana::ui::VIEWS[self.index()].name
     }
 }
 
@@ -116,6 +111,24 @@ pub enum Focus {
     Settings,
     /// Settings: editing a number, a text or a path in place.
     SettingsEdit,
+}
+
+/// The precision a side runs in, as the strip's control and an arena slot hold it. The
+/// bus takes it as a word (`fp32`, `n64`); `label` is what the settings table shows for the
+/// two values of "Precision" (`tests::rules` holds the two against each other).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuantMode {
+    FP32,
+    N64,
+}
+
+impl QuantMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            QuantMode::FP32 => "FP32",
+            QuantMode::N64 => "N64-QAT",
+        }
+    }
 }
 
 /// How many rows the chrome takes (the "Density" setting): `Auto` shows the tab info row
@@ -192,87 +205,6 @@ pub enum StatusKind {
     Error,
 }
 
-/// A piece of streamed output.
-pub struct Tok {
-    pub text: String,
-    pub stat: TokenStat,
-    pub special: bool,
-    /// Not a model token: a marker for a live setting change (`[N64-QAT]`, `[k=2]`).
-    pub marker: bool,
-}
-
-pub struct Pane {
-    pub title: String,
-    pub sub: String,
-    /// The prompt as fed, split into (text, is_special).
-    pub prefix: Vec<(String, bool)>,
-    pub toks: Vec<Tok>,
-    utf8: Utf8Stream,
-    prev: Option<u32>,
-    /// Tokens currently shown (fractional while pacing at N64 speed).
-    pub revealed: f64,
-    pub n64_tps: Option<f64>,
-    pub mac_tps: f64,
-    pub prime: Option<(usize, f64, usize)>,
-    pub done: Option<StopReason>,
-    /// Lines scrolled up from the bottom.
-    pub scroll_back: usize,
-    pub active: bool,
-    /// ID of the model this pane is running.
-    pub model_id: String,
-    /// Token IDs the pane was started with (to rebuild the context on a live toggle).
-    pub prompt: Vec<u32>,
-    /// How the generation was run (seed, sampling, quant): what a flag record needs.
-    pub run: Option<flag_view::PaneRun>,
-    /// `good` / `bad` (playground) or `winner` (arena) once flagged.
-    pub flagged: Option<&'static str>,
-}
-
-impl Pane {
-    fn empty() -> Self {
-        Self {
-            title: String::new(),
-            sub: String::new(),
-            prefix: Vec::new(),
-            toks: Vec::new(),
-            utf8: Utf8Stream::default(),
-            prev: None,
-            revealed: 0.0,
-            n64_tps: None,
-            mac_tps: 0.0,
-            prime: None,
-            done: None,
-            scroll_back: 0,
-            active: false,
-            model_id: String::new(),
-            prompt: Vec::new(),
-            run: None,
-            flagged: None,
-        }
-    }
-    pub fn shown(&self) -> usize {
-        (self.revealed.floor() as usize).min(self.toks.len())
-    }
-    pub fn gen_count(&self) -> usize {
-        self.toks.iter().filter(|t| !t.marker).count()
-    }
-    /// Generated tokens are still waiting to be shown (N64-paced display).
-    pub fn pending(&self) -> bool {
-        self.active && self.shown() < self.toks.len()
-    }
-    /// Drops the tokens that were generated but not shown yet.
-    fn truncate_to_shown(&mut self) {
-        let n = self.shown();
-        self.toks.truncate(n);
-        self.revealed = n as f64;
-        self.utf8 = Utf8Stream::default();
-        self.prev = self.toks.iter().rev().find(|t| !t.marker).map(|t| t.stat.id).or(self.prompt.last().copied());
-    }
-    fn gen_ids(&self) -> Vec<u32> {
-        self.toks.iter().filter(|t| !t.marker).map(|t| t.stat.id).collect()
-    }
-}
-
 #[derive(Default)]
 pub struct LineEdit {
     pub text: String,
@@ -342,31 +274,6 @@ impl LineEdit {
     }
 }
 
-#[derive(Default)]
-pub struct EvalState {
-    pub running: bool,
-    pub total: usize,
-    pub done: usize,
-    pub label: String,
-    pub results: Vec<VariantResult>,
-    pub report: Option<(PathBuf, PathBuf)>,
-    pub error: Option<String>,
-    pub sel: usize,
-    pub files: Vec<PathBuf>,
-}
-
-enum Msg {
-    Status(u64, String),
-    Gen(u64, GenEvent),
-    Failed(u64, String),
-    /// The memory governor refused a load: its refusal object.
-    Refused(u64, serde_json::Value),
-    EvalProgress(u64, usize, String),
-    EvalResult(u64, VariantResult),
-    EvalDone(u64, std::result::Result<(PathBuf, PathBuf), String>),
-    Chat(u64, ChatEvent),
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JobKind {
     Playground,
@@ -375,34 +282,31 @@ enum JobKind {
     Chat,
 }
 
-/// The session reservations of a playground or arena run: one per pane, at the model's own
-/// context length. The worker fills it before it generates and keeps a handle until it
-/// returns; the job keeps the other. `gen::run` frees its sessions when it returns, so the
-/// reservations go when the run has ended for both: finished, stopped, superseded, or its
-/// view left.
-type RunHolds = Arc<Mutex<Vec<SessionHold>>>;
+/// A built-in prompt of the models root, as `prompts` lists it.
+pub struct Preset {
+    pub id: String,
+    pub category: String,
+    /// `chat` for a prompt that carries the chat template already.
+    pub mode: String,
+    pub text: String,
+}
 
+/// What a view has going on the bus that the run button stops: the shell knows its kind and
+/// which one it is (a later run has a later id); the view holds the ids of the bus.
 struct Job {
     id: u64,
     kind: JobKind,
-    cancel: Arc<AtomicBool>,
-    holds: RunHolds,
 }
 
-/// Memory-guard warnings the ops layer raised and the app has not shown yet. Any thread
-/// writes (a worker loading a model, a job being admitted); the UI thread takes them in
-/// `App::warnings_drain`.
-type WarningInbox = Arc<Mutex<Vec<String>>>;
-
-/// While this lives, the text of every `warn` verdict of the memory governor goes to the
-/// inbox instead of stderr, where it would be written across the screen the TUI owns.
-/// Dropping it gives stderr back. The sink is process-wide (`guard::set_warning_sink`).
+/// While this lives, the text of a `warn` verdict of the memory governor is not written to
+/// stderr, where it would go across the screen the TUI owns: the app shows a warning when
+/// its `warning` event arrives on the topic `resources` (`App::drain`). Dropping it gives
+/// stderr back. The sink is process-wide (`guard::set_warning_sink`).
 struct WarningSink;
 
 impl WarningSink {
-    fn install(inbox: &WarningInbox) -> Self {
-        let inbox = inbox.clone();
-        guard::set_warning_sink(Some(Box::new(move |message: &str| inbox.lock().unwrap_or_else(|p| p.into_inner()).push(message.to_string()))));
+    fn install() -> Self {
+        guard::set_warning_sink(Some(Box::new(|_message: &str| {})));
         WarningSink
     }
 }
@@ -425,56 +329,6 @@ fn warning_line(message: &str) -> String {
     }
 }
 
-/// A model as the views cache it: its directory and the file time of its weights, which is
-/// what `Ctx::load_with` goes by. An export written again under the same ID is another key.
-type CacheKey = (PathBuf, Option<SystemTime>);
-type Cache = Arc<Mutex<HashMap<CacheKey, Arc<Model>>>>;
-
-fn cache_key(e: &Entry) -> CacheKey {
-    (e.dir.clone(), std::fs::metadata(e.dir.join("model.safetensors")).and_then(|m| m.modified()).ok())
-}
-
-/// Whether the views hold `e` as it is on disk now.
-fn cache_has(cache: &Cache, e: &Entry) -> bool {
-    cache.lock().unwrap().contains_key(&cache_key(e))
-}
-
-/// Loads a model for a TUI view through the ops context, so through the memory governor
-/// and its shared model cache. `cache` only holds the handles the views are using (a model
-/// somebody holds is never evicted); when a load is refused the idle handles are dropped
-/// and the load is tried once more, so models the views no longer need make room. A handle
-/// to weights that have since been exported again is dropped before the new ones are
-/// loaded: the context gives the old reservation back, so keeping the old weights would
-/// leave them allocated and off the books.
-fn get_model(ctx: &Ctx, cache: &Cache, e: &Entry, ov: &Overrides) -> Result<Arc<Model>> {
-    let key = cache_key(e);
-    {
-        let mut c = cache.lock().unwrap();
-        if let Some(m) = c.get(&key) {
-            return Ok(m.clone());
-        }
-        c.retain(|k, _| k.0 != e.dir);
-    }
-    let m = match ctx.load_with(e, ov) {
-        Ok(m) => m,
-        Err(err) if guard::refusal(&err).is_some() && !cache.lock().unwrap().is_empty() => {
-            cache.lock().unwrap().clear();
-            ctx.load_with(e, ov)?
-        }
-        Err(err) => return Err(err),
-    };
-    cache.lock().unwrap().insert(key, m.clone());
-    Ok(m)
-}
-
-/// A failed load as a message for the event loop: a governor refusal keeps its numbers.
-fn load_failed(id: u64, e: &Entry, err: &anyhow::Error) -> Msg {
-    match guard::refusal(err) {
-        Some(a) => Msg::Refused(id, guard::refusal_json(a)),
-        None => Msg::Failed(id, format!("loading {}: {err:#}", e.id)),
-    }
-}
-
 pub struct App {
     pub root: PathBuf,
     pub tok: Arc<Tokenizer>,
@@ -490,7 +344,6 @@ pub struct App {
     pub seed: u64,
     /// "Random seed every run", per view (indexed by `view_idx`). Chat defaults to on.
     pub seed_random: [bool; 6],
-    seed_counter: u64,
     pub qat: bool,
     pub k_override: Option<usize>,
     pub n64_pace: bool,
@@ -511,7 +364,7 @@ pub struct App {
     pub eval_detail_scroll: usize,
     /// The last left click, to recognise a double click.
     last_click: Option<(Instant, mouse::Hit)>,
-    pub presets: Vec<EvalPrompt>,
+    pub presets: Vec<Preset>,
     pub preset_idx: Option<usize>,
     /// Output panes: the playground uses the first; the arena one per slot (never fewer
     /// than two, so the first two can always be indexed).
@@ -542,10 +395,6 @@ pub struct App {
     mem_run_ok: bool,
     /// The memory dialog, while it is waiting for an answer.
     pub mem_warn: Option<arena::MemWarn>,
-    /// Bytes on the governor's books when the status line last read them.
-    mem_seen: u64,
-    /// Memory-guard warnings not shown yet (`run` points the ops layer's warning sink here).
-    mem_warnings: WarningInbox,
     /// The warning the status line is showing, and the run that was current when it was
     /// raised. That run's own progress lines do not replace it; anything else that sets
     /// the status does, a later run's progress included.
@@ -553,12 +402,12 @@ pub struct App {
     /// The operations context: the model cache, the job manager and the memory governor
     /// every load of every view goes through.
     pub ctx: Arc<Ctx>,
-    /// The arena's memory-guard scope ("this session: until you leave the arena").
-    pub arena_scope: SessionScope,
     /// The lab view.
     pub lab: lab::LabUi,
     /// The action table the hints line, the menu and the help overlay are generated from.
     pub keymap: Vec<keymap::Action>,
+    /// The app's door to the bus: its calls, and the one subscription `drain` reads.
+    pub client: client::Client,
     /// The model context menu, while it is open.
     pub ctx_menu: Option<mouse::CtxMenu>,
     /// The config viewer: (model index, lines scrolled).
@@ -583,11 +432,7 @@ pub struct App {
     pub report_dir: PathBuf,
     job: Option<Job>,
     next_job: u64,
-    tx: Sender<Msg>,
-    rx: Receiver<Msg>,
-    cache: Cache,
     quit: bool,
-    last_tick: Instant,
     // ---- what the frame is drawn with, and what floats above the page ----
     /// The theme the frame is drawn in (the "Theme" setting); `ui::draw` activates it.
     pub theme: theme::ThemeId,
@@ -634,12 +479,14 @@ pub struct App {
     pub arena_ui: arena::ArenaUi,
     /// The settings tab (`settings_view.rs`).
     pub settings_ui: settings_view::SettingsUi,
+    /// Tools, "Open in a browser": the web server on this app's context, while one runs
+    /// (`web_bridge.rs`). It stops when the app goes.
+    pub web: web_bridge::Bridge,
     // ---- the shell's own state ----
-    /// The settings of this run: the built-in defaults until `run` hands over what the
-    /// binary loaded (`use_settings`). A control in a view changes the session only
-    /// (`Settings::set_session`, see `session_sync`); nothing is saved except by "Save these
-    /// as my defaults" and by the Settings tab, and only to `settings.save_to`.
-    pub settings: Settings,
+    /// A call of the app that changes the settings is on the bus right now, as far as
+    /// `drain` has read: the topic of that call. Its `changed` event on `settings` is the
+    /// app's own echo: whoever made the call has acted on its answer already.
+    settings_call: Option<String>,
     /// Where the parts of the screen were in the last frame drawn (`ui::layout`). Before
     /// the first frame: the layout of an 80x24 terminal.
     pub layout: Layout,
@@ -665,6 +512,12 @@ pub struct App {
     /// Tests of the shell: what was asked of `strip_press`, in order.
     #[cfg(test)]
     pub test_presses: Vec<(&'static str, i32)>,
+    /// Tests of the client: every event and every answer `drain` took off the bus, in order
+    /// (an answer as its owner, its call, its op and its result or the text of its error).
+    #[cfg(test)]
+    pub test_events: Vec<tachibana::bus::Event>,
+    #[cfg(test)]
+    pub test_replies: Vec<(Option<View>, String, String, std::result::Result<serde_json::Value, String>)>,
 }
 
 impl App {
@@ -672,14 +525,15 @@ impl App {
         if !root.is_dir() {
             bail!("models root {} does not exist (use --root or LAIN_MODELS_ROOT)", root.display());
         }
-        // one governor per TUI run: its process scope is "until this TUI exits"
-        let governor = if cfg!(test) {
+        // the context every front end of this process shares: its governor is the process's
+        // own, so "until exit" is until this process exits
+        let ctx = if cfg!(test) {
             // tests never depend on how much memory the machine has free right now
-            Governor::new(Arc::new(tachibana::resources::FixedProbe::machine(256 << 30, 192 << 30, 8)), Default::default(), None)
+            Ctx::open_with(root, Governor::new(Arc::new(tachibana::resources::FixedProbe::machine(256 << 30, 192 << 30, 8)), Default::default(), None))?
         } else {
-            Governor::from_env()
+            Ctx::open(root)?
         };
-        Self::with_ctx(Ctx::open_with(root, governor)?)
+        Self::with_ctx(ctx)
     }
 
     /// The app over a given operations context (tests pass one whose governor reads a
@@ -688,8 +542,6 @@ impl App {
         let root = ctx.root.clone();
         let tok: Arc<Tokenizer> = ctx.tok.clone();
         let entries = ctx.entries();
-        let presets = eval::load_builtin(&root).unwrap_or_default();
-        let (tx, rx) = channel();
         let chat = chat_view::ChatUi::new(entries.iter().find(|e| e.runnable()).and_then(|e| e.cfg.as_ref()));
         let flag = flag_view::FlagUi::new(&root);
         let mut app = Self {
@@ -706,7 +558,6 @@ impl App {
             max_tokens: 128,
             seed: 42,
             seed_random: [false, false, true, false, false, false],
-            seed_counter: 0,
             qat: true,
             k_override: None,
             n64_pace: false,
@@ -719,7 +570,7 @@ impl App {
             arena_table_back: 0,
             eval_detail_scroll: 0,
             last_click: None,
-            presets,
+            presets: Vec::new(),
             preset_idx: None,
             panes: vec![Pane::empty(), Pane::empty()],
             arena: Vec::new(),
@@ -734,13 +585,11 @@ impl App {
             mem_exit_ok: false,
             mem_run_ok: false,
             mem_warn: None,
-            mem_seen: 0,
-            mem_warnings: Arc::default(),
             mem_notice: None,
-            arena_scope: ctx.governor.session("arena"),
-            lab: lab::LabUi::new(&ctx),
+            lab: lab::LabUi::new(),
+            client: client::Client::new(&ctx),
             ctx,
-            keymap: keymap::default_keymap(),
+            keymap: keymap::bind(),
             ctx_menu: None,
             config_view: None,
             eval_sort: None,
@@ -755,11 +604,7 @@ impl App {
             report_dir: PathBuf::new(),
             job: None,
             next_job: 1,
-            tx,
-            rx,
-            cache: Arc::new(Mutex::new(HashMap::new())),
             quit: false,
-            last_tick: Instant::now(),
             theme: theme::DEFAULT,
             depth: theme::Depth::True,
             glyphs: glyph::GlyphSet::Full,
@@ -779,7 +624,8 @@ impl App {
             menu_bar: Default::default(),
             arena_ui: Default::default(),
             settings_ui: Default::default(),
-            settings: Settings::builtin(),
+            web: Default::default(),
+            settings_call: None,
             layout: ui::layout(Rect { x: 0, y: 0, width: 80, height: 24 }, Density::Auto).expect("80x24 is above the minimum size"),
             detected: theme::Depth::True,
             hover_done: false,
@@ -791,16 +637,23 @@ impl App {
             test_tips: false,
             #[cfg(test)]
             test_presses: Vec::new(),
+            #[cfg(test)]
+            test_events: Vec::new(),
+            #[cfg(test)]
+            test_replies: Vec::new(),
         };
         app.report_dir = app.root.join("reports");
         // the built-in settings: the theme, the sampling values and the rest start from the
         // one table of defaults (`settings::DEFS`), not from the literals above
         app.apply_settings();
+        // the records already in the flag ledger (`flags_list`)
+        app.flag.count = app.flag_counted();
         app.mem_refresh();
         if let Some(i) = app.entries.iter().position(|e| e.runnable()) {
             app.sel = i;
         }
         app.default_arena_slots();
+        app.presets = app.read_presets().unwrap_or_default();
         if let Some(p) = app.presets.iter().position(|p| p.mode != "chat") {
             app.preset_idx = Some(p);
             let text = app.presets[p].text.clone();
@@ -813,47 +666,61 @@ impl App {
     // ---- settings -------------------------------------------------------------------------
 
     /// Takes the settings the binary loaded for this run (`run` calls it once, before the
-    /// first frame): hands a copy to the operations context (the lab's ops, the thread
-    /// default, the memory guard), applies them, opens the view they ask for, and says on
-    /// the status line what in the file was not taken as written.
+    /// first frame): hands them to the operations context, which holds the settings of the
+    /// run from then on (the app keeps no copy: it reads them there and changes them
+    /// through `settings_set` and `settings_profile`), applies them, opens the view they
+    /// ask for, and says on the status line what in the file was not taken as written.
     pub(super) fn use_settings(&mut self, settings: Settings) {
-        self.ctx.set_settings(settings.clone());
-        self.settings = settings;
+        self.ctx.set_settings(settings);
         self.apply_settings();
-        if self.settings.text(settings::key::ARENA_START_SLOTS).as_deref() == Some("last-used") {
-            let ids: Vec<String> = self.settings.state("arena_slots").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        let (start_slots, start_view) = self.with_settings(|s| (s.text(settings::key::ARENA_START_SLOTS), s.text(settings::key::START_VIEW)));
+        if start_slots.as_deref() == Some("last-used") {
+            let ids: Vec<String> = self.with_settings(|s| s.state("arena_slots").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default());
             let slots: Vec<arena::Slot> = ids.iter().filter(|id| self.entry(id).map(|e| e.runnable()).unwrap_or(false)).map(|id| arena::Slot::auto(id)).collect();
             if !slots.is_empty() {
                 self.arena = slots;
                 self.default_arena_slots();
             }
         }
-        if self.settings.text(settings::key::START_VIEW).as_deref() == Some("last") {
-            let last = self.settings.state("last_view").and_then(|v| v.as_str()).and_then(|name| View::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(name)));
+        if start_view.as_deref() == Some("last") {
+            let last = self.with_settings(|s| s.state("last_view").and_then(|v| v.as_str()).and_then(|name| View::ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(name))));
             if let Some(v) = last {
                 self.switch_view(v);
             }
         }
-        let problems = self.settings.problems();
+        let problems: Vec<String> = self.with_settings(|s| s.problems().iter().map(|p| p.message.clone()).collect());
         if let Some(first) = problems.first() {
             self.status = match problems.len() {
-                1 => format!("settings: {}", first.message),
-                n => format!("settings: {} (+{} more)", first.message, n - 1),
+                1 => format!("settings: {first}"),
+                n => format!("settings: {first} (+{} more)", n - 1),
             };
         }
         // the strip of the settings tab names the file and the profile from its first frame
         self.settings_mirror();
     }
 
-    /// Makes the app follow `self.settings`: every setting the TUI reads itself (the ones
-    /// section 10 of the design marks "this app", and the shared and profile ones a view
-    /// starts from). Called when the app is built (on the built-in defaults), by
-    /// `use_settings`, and by the Settings tab after it changed a value. Only a setting
-    /// whose value changed since the last call is applied, and a value the session changed
-    /// (`session_sync`) is a value in force: so applying again undoes nothing a view did.
+    /// The settings changed behind the app's controls: the Settings tab stored a value
+    /// (it calls this with the answer of its call), or another client of the same context
+    /// did (`drain` calls it for the `changed` event on `settings`). The app follows: the
+    /// settings of `keys` are applied whatever was applied last (a control of a view may
+    /// have moved since, as a session value the change dropped).
+    pub(super) fn settings_changed(&mut self, keys: &[&str]) {
+        for k in keys {
+            self.applied.remove(*k);
+        }
+        self.apply_settings();
+    }
+
+    /// Makes the app follow the settings of the run (the context's): every setting the TUI
+    /// reads itself (the ones section 10 of the design marks "this app", and the shared and
+    /// profile ones a view starts from). Called when the app is built (on the built-in
+    /// defaults), by `use_settings`, and when the settings changed (`settings_changed`).
+    /// Only a setting whose value changed since the last call is applied, and a value the
+    /// session changed (`session_sync`) is a value in force: so applying again undoes
+    /// nothing a view did.
     pub(super) fn apply_settings(&mut self) {
         use settings::key;
-        let s = self.settings.clone();
+        let s = self.ctx.settings();
         let word = |k: &str| s.text(k).unwrap_or_default();
         let ms = |k: &str, d: u64| Duration::from_millis(s.i64(k).map(|n| n.max(0) as u64).unwrap_or(d));
         // whether a setting's value differs from what was applied last (always, the first time)
@@ -914,7 +781,7 @@ impl App {
             self.double_click = ms(key::DOUBLE_MS, 400);
         }
         // sampling: every control of it is a session value, so the values in force are the views'
-        let sampling = Self::SAMPLING_KEYS.iter().fold(false, |any, k| changed(k) || any);
+        let sampling = tachibana::ui::SAMPLING_KEYS.iter().fold(false, |any, k| changed(k) || any);
         // arena
         if changed(key::ARENA_TABLE) {
             self.arena_nway = match word(key::ARENA_TABLE).as_str() {
@@ -942,14 +809,17 @@ impl App {
                 self.report_dir = dir;
             }
         }
+        let mut ledger = None;
         if changed(key::FLAGS) {
-            if let Some(dir) = s.path(key::FLAGS) {
-                self.flag.count = tachibana::flag::Ledger::at(&dir).count();
-                self.flag.dir = dir;
-            }
+            ledger = s.path(key::FLAGS);
         }
         drop(changed);
         self.applied = applied;
+        if let Some(dir) = ledger {
+            // (the records already in the ledger of that directory: `flags_list`)
+            self.flag.dir = dir;
+            self.flag.count = self.flag_counted();
+        }
         if sampling {
             self.apply_sampling();
         }
@@ -974,32 +844,17 @@ impl App {
 
     /// The sampling values in force, into the controls of the views.
     fn apply_sampling(&mut self) {
-        let v = self.settings.sampling();
+        let (v, chat_random, pace, heat) = self.with_settings(|s| (s.sampling(), s.bool(settings::key::CHAT_SEED_RANDOM), s.bool(settings::key::PACE), s.bool(settings::key::HEAT)));
         self.temperature = v.temperature;
         self.top_p = v.top_p;
         self.max_tokens = v.max_tokens;
         self.seed = v.seed;
-        let chat_random = self.settings.bool(settings::key::CHAT_SEED_RANDOM);
         self.seed_random = [v.seed_random, v.seed_random, chat_random, v.seed_random, v.seed_random, false];
         self.qat = v.n64;
         self.k_override = v.top_k;
-        self.n64_pace = self.settings.bool(settings::key::PACE);
-        self.heat = self.settings.bool(settings::key::HEAT);
+        self.n64_pace = pace;
+        self.heat = heat;
     }
-
-    /// The sampling settings a control of a view can change.
-    const SAMPLING_KEYS: [&'static str; 10] = [
-        settings::key::TEMPERATURE,
-        settings::key::TOP_P,
-        settings::key::MAX_TOKENS,
-        settings::key::SEED,
-        settings::key::SEED_RANDOM,
-        settings::key::CHAT_SEED_RANDOM,
-        settings::key::PRECISION,
-        settings::key::TOP_K,
-        settings::key::PACE,
-        settings::key::HEAT,
-    ];
 
     /// What the controls of the views say now, as the settings would store it.
     fn session_values(&self) -> Vec<(&'static str, serde_json::Value)> {
@@ -1032,12 +887,15 @@ impl App {
     }
 
     /// A control in a view changes the session only: whatever a key, a click or a menu
-    /// entry changed since the last pass becomes a session value of the settings (which
-    /// the Settings tab shows as "session") and is never saved by itself. Cheap enough to
-    /// run after every key and click.
+    /// entry changed since the last pass becomes a session value of the settings
+    /// (`settings_set {values, scope: "session"}`: the Settings tab shows it as "session",
+    /// and a call that leaves the argument out is filled from it) and is never saved by
+    /// itself. Cheap enough to run after every key and click: nothing is sent while
+    /// nothing differs.
     pub(super) fn session_sync(&mut self) {
+        let mut values = serde_json::Map::new();
         for (key, now) in self.session_values() {
-            let held = self.settings.get(key);
+            let held = self.with_settings(|s| s.get(key));
             // a number is compared as the control holds it, too: a saved 0.75 that the control
             // shows as 0.8 is not a change of the session until a key steps it
             let raw = match key {
@@ -1050,58 +908,62 @@ impl App {
                 _ => held == now,
             };
             if !same {
-                // a value the table does not take (a theme it does not list) stays the app's own
-                let _ = self.settings.set_session(key, now);
+                values.insert(key.to_string(), now);
             }
         }
+        if values.is_empty() {
+            return;
+        }
+        let set = |values: serde_json::Map<String, serde_json::Value>| self.client.call(None, "settings_set", serde_json::json!({"values": values, "scope": "session"}));
+        if set(values.clone()).is_err() {
+            // a value the table does not take (a theme it does not list) stays the app's
+            // own, and must not hold the others back: each goes alone
+            for (k, v) in values {
+                let _ = set([(k, v)].into_iter().collect());
+            }
+        }
+        // the Settings tab shows what the session holds: it reads again when it is next drawn
+        self.settings_stale();
     }
 
-    /// Sampling, "Back to my defaults": drops what the session changed and takes the
-    /// sampling values the settings hold (a profile, the saved file, the built-in defaults).
+    /// Sampling, "Back to my defaults": drops what the session changed (the row's own call:
+    /// `settings_set {values: {key: null, ..}, scope: "session"}`) and takes the sampling
+    /// values the settings hold (a profile, the saved file, the built-in defaults).
     pub(super) fn sampling_reset(&mut self) {
-        for key in Self::SAMPLING_KEYS {
-            self.settings.clear_session(key);
-        }
+        let _ = self.row_call("sampling.reset");
+        self.settings_stale();
         self.apply_sampling();
         self.status = "sampling: back to your defaults".into();
     }
 
     /// Sampling, "Save these as my defaults": the session's sampling values become saved
-    /// values and the settings file is written, when this run has one.
+    /// values and the settings file is written, when this run has one (the row's own call:
+    /// `settings_set {scope: "saved", from: "session", keys}`; the core stores and saves).
     pub(super) fn sampling_save(&mut self) {
         self.session_sync();
-        let kept = self.settings.keep_session(&Self::SAMPLING_KEYS);
-        self.status = match self.settings.save() {
-            Ok(settings::Saved::Written(path)) => format!("saved: {kept} sampling {} to {}", if kept == 1 { "setting" } else { "settings" }, path.display()),
-            Ok(settings::Saved::NoTarget) => settings::NOT_SAVED.to_string(),
+        self.status = match self.row_call("sampling.save") {
+            Ok(v) => {
+                let kept = v["kept"].as_array().map(|k| k.len()).unwrap_or(0);
+                match (v["saved"]["path"].as_str(), v["not_saved"].as_str()) {
+                    (Some(path), _) => format!("saved: {kept} sampling {} to {path}", if kept == 1 { "setting" } else { "settings" }),
+                    // (no file to save to: the core's reason is the end of the app's own line)
+                    (None, Some(why)) if settings::NOT_SAVED.ends_with(why) => settings::NOT_SAVED.to_string(),
+                    (None, Some(why)) => format!("failed: the settings were not saved: {why}"),
+                    (None, None) => String::new(),
+                }
+            }
             Err(e) => format!("failed: the settings were not saved: {e:#}"),
         };
-        self.ctx.set_settings(self.settings.clone());
+        self.settings_stale();
     }
 
-    /// What the app remembers between runs, written when it exits and only when a setting
-    /// asks for it ("Open on: the last view used", "Slots when the arena opens: the last
-    /// ones used"): with the built-in defaults nothing is ever written.
+    /// What the app remembers between runs (`settings_set {state}`), said when it exits.
+    /// The core holds both for the run and writes each only when its setting asks for it
+    /// ("Open on: the last view used", "Slots when the arena opens: the last ones used"):
+    /// with the built-in defaults nothing is ever written.
     fn remember(&mut self) {
-        let mut changed = false;
-        if self.settings.text(settings::key::START_VIEW).as_deref() == Some("last") {
-            let name = serde_json::json!(self.view.name().to_lowercase());
-            if self.settings.state("last_view") != Some(&name) {
-                self.settings.set_state("last_view", name);
-                changed = true;
-            }
-        }
-        if self.settings.text(settings::key::ARENA_START_SLOTS).as_deref() == Some("last-used") {
-            let slots = serde_json::json!(self.arena.iter().map(|s| s.model.clone()).collect::<Vec<_>>());
-            if self.settings.state("arena_slots") != Some(&slots) {
-                self.settings.set_state("arena_slots", slots);
-                changed = true;
-            }
-        }
-        if changed {
-            // the session's values are not part of what is remembered
-            let _ = self.settings.save();
-        }
+        let state = serde_json::json!({"last_view": tachibana::ui::VIEWS[self.view.index()].id, "arena_slots": self.arena.iter().map(|s| s.model.clone()).collect::<Vec<_>>()});
+        let _ = self.client.call(None, "settings_set", serde_json::json!({"state": state}));
     }
 
     pub fn selected(&self) -> Option<&Entry> {
@@ -1133,16 +995,33 @@ impl App {
         Some(self.k_override.filter(|&k| k <= c.n_experts).unwrap_or(c.n_experts_active))
     }
 
+    /// Makes the call the action table gives the row `id` (an `Effect::Op` whose arguments
+    /// need nothing of the app's state): what the shell does for that row is exactly what
+    /// the table says, for every front end.
+    fn row_call(&self, id: &str) -> Result<serde_json::Value> {
+        match tachibana::ui::ACTIONS.iter().find(|a| a.id == id).map(|a| &a.effect) {
+            Some(tachibana::ui::Effect::Op { op, arguments }) => self.client.call(None, op, arguments()),
+            _ => bail!("the action table has no call for {id}"),
+        }
+    }
+
+    /// The built-in prompts (`prompts {}`); none when the op cannot read them.
+    fn read_presets(&self) -> Option<Vec<Preset>> {
+        let v = self.client.call(None, "prompts", serde_json::json!({})).ok()?;
+        let text = |p: &serde_json::Value, k: &str| p[k].as_str().unwrap_or_default().to_string();
+        Some(v["prompts"].as_array()?.iter().map(|p| Preset { id: text(p, "id"), category: text(p, "category"), mode: text(p, "mode"), text: text(p, "text") }).collect())
+    }
+
+    /// `r`: the models root is read again (the row's own call: `models`, which scans it),
+    /// and the app takes the list the context then holds.
     fn rescan(&mut self) {
         let keep = self.selected().map(|e| e.id.clone());
-        match registry::scan(&self.root, Some(self.tok.vocab_size())) {
-            Ok(entries) => {
-                self.entries = entries;
-                self.cache.lock().unwrap().clear();
-                let _ = self.ctx.rescan();
+        match self.row_call("model.rescan") {
+            Ok(_) => {
+                self.entries = self.ctx.entries();
                 self.sel = keep.and_then(|id| self.entries.iter().position(|e| e.id == id)).unwrap_or(0).min(self.entries.len().saturating_sub(1));
                 self.default_arena_slots();
-                if let Ok(p) = eval::load_builtin(&self.root) {
+                if let Some(p) = self.read_presets() {
                     self.presets = p;
                 }
                 let bad = self.entries.iter().filter(|e| !e.runnable()).count();
@@ -1152,12 +1031,12 @@ impl App {
         }
     }
 
-    /// User stop: ends the running job and drops generated tokens that were not shown yet (a
-    /// paced reveal may still be buffering them).
+    /// User stop: ends what the view has going. Its view stops it on the bus (`halt`); a
+    /// pane keeps what it was shown.
     fn cancel_job(&mut self) {
         let kind = self.job.as_ref().map(|j| j.kind);
         if let Some(j) = self.job.take() {
-            j.cancel.store(true, Ordering::Relaxed);
+            self.halt(j.kind);
             if j.kind == JobKind::Eval {
                 self.eval.running = false;
                 self.eval.label = "cancelled".into();
@@ -1166,18 +1045,18 @@ impl App {
         if kind == Some(JobKind::Eval) {
             return;
         }
-        self.chat_close_turn();
+        // a reply of the chat that goes on without a job of the shell is stopped too
+        self.chat_halt();
         for p in self.panes.iter_mut() {
-            if p.active && (p.done.is_none() || p.pending()) {
-                p.truncate_to_shown();
+            if p.active && p.done.is_none() {
                 p.done = Some(StopReason::Cancelled);
             }
         }
     }
 
-    /// Something is streaming or still being revealed.
+    /// Something is streaming.
     pub fn busy(&self) -> bool {
-        self.running() || self.panes.iter().any(|p| p.pending()) || self.chat.conv.busy()
+        self.running() || self.chat.conv.busy()
     }
 
     /// A view has work going on: its tab says so, also while another view is in front
@@ -1185,8 +1064,8 @@ impl App {
     pub(super) fn view_busy(&self, v: View) -> bool {
         let kind = self.job.as_ref().map(|j| j.kind);
         match v {
-            View::Playground => kind == Some(JobKind::Playground) || (self.view == v && self.panes.iter().any(|p| p.pending())),
-            View::Arena => kind == Some(JobKind::Arena) || (self.view == v && self.panes.iter().any(|p| p.pending())),
+            View::Playground => kind == Some(JobKind::Playground),
+            View::Arena => kind == Some(JobKind::Arena),
             View::Chat => kind == Some(JobKind::Chat) || self.chat.conv.busy(),
             View::Eval => self.eval.running,
             View::Lab => !self.lab.runs.is_empty() || self.lab_jobs().iter().any(|j| j.state == "running" || j.state == "queued"),
@@ -1217,463 +1096,140 @@ impl App {
         self.view.index()
     }
 
-    /// The seed for a run started now: a fresh one when the view is in random mode (it also
-    /// becomes `self.seed`, so the run can be repeated by switching to fixed).
-    fn run_seed(&mut self) -> u64 {
-        if self.seed_random[self.view_idx()] {
-            self.seed_counter = self.seed_counter.wrapping_add(1);
-            let mut x = (self.started.elapsed().as_nanos() as u64) ^ self.seed_counter.wrapping_mul(0x9E3779B97F4A7C15) ^ self.seed.rotate_left(23);
-            x = (x ^ (x >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-            x = (x ^ (x >> 27)).wrapping_mul(0x94D049BB133111EB);
-            self.seed = (x ^ (x >> 31)) % 1_000_000;
-        }
-        self.seed
-    }
-
-    fn new_job(&mut self, kind: JobKind) -> (u64, Arc<AtomicBool>) {
-        // supersede the running job without touching the panes the new one just set up
+    /// A view starts something the run button stops: what it had going before is halted
+    /// (superseded), without touching the panes the new one has just set up.
+    fn new_job(&mut self, kind: JobKind) {
         if let Some(j) = self.job.take() {
-            j.cancel.store(true, Ordering::Relaxed);
+            self.halt(j.kind);
             if j.kind == JobKind::Eval {
                 self.eval.running = false;
-            }
-            if j.kind == JobKind::Chat && kind != JobKind::Chat {
-                self.chat_close_turn();
             }
         }
         let id = self.next_job;
         self.next_job += 1;
-        let cancel = Arc::new(AtomicBool::new(false));
         self.run_started = Some(Instant::now());
-        self.job = Some(Job { id, kind, cancel: cancel.clone(), holds: RunHolds::default() });
-        (id, cancel)
+        self.job = Some(Job { id, kind });
     }
 
-    /// The memory-guard overrides the loads and session reservations of a run carry: the
-    /// view's session scope, and an invocation override when the user answered the dialog
-    /// with "run anyway".
-    fn load_overrides(&mut self, kind: JobKind) -> Overrides {
-        let arena = kind == JobKind::Arena;
-        let force = std::mem::take(&mut self.mem_run_ok);
-        self.view_overrides(arena, force)
-    }
-
-    /// The overrides of the arena's scope, or of the scope the playground, chat and eval
-    /// views share; `force` is one "anyway" answer of the memory dialog.
-    fn view_overrides(&self, arena: bool, force: bool) -> Overrides {
-        let scope = if arena { self.arena_scope.clone() } else { self.ctx.session.clone() };
-        let off = force || self.mem_exit_ok || (arena && self.mem_session_ok);
-        Overrides { invocation: off.then_some(Policy::Off), job: None, session: Some(scope) }
-    }
-
-    /// Session reservations follow what the views can still use. The chat's session and its
-    /// reservation go when the chat view is left or another model is selected (the next
-    /// turn opens a new session and primes it from the transcript). The views are switched
-    /// and models picked from several places (keys, the mouse, the menus), so this is
-    /// checked after every key and on every tick rather than at each of them.
+    /// The chat's KV cache follows what the view can still use: it goes back when the chat
+    /// view is left or another model is selected (the next turn asks for it again and
+    /// primes from the transcript). The views are switched and models picked from several
+    /// places (keys, the mouse, the menus), so this is checked after every key and on every
+    /// tick rather than at each of them.
     fn sessions_sync(&mut self) {
         if let Some(dir) = self.chat.session_dir() {
             if self.view != View::Chat || self.selected().map(|e| e.dir.as_path()) != Some(dir) {
-                self.chat.drop_kv();
-            }
-        }
-        // the status line's memory figures follow the books (the lab view refreshes its own)
-        let reserved = self.ctx.governor.reserved_bytes();
-        if reserved != self.mem_seen {
-            self.mem_seen = reserved;
-            if self.view != View::Lab {
-                self.mem_refresh();
+                self.chat_release();
             }
         }
     }
 
-    fn params(&self, max_tokens: usize, seed: u64) -> GenParams {
-        GenParams { sample: SampleParams { temperature: self.temperature, top_p: self.top_p }, max_tokens, seed, stop: GenParams::default_stop() }
-    }
-
-    fn prefix_of(&self, ids: &[u32]) -> Vec<(String, bool)> {
-        let mut out: Vec<(String, bool)> = Vec::new();
-        let mut utf8 = Utf8Stream::default();
-        let mut prev = None;
-        for &id in ids {
-            if id == self.tok.bos && prev.is_none() {
-                prev = Some(id);
-                continue;
-            }
-            let special = self.tok.is_special(id) && self.tok.is_control(id);
-            let text = utf8.push(self.tok.decode_token(prev, id));
-            prev = Some(id);
-            match out.last_mut() {
-                Some((s, sp)) if *sp == special => s.push_str(&text),
-                _ => out.push((text, special)),
-            }
-        }
-        out
-    }
-
-    fn side_label(e: &Entry, quant: QuantMode, k: Option<usize>) -> String {
-        match k {
-            Some(k) => format!("{} · k={k}", quant.label()),
-            None => {
-                let _ = e;
-                quant.label().to_string()
-            }
-        }
-    }
-
-    fn spawn_gen(&mut self, kind: JobKind, specs: Vec<(Entry, QuantMode, Option<usize>)>, prompt: Vec<u32>, params: GenParams) {
-        let (id, cancel) = self.new_job(kind);
-        let holds = self.job.as_ref().map(|j| j.holds.clone()).unwrap_or_default();
-        let tx = self.tx.clone();
-        let cache = self.cache.clone();
-        let (ctx, ov) = (self.ctx.clone(), self.load_overrides(kind));
-        std::thread::spawn(move || {
-            let mut sides = Vec::new();
-            for (e, quant, k) in &specs {
-                if !cache_has(&cache, e) {
-                    let _ = tx.send(Msg::Status(id, format!("loading {} …", e.id)));
-                }
-                match get_model(&ctx, &cache, e, &ov) {
-                    Ok(model) => sides.push(Side { model, quant: *quant, top_k: *k }),
-                    Err(err) => {
-                        let _ = tx.send(load_failed(id, e, &err));
-                        return;
-                    }
-                }
-            }
-            // one session per pane at the model's own context length (what `gen::run`
-            // allocates), asked for before anything is generated; a refusal starts nothing
-            let mut held = Vec::with_capacity(sides.len());
-            for (i, (side, (e, _, _))) in sides.iter().zip(&specs).enumerate() {
-                let label = match kind {
-                    JobKind::Arena => format!("arena pane {} on {}", arena::slot_label(i), e.id),
-                    _ => format!("playground on {}", e.id),
-                };
-                match ctx.hold_sessions_with(&side.model, 0, 1, &label, &ov) {
-                    Ok(h) => held.push(h),
-                    Err(err) => {
-                        let _ = tx.send(load_failed(id, e, &err));
-                        return;
-                    }
-                }
-            }
-            *holds.lock().unwrap_or_else(|p| p.into_inner()) = held;
-            let _ = tx.send(Msg::Status(id, "generating".into()));
-            gen::run(&sides, &prompt, &params, &cancel, |ev| {
-                let _ = tx.send(Msg::Gen(id, ev));
-            });
-        });
-    }
-
-    fn start_playground(&mut self) {
-        let Some(e) = self.selected().cloned() else { return };
-        self.cancel_job();
-        if let Support::Unsupported(why) = &e.support {
-            self.status = format!("{} is unsupported: {why}", e.id);
-            return;
-        }
-        let text = self.input.text.clone();
-        let ids = self.tok.encode(&text, true, false);
-        let quant = self.quant();
-        let k = self.eff_k(&e);
-        let mut pane = Pane::empty();
-        pane.title = e.display_name.clone();
-        pane.sub = Self::side_label(&e, quant, k);
-        pane.prefix = self.prefix_of(&ids);
-        pane.n64_tps = e.n64_tps;
-        pane.prev = ids.last().copied();
-        pane.active = true;
-        pane.model_id = e.id.clone();
-        pane.prompt = ids.clone();
-        self.panes = vec![pane, Pane::empty()];
-        self.arena_run = 0;
-        let seed = self.run_seed();
-        self.panes[0].run = Some(flag_view::PaneRun { quant: quant.label().to_string(), top_k: k, temperature: self.temperature, top_p: self.top_p, max_new: self.max_tokens, seed, retuned: false });
-        let params = self.params(self.max_tokens, seed);
-        self.spawn_gen(JobKind::Playground, vec![(e, quant, k)], ids, params);
-    }
-
-    /// `q` / `k` while the playground is streaming, or while an N64-paced reveal is still
-    /// showing a finished generation: continue from what is on screen under the new setting.
-    /// Tokens generated but not shown yet are dropped (they were produced under the old
-    /// setting), and the worker re-primes the KV cache from the prompt plus the shown tokens,
-    /// since the cached K/V were built by the old weights or routing.
-    fn live_retune(&mut self, marker: String) {
-        if self.view != View::Playground {
-            return;
-        }
-        let streaming = self.job.as_ref().map(|j| j.kind == JobKind::Playground).unwrap_or(false);
-        if !streaming && !self.panes[0].pending() {
-            return;
-        }
-        let Some(e) = self.entry(&self.panes[0].model_id).cloned() else { return };
-        let quant = self.quant();
-        let k = self.eff_k(&e);
-        let max_tokens = self.max_tokens;
-        let pane = &mut self.panes[0];
-        pane.truncate_to_shown();
-        let generated = pane.gen_count();
-        let remaining = max_tokens.saturating_sub(generated);
-        let mut ctx = pane.prompt.clone();
-        ctx.extend(pane.gen_ids());
-        pane.toks.push(Tok { text: format!("[{marker}]"), stat: TokenStat::default(), special: true, marker: true });
-        pane.revealed = pane.toks.len() as f64;
-        pane.sub = Self::side_label(&e, quant, k);
-        pane.flagged = None;
-        if let Some(run) = pane.run.as_mut() {
-            run.quant = quant.label().to_string();
-            run.top_k = k;
-            run.retuned = true;
-        }
-        if remaining == 0 {
-            if let Some(j) = self.job.take() {
-                j.cancel.store(true, Ordering::Relaxed);
-            }
-            self.panes[0].done = Some(StopReason::MaxTokens);
-            return;
-        }
-        pane.done = None;
-        let params = self.params(remaining, self.seed.wrapping_add(generated as u64).wrapping_mul(0x9E3779B97F4A7C15));
-        self.spawn_gen(JobKind::Playground, vec![(e, quant, k)], ctx, params);
-    }
-
-    fn start_eval(&mut self) {
-        // "Include the built-in prompts" off: only the added files are scored
-        let mut prompts = if !self.settings.bool(settings::key::EVAL_BUILTIN) {
-            Vec::new()
-        } else {
-            match eval::load_builtin(&self.root) {
-                Ok(p) => p,
-                Err(e) => {
-                    self.eval.error = Some(format!("{e:#}"));
-                    return;
-                }
-            }
-        };
-        if prompts.is_empty() && self.eval.files.is_empty() {
-            self.eval.error = Some("nothing to score: the built-in prompts are switched off (Settings, Eval) and no eval file is added".into());
-            return;
-        }
-        for f in &self.eval.files {
-            match eval::load_custom(f) {
-                Ok(p) => prompts.extend(p),
-                Err(e) => {
-                    self.eval.error = Some(format!("{e:#}"));
-                    return;
-                }
-            }
-        }
-        let entries: Vec<Entry> = self.entries.iter().filter(|e| e.runnable()).cloned().collect();
-        if entries.is_empty() {
-            self.eval.error = Some("no runnable models".into());
-            return;
-        }
-        // progress denominator: scored steps per prompt set x variants per model
-        let mut total = 0usize;
-        for e in &entries {
-            let c = e.cfg.as_ref().unwrap();
-            let mut variants = 2;
-            if c.is_moe() && c.n_experts >= 4 {
-                variants += [2usize, 4].iter().filter(|&&k| k != c.n_experts_active).count();
-            }
-            total += variants * eval::planned_steps(&self.tok, &prompts, c.seq_len);
-        }
-        let (id, cancel) = self.new_job(JobKind::Eval);
-        self.eval.running = true;
-        self.eval.total = total;
-        self.eval.done = 0;
-        self.eval.results.clear();
-        self.eval.report = None;
-        self.eval.error = None;
-        self.eval.sel = 0;
-        self.eval.label = "starting".into();
-        let tx = self.tx.clone();
-        let cache = self.cache.clone();
-        let tok = self.tok.clone();
-        let out_dir = self.report_dir.clone();
-        let (ctx, ov) = (self.ctx.clone(), self.load_overrides(JobKind::Eval));
-        std::thread::spawn(move || {
-            let mut results = Vec::new();
-            let mut base = 0usize;
-            for e in &entries {
-                let model = match get_model(&ctx, &cache, e, &ov) {
-                    Ok(m) => m,
-                    Err(err) => {
-                        let _ = tx.send(match guard::refusal(&err) {
-                            Some(a) => Msg::Refused(id, guard::refusal_json(a)),
-                            None => Msg::EvalDone(id, Err(format!("{err:#}"))),
-                        });
-                        return;
-                    }
-                };
-                for v in eval::default_variants(&model) {
-                    let label = format!("{} · {}", e.id, v.label());
-                    let mut last = 0usize;
-                    let r = eval::eval_variant(&model, Some(e), &tok, &prompts, v, &cancel, |steps| {
-                        last = steps;
-                        let _ = tx.send(Msg::EvalProgress(id, base + steps, label.clone()));
-                    });
-                    let Some(r) = r else { return };
-                    base += last;
-                    results.push(r.clone());
-                    let _ = tx.send(Msg::EvalResult(id, r));
-                }
-            }
-            let report = Report::new(&tok, &prompts, results);
-            let _ = tx.send(Msg::EvalDone(id, report.write(&out_dir).map_err(|e| format!("{e:#}"))));
-        });
-    }
-
+    /// What the bus has for the app since the last pass: every event goes to every view,
+    /// which knows its own topics (`bus::run_topic`, `bus::chat_topic`, `bus::job_topic`,
+    /// `bus::call_topic` of the ids it holds; `resources`, `settings`, `models`), and says
+    /// whether it took it; the answer of a call goes to the view that made it. A warning of
+    /// the memory guard (`warning` on `resources`) is the shell's: it goes on the status
+    /// line after everything else of the pass has said its own.
     fn drain(&mut self) {
-        self.with_status_of(View::Lab, |app| app.lab_drain());
-        while let Ok(msg) = self.rx.try_recv() {
+        let mut warnings: Vec<String> = Vec::new();
+        while let Some(ev) = self.client.event() {
+            #[cfg(test)]
+            self.test_events.push(ev.clone());
+            if ev.topic == bus::TOPIC_RESOURCES && ev.kind == "warning" {
+                warnings.extend(ev.data["message"].as_str().map(String::from));
+            }
+            // a change of the settings the app made itself comes back as an event between
+            // the `started` and the `finished` of its own call: whoever made the call has
+            // followed it already (and a control may have moved since)
+            let echo = self.settings_echo(&ev);
+            let taken = [self.run_event(&ev), self.chat_event(&ev), self.eval_event(&ev), self.lab_event(&ev), !echo && self.settings_event(&ev), !echo && self.settings_heard(&ev)];
+            self.dirty |= taken.contains(&true);
+        }
+        while let Some(reply) = self.client.reply() {
+            #[cfg(test)]
+            self.test_replies.push((reply.owner, reply.call_id.clone(), reply.op.clone(), reply.result.as_ref().map(|v| v.clone()).map_err(|e| format!("{e:#}"))));
             self.dirty = true;
-            // the eval suite goes on while another view is in front: what it says is the eval
-            // view's message (every other run ends when its view is left)
-            if self.job.as_ref().map(|j| j.kind) == Some(JobKind::Eval) {
-                self.with_status_of(View::Eval, |app| app.on_msg(msg));
-            } else {
-                self.on_msg(msg);
+            match reply.owner {
+                Some(View::Playground | View::Arena) => self.run_reply(reply),
+                Some(View::Chat) => self.chat_reply(reply),
+                Some(View::Eval) => self.eval_reply(reply),
+                Some(View::Lab) => self.lab_reply(reply),
+                // (the settings tab and the shell spawn nothing: their calls answer at once)
+                Some(View::Settings) | None => {}
             }
         }
-        self.warnings_drain();
+        self.warnings_show(warnings);
     }
 
-    /// One message of the running job.
-    fn on_msg(&mut self, msg: Msg) {
-        {
-            let cur = self.job.as_ref().map(|j| j.id);
-            match msg {
-                Msg::Status(id, s) if Some(id) == cur => {
-                    // a warning of the memory guard outlasts the "loading …" and "generating"
-                    // of the run it was raised in
-                    let warned = self.mem_notice.as_ref().map(|(line, job)| *line == self.status && *job == Some(id)).unwrap_or(false);
-                    if !warned {
-                        self.status = s;
-                    }
-                }
-                Msg::Failed(id, s) if Some(id) == cur => {
-                    self.status = format!("failed: {s}");
-                    let kind = self.job.take().map(|j| j.kind);
-                    if kind == Some(JobKind::Chat) {
-                        self.chat_failed();
-                    } else {
-                        for p in self.panes.iter_mut() {
-                            if p.active && p.done.is_none() {
-                                p.done = Some(StopReason::Cancelled);
-                            }
-                        }
-                    }
-                }
-                Msg::Refused(id, refusal) if Some(id) == cur => {
-                    // as a failed load (nothing was started), then the dialog
-                    let kind = self.job.take().map(|j| j.kind);
-                    match kind {
-                        Some(JobKind::Chat) => self.chat_failed(),
-                        Some(JobKind::Eval) => self.eval.running = false,
-                        _ => {
-                            for p in self.panes.iter_mut() {
-                                if p.active && p.done.is_none() {
-                                    p.done = Some(StopReason::Cancelled);
-                                }
-                            }
-                        }
-                    }
-                    self.mem_refused(kind == Some(JobKind::Arena), refusal);
-                }
-                Msg::Gen(id, ev) if Some(id) == cur => self.on_gen(ev),
-                Msg::Chat(id, ev) if Some(id) == cur => self.on_chat(ev),
-                Msg::EvalProgress(id, done, label) if Some(id) == cur => {
-                    self.eval.done = done;
-                    self.eval.label = label;
-                }
-                Msg::EvalResult(id, r) if Some(id) == cur => self.eval.results.push(r),
-                Msg::EvalDone(id, res) if Some(id) == cur => {
-                    self.eval.running = false;
-                    self.job = None;
-                    match res {
-                        Ok(paths) => {
-                            self.eval.done = self.eval.total;
-                            self.eval.label = "done".into();
-                            // the strip names the report and its balloon has the whole path
-                            let name = paths.0.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| paths.0.display().to_string());
-                            self.status = format!("eval report written: {name}");
-                            self.eval.report = Some(paths);
-                        }
-                        Err(e) => self.eval.error = Some(e),
-                    }
-                }
-                _ => {} // from a job that is no longer current
+    /// Whether `ev` is the `changed` event of a settings call the app made on the event
+    /// loop. `drain` asks for every event, in order: such a call (`settings_set`,
+    /// `settings_profile` through `Client::call`) is open between its `started` and its
+    /// `finished`, and whoever made it has acted on its answer. A settings op run from the
+    /// lab's form is a spawned call: nobody has acted on it, and its event is followed
+    /// like another client's.
+    fn settings_echo(&mut self, ev: &bus::Event) -> bool {
+        if ev.is_gap() {
+            self.settings_call = None;
+        } else if self.settings_call.as_deref() == Some(ev.topic.as_str()) {
+            if ev.kind == "finished" {
+                self.settings_call = None;
             }
+        } else if ev.kind == "started" && matches!(ev.data["op"].as_str(), Some("settings_set" | "settings_profile")) && ev.topic.strip_prefix("call:").map(|id| self.client.made_here(id)).unwrap_or(false) {
+            self.settings_call = Some(ev.topic.clone());
+        }
+        self.settings_call.is_some() && ev.topic == bus::TOPIC_SETTINGS
+    }
+
+    /// The shell's own part in an event of the bus: another client of the same context
+    /// changed the settings (a page saved a value, or set one for the session): the app
+    /// applies what changed. After a gap everything is compared again. True when the frame
+    /// is to be drawn again.
+    fn settings_heard(&mut self, ev: &bus::Event) -> bool {
+        if ev.is_gap() {
+            self.apply_settings();
+            return true;
+        }
+        if ev.topic != bus::TOPIC_SETTINGS || ev.kind != "changed" {
+            return false;
+        }
+        let keys: Vec<&str> = ev.data["keys"].as_array().into_iter().flatten().filter_map(|k| k.as_str()).collect();
+        self.settings_changed(&keys);
+        true
+    }
+
+    /// A job was taken off before it ended (stopped by the user, or superseded by the next
+    /// one): its view stops what it has going on the bus.
+    fn halt(&mut self, kind: JobKind) {
+        match kind {
+            JobKind::Playground | JobKind::Arena => self.run_halt(),
+            JobKind::Chat => self.chat_halt(),
+            JobKind::Eval => self.eval_halt(),
         }
     }
 
-    /// Puts the memory-guard warnings raised since the last pass on the status line (the
-    /// last one, when there are several). Called after everything else of the pass has set
-    /// its status, so a warning is not replaced by the progress line of the run it is
-    /// about; it stays until something other than that run's progress lines sets the
-    /// status.
-    fn warnings_drain(&mut self) {
-        let raised = std::mem::take(&mut *self.mem_warnings.lock().unwrap_or_else(|p| p.into_inner()));
+    /// Puts the memory-guard warnings of this pass on the status line (the last one, when
+    /// there are several). Called after everything else of the pass has set its status, so
+    /// a warning is not replaced by the progress line of the run it is about; it stays
+    /// until something other than that run's progress lines sets the status (a view's
+    /// progress line asks `mem_notice`).
+    fn warnings_show(&mut self, raised: Vec<String>) {
         let Some(last) = raised.last() else { return };
         let line = match raised.len() {
             1 => warning_line(last),
             n => format!("{} (+{} more)", warning_line(last), n - 1),
         };
+        self.dirty = true;
         self.status = line.clone();
         self.mem_notice = Some((line, self.job.as_ref().map(|j| j.id)));
         // the books changed too: the warned load is on them now
         self.mem_refresh();
     }
 
-    fn on_gen(&mut self, ev: GenEvent) {
-        match ev {
-            GenEvent::Primed { side, prompt_tokens, dropped, seconds } => {
-                if let Some(p) = self.panes.get_mut(side) {
-                    p.prime = Some((prompt_tokens, seconds, dropped));
-                }
-            }
-            GenEvent::Token { side, index, stat, gen_seconds } => {
-                let tok = self.tok.clone();
-                let Some(pane) = self.panes.get_mut(side) else { return };
-                let special = tok.is_special(stat.id) && tok.is_control(stat.id);
-                let text = pane.utf8.push(tok.decode_token(pane.prev, stat.id));
-                pane.prev = Some(stat.id);
-                pane.toks.push(Tok { text, stat, special, marker: false });
-                if gen_seconds > 0.0 {
-                    pane.mac_tps = (index + 1) as f64 / gen_seconds;
-                }
-            }
-            GenEvent::Done { side, reason, .. } => {
-                if let Some(p) = self.panes.get_mut(side) {
-                    p.done = Some(reason);
-                }
-                let all_done = self.panes.iter().all(|p| !p.active || p.done.is_some());
-                if all_done {
-                    let kind = self.job.as_ref().map(|j| j.kind);
-                    self.job = None;
-                    self.status = match kind {
-                        Some(JobKind::Arena) => "arena run finished".into(),
-                        _ => format!("finished: {}", reason.label()),
-                    };
-                }
-            }
-        }
-    }
-
     fn tick(&mut self) {
         self.sessions_sync();
         self.with_status_of(View::Lab, |app| app.lab_tick());
-        let dt = self.last_tick.elapsed().as_secs_f64();
-        self.last_tick = Instant::now();
-        for p in self.panes.iter_mut() {
-            let n = p.toks.len() as f64;
-            match (self.n64_pace, p.n64_tps) {
-                (true, Some(tps)) if tps > 0.0 => p.revealed = (p.revealed + dt * tps).min(n),
-                _ => p.revealed = n,
-            }
-        }
-        self.chat_tick(dt);
+        self.pace_tick();
+        self.chat_pass();
     }
 
     fn cycle_k(&mut self) {
@@ -1742,7 +1298,8 @@ impl App {
 
     /// A focus in which typed characters are text, so `?` is a character and not "explain".
     fn in_text_box(&self) -> bool {
-        matches!(self.focus, Focus::Prompt | Focus::Path | Focus::SideEdit | Focus::LabEdit | Focus::SettingsEdit) || self.lab_modal()
+        // (the panes the table marks as text boxes)
+        tachibana::ui::TEXT_PANES.iter().any(|p| keymap::focus_of(p) == Some(self.focus)) || self.lab_modal()
     }
 
     /// The lab's model picker or directory browser is up: every key is theirs.
@@ -1755,19 +1312,12 @@ impl App {
     /// its ring. A view's own key handler runs before the generic cycle and may take `Tab`
     /// for itself (the chat and the lab do today); a focus that is not in this list (a text
     /// box, a popup) leaves `Tab` to whoever owns it.
-    pub(super) fn panes(&self) -> Vec<Focus> {
-        let mut v = match self.view {
-            View::Playground => vec![Focus::Normal, Focus::Output, Focus::Prompt],
-            View::Arena => vec![Focus::Normal, Focus::Output, Focus::Table, Focus::Prompt],
-            View::Chat => vec![Focus::Prompt, Focus::Normal, Focus::Side],
-            View::Eval => vec![Focus::Table, Focus::Detail],
-            View::Lab => vec![Focus::Normal, Focus::LabForm, Focus::LabResult, Focus::LabJobs],
-            View::Settings => return vec![Focus::Normal, Focus::Settings],
-        };
-        if self.strip_first().is_some() {
-            v.push(Focus::Strip);
-        }
-        v
+    pub(super) fn view_panes(&self) -> Vec<Focus> {
+        // the table has the panes of each view in this order, the strip last where the
+        // view's strip can have a control: it is one of them only while it has one
+        let panes = tachibana::ui::VIEWS[self.view.index()].panes;
+        let strip = panes.iter().any(|p| keymap::focus_of(p.id) == Some(Focus::Strip)) && self.strip_first().is_some();
+        panes.iter().filter_map(|p| keymap::focus_of(p.id)).filter(|f| *f != Focus::Strip || strip).collect()
     }
 
     /// The first control of the strip that can take the focus, as its place in the strip.
@@ -1792,7 +1342,7 @@ impl App {
     /// `Tab` (`d = 1`) and `Shift-Tab` (`d = -1`): the next or previous pane of the view.
     /// From a focus that is not a pane (the eval view starts on its model list), the first.
     pub(super) fn focus_step(&mut self, d: isize) {
-        let panes = self.panes();
+        let panes = self.view_panes();
         let n = panes.len() as isize;
         let next = match panes.iter().position(|p| *p == self.focus) {
             Some(i) => panes[(i as isize + d).rem_euclid(n) as usize],
@@ -1827,7 +1377,7 @@ impl App {
             KeyCode::Tab => self.focus_step(1),
             KeyCode::BackTab => self.focus_step(-1),
             KeyCode::Esc => {
-                let first = self.panes()[0];
+                let first = self.view_panes()[0];
                 self.set_focus(first);
             }
             _ => return false,
@@ -1847,7 +1397,7 @@ impl App {
         if ctrl && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('q')) {
             // leaving: the run and the chat session give their reservations back
             self.cancel_job();
-            self.chat.drop_kv();
+            self.chat_release();
             self.quit = true;
             return;
         }
@@ -1884,7 +1434,7 @@ impl App {
         // Tab at the last pane of a view goes on to the strip, Shift-Tab at the first one
         // back to it, also where the view cycles its own panes (the chat, the lab)
         if matches!(k.code, KeyCode::Tab | KeyCode::BackTab) && !self.lab_modal() {
-            let panes = self.panes();
+            let panes = self.view_panes();
             if panes.last() == Some(&Focus::Strip) && panes.len() > 1 {
                 let edge = if k.code == KeyCode::Tab { panes[panes.len() - 2] } else { panes[0] };
                 if self.focus == edge {
@@ -1937,15 +1487,19 @@ impl App {
                     KeyCode::Esc => self.focus = Focus::Table,
                     KeyCode::Enter => {
                         self.focus = Focus::Table;
-                        let p = registry::expand_home(self.path_input.text.trim());
-                        if self.path_input.text.trim().is_empty() {
-                        } else if let Err(e) = eval::load_custom(&p) {
-                            self.eval.error = Some(format!("{e:#}"));
-                        } else {
-                            self.eval.error = None;
-                            self.status = format!("added eval file {}", p.display());
-                            self.eval.files.push(p);
-                            self.path_input.set("");
+                        let typed = self.path_input.text.trim().to_string();
+                        if !typed.is_empty() {
+                            // the core says whether the file reads as prompts, and which file it is
+                            match self.client.call(None, "prompts", serde_json::json!({"builtin": false, "files": [typed]})) {
+                                Ok(v) => {
+                                    let p = PathBuf::from(v["files"][0]["path"].as_str().unwrap_or(&typed));
+                                    self.eval.error = None;
+                                    self.status = format!("added eval file {}", p.display());
+                                    self.eval.files.push(p);
+                                    self.path_input.set("");
+                                }
+                                Err(e) => self.eval.error = Some(prompts_reason(&e)),
+                            }
                         }
                     }
                     _ => self.path_input.key(&k),
@@ -1963,6 +1517,8 @@ impl App {
         }
         if ctrl && k.code == KeyCode::Char('l') {
             self.cancel_job();
+            // the core forgets the run whose panes are blanked
+            self.run_forget();
             self.panes = vec![Pane::empty(), Pane::empty()];
             self.arena_run = 0;
             self.status = "cleared".into();
@@ -2056,7 +1612,7 @@ impl App {
             KeyCode::Char('T') => self.temperature = ((self.temperature - 0.1) * 10.0).round().max(0.0) / 10.0,
             KeyCode::Char('p') => self.top_p = ((self.top_p + 0.05) * 20.0).round().min(20.0) / 20.0,
             KeyCode::Char('P') => self.top_p = ((self.top_p - 0.05) * 20.0).round().max(1.0) / 20.0,
-            KeyCode::Char('m') => self.max_tokens = (self.max_tokens * 2).min(512),
+            KeyCode::Char('m') => self.max_tokens = (self.max_tokens * 2).min(4096),
             KeyCode::Char('M') => self.max_tokens = (self.max_tokens / 2).max(8),
             KeyCode::Char('s') | KeyCode::Char('S') => {
                 // stepping the seed pins it
@@ -2126,8 +1682,21 @@ fn poll_timeout(animating: bool, dwell_left: Option<Duration>) -> Duration {
 /// hands over the built-in defaults with no save target and the reason, which is shown on
 /// the status line.
 pub fn run(root: PathBuf, settings: Settings) -> Result<()> {
+    run_with_remote(root, settings, None)
+}
+
+/// Runs the TUI connected as a network client to a remote `tachibana serve` daemon.
+pub fn run_remote(root: PathBuf, settings: Settings, remote: Arc<tachibana::client::RemoteClient>) -> Result<()> {
+    run_with_remote(root, settings, Some(remote))
+}
+
+fn run_with_remote(root: PathBuf, settings: Settings, remote: Option<Arc<tachibana::client::RemoteClient>>) -> Result<()> {
     use std::io::IsTerminal;
     let mut app = App::new(root)?;
+    if let Some(rem) = remote {
+        app.status = format!("connected to {}", rem.base_url());
+        app.client = client::Client::remote(rem);
+    }
     if !std::io::stdout().is_terminal() {
         bail!("the TUI needs a terminal and standard output is not one; give a command to run without it (see --help)");
     }
@@ -2136,7 +1705,7 @@ pub fn run(root: PathBuf, settings: Settings) -> Result<()> {
     app.use_settings(settings);
     // from here to the end of the run the screen is ours: memory-guard warnings are shown
     // on the status line, not written to stderr
-    let sink = WarningSink::install(&app.mem_warnings);
+    let sink = WarningSink::install();
     let mut terminal = ratatui::init();
     // ratatui's panic hook restores the screen; mouse reporting and bracketed paste are
     // ours to switch off first, or a crash leaves the shell printing escape codes
@@ -2194,8 +1763,23 @@ pub fn run(root: PathBuf, settings: Settings) -> Result<()> {
     ratatui::restore();
     // the terminal is the shell's again: warnings go back to stderr
     drop(sink);
+    // nothing listens once the app has left: the page of "Open in a browser" stops here
+    app.web.stop();
     app.remember();
+    // the bus hears that this client is gone
+    app.client.close();
     result
+}
+
+/// Why a file does not read as prompts, as `prompts` says it, without the op's lead-in
+/// (`prompts: <file> cannot be read as prompts: `): the eval view's error line has the file
+/// in the box above it.
+fn prompts_reason(e: &anyhow::Error) -> String {
+    let text = format!("{e:#}");
+    match text.split_once(" cannot be read as prompts: ") {
+        Some((_, reason)) => reason.to_string(),
+        None => text,
+    }
 }
 
 /// The "Sort results by" setting (`run`, or a column and a direction: `ce asc`) as the eval

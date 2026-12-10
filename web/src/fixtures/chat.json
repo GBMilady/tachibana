@@ -1,0 +1,1244 @@
+{
+  "events": [
+    {
+      "data": {
+        "open": true,
+        "raw": "",
+        "turn": 0,
+        "visible": "",
+        "what": "turn"
+      },
+      "kind": "changed",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "done": 32,
+        "reused": 0,
+        "total": 36
+      },
+      "kind": "prime",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "fed": 36,
+        "reused": 0
+      },
+      "kind": "primed",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.6573,
+        "id": 217,
+        "index": 0,
+        "logprob": -5.4771,
+        "piece": "�",
+        "rank": 51,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 0,
+        "queued": 0,
+        "tags": 0,
+        "visible": "�"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7442,
+        "id": 334,
+        "index": 1,
+        "logprob": -5.4451,
+        "piece": " that",
+        "rank": 47,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 1,
+        "queued": 0,
+        "tags": 0,
+        "visible": " that"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7599,
+        "id": 142,
+        "index": 2,
+        "logprob": -4.5812,
+        "piece": "n",
+        "rank": 9,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 2,
+        "queued": 0,
+        "tags": 0,
+        "visible": "n"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.8348,
+        "id": 373,
+        "index": 3,
+        "logprob": -5.8259,
+        "piece": "ac",
+        "rank": 96,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 3,
+        "queued": 0,
+        "tags": 0,
+        "visible": "ac"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7434,
+        "id": 53,
+        "index": 4,
+        "logprob": -3.9325,
+        "piece": "\u0015",
+        "rank": 1,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 4,
+        "queued": 0,
+        "tags": 0,
+        "visible": "\u0015"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.8399,
+        "id": 364,
+        "index": 5,
+        "logprob": -5.9631,
+        "piece": "sor",
+        "rank": 112,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 5,
+        "queued": 0,
+        "tags": 0,
+        "visible": "sor"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.5989,
+        "id": 441,
+        "index": 6,
+        "logprob": -5.2746,
+        "piece": " where",
+        "rank": 32,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 6,
+        "queued": 0,
+        "tags": 0,
+        "visible": " where"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.8475,
+        "id": 370,
+        "index": 7,
+        "logprob": -6.4484,
+        "piece": "igh",
+        "rank": 220,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 7,
+        "queued": 0,
+        "tags": 0,
+        "visible": "igh"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.6458,
+        "id": 506,
+        "index": 8,
+        "logprob": -4.8594,
+        "piece": "unicat",
+        "rank": 16,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 8,
+        "queued": 0,
+        "tags": 0,
+        "visible": "unicat"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.6649,
+        "id": 101,
+        "index": 9,
+        "logprob": -4.2338,
+        "piece": "E",
+        "rank": 4,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 9,
+        "queued": 0,
+        "tags": 0,
+        "visible": "E"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7574,
+        "id": 85,
+        "index": 10,
+        "logprob": -4.5479,
+        "piece": "5",
+        "rank": 6,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 10,
+        "queued": 0,
+        "tags": 0,
+        "visible": "5"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.6893,
+        "id": 204,
+        "index": 11,
+        "logprob": -5.6894,
+        "piece": "�",
+        "rank": 74,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 11,
+        "queued": 0,
+        "tags": 0,
+        "visible": "�"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7573,
+        "id": 341,
+        "index": 12,
+        "logprob": -5.4959,
+        "piece": " it",
+        "rank": 52,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 12,
+        "queued": 0,
+        "tags": 0,
+        "visible": " it"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7916,
+        "id": 190,
+        "index": 13,
+        "logprob": -5.6576,
+        "piece": "�",
+        "rank": 76,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 13,
+        "queued": 0,
+        "tags": 0,
+        "visible": "�"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7267,
+        "id": 23,
+        "index": 14,
+        "logprob": -3.6646,
+        "piece": "|E:",
+        "rank": 0,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 14,
+        "queued": 0,
+        "tags": 0,
+        "visible": "|E:"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.711,
+        "id": 363,
+        "index": 15,
+        "logprob": -6.0342,
+        "piece": "ts",
+        "rank": 111,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 15,
+        "queued": 0,
+        "tags": 0,
+        "visible": "ts"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.6644,
+        "id": 386,
+        "index": 16,
+        "logprob": -3.7438,
+        "piece": "work",
+        "rank": 1,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 16,
+        "queued": 0,
+        "tags": 0,
+        "visible": "work"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.8551,
+        "id": 439,
+        "index": 17,
+        "logprob": -6.2614,
+        "piece": "ain",
+        "rank": 181,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 17,
+        "queued": 0,
+        "tags": 0,
+        "visible": "ain"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7633,
+        "id": 42,
+        "index": 18,
+        "logprob": -5.4706,
+        "piece": "\n",
+        "rank": 44,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 18,
+        "queued": 0,
+        "tags": 0,
+        "visible": "\n"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7824,
+        "id": 274,
+        "index": 19,
+        "logprob": -5.4577,
+        "piece": "",
+        "rank": 59,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 19,
+        "queued": 0,
+        "tags": 0,
+        "visible": ""
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7736,
+        "id": 85,
+        "index": 20,
+        "logprob": -5.2097,
+        "piece": "�5",
+        "rank": 31,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 20,
+        "queued": 0,
+        "tags": 0,
+        "visible": "�5"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7059,
+        "id": 241,
+        "index": 21,
+        "logprob": -5.014,
+        "piece": "",
+        "rank": 22,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 21,
+        "queued": 0,
+        "tags": 0,
+        "visible": ""
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7963,
+        "id": 202,
+        "index": 22,
+        "logprob": -5.0274,
+        "piece": "Ѫ",
+        "rank": 23,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 22,
+        "queued": 0,
+        "tags": 0,
+        "visible": "Ѫ"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.8201,
+        "id": 120,
+        "index": 23,
+        "logprob": -5.4007,
+        "piece": "X",
+        "rank": 45,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 23,
+        "queued": 0,
+        "tags": 0,
+        "visible": "X"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.8075,
+        "id": 88,
+        "index": 24,
+        "logprob": -6.558,
+        "piece": "8",
+        "rank": 230,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 24,
+        "queued": 0,
+        "tags": 0,
+        "visible": "8"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7777,
+        "id": 393,
+        "index": 25,
+        "logprob": -4.8551,
+        "piece": "twork",
+        "rank": 15,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 25,
+        "queued": 0,
+        "tags": 0,
+        "visible": "twork"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7957,
+        "id": 54,
+        "index": 26,
+        "logprob": -6.2204,
+        "piece": "\u0016",
+        "rank": 154,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 26,
+        "queued": 0,
+        "tags": 0,
+        "visible": "\u0016"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7355,
+        "id": 271,
+        "index": 27,
+        "logprob": -6.2778,
+        "piece": "",
+        "rank": 168,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 27,
+        "queued": 0,
+        "tags": 0,
+        "visible": ""
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7258,
+        "id": 85,
+        "index": 28,
+        "logprob": -5.3247,
+        "piece": "�5",
+        "rank": 43,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 28,
+        "queued": 0,
+        "tags": 0,
+        "visible": "�5"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.6381,
+        "id": 96,
+        "index": 29,
+        "logprob": -5.9194,
+        "piece": "@",
+        "rank": 94,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 29,
+        "queued": 0,
+        "tags": 0,
+        "visible": "@"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7475,
+        "id": 273,
+        "index": 30,
+        "logprob": -5.8104,
+        "piece": "",
+        "rank": 92,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 30,
+        "queued": 0,
+        "tags": 0,
+        "visible": ""
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.7752,
+        "id": 73,
+        "index": 31,
+        "logprob": -6.0791,
+        "piece": "�)",
+        "rank": 141,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "index": 31,
+        "queued": 0,
+        "tags": 0,
+        "visible": "�)"
+      },
+      "kind": "text",
+      "topic": "chat:chat-<id>"
+    },
+    {
+      "data": {
+        "ctx_used": 68,
+        "generated": 32,
+        "raw": "",
+        "shifts": 0,
+        "stop": "max tokens",
+        "turn": 0,
+        "visible": ""
+      },
+      "kind": "done",
+      "topic": "chat:chat-<id>"
+    }
+  ],
+  "open": {
+    "beyond_seq_len": false,
+    "config": {
+      "auto_episode": true,
+      "card": "verbose",
+      "ctx_cap": 128,
+      "episodes": true,
+      "exec_tags": true,
+      "heuristics": true,
+      "history": "fit",
+      "kv_mode": "stream",
+      "prefill": "",
+      "reply_budget": 32,
+      "reply_cap": 6,
+      "sim_tools": true,
+      "stop": "eos+end",
+      "system": ""
+    },
+    "model_id": "tiny-dense",
+    "provenance": {
+      "models": [
+        {
+          "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+          "model_id": "tiny-dense",
+          "weights_bytes": 726452,
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+        }
+      ],
+      "tokenizer": {
+        "bytes": 5408,
+        "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+      }
+    },
+    "schema": "lain-eval/chat_open/v1",
+    "seq_len": 128,
+    "session_id": "chat-<id>",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    },
+    "variant": {
+      "label": "N64-QAT",
+      "quant": "n64",
+      "top_k": null
+    }
+  },
+  "send": {
+    "card": "[U:?|B:stranger(a+0,t+0,p+0,w0)]",
+    "events": [
+      "#1 episode: u:hello;l:thatnacsor where"
+    ],
+    "index": 1,
+    "mood": null,
+    "n64_est": {},
+    "open": false,
+    "provenance": {
+      "models": [
+        {
+          "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+          "model_id": "tiny-dense",
+          "weights_bytes": 726452,
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+        }
+      ],
+      "tokenizer": {
+        "bytes": 5408,
+        "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+      }
+    },
+    "raw": "� thatnac\u0015sor whereighunicatE5� it�|E:tsworkain\n�5ѪX8twork\u0016�5@�)",
+    "schema": "lain-eval/chat_send/v1",
+    "scripted": false,
+    "stats": {
+      "card_dropped": false,
+      "ctx_cap": 128,
+      "ctx_used": 68,
+      "fed": 36,
+      "generated": 32,
+      "mean_entropy": 5.7479,
+      "mean_logprob": -5.3675,
+      "mood_first": false,
+      "prompt_tokens": 36,
+      "reused": 0,
+      "role_tokens": 0,
+      "seed": 4,
+      "shifts": 0,
+      "tags": 0,
+      "turns_dropped": 0,
+      "turns_in_context": 0
+    },
+    "stop": "max tokens",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    },
+    "user": "hello",
+    "visible": "� thatnac\u0015sor whereighunicatE5� it�|E:tsworkain\n�5ѪX8twork\u0016�5@�)"
+  },
+  "state": {
+    "adapter": null,
+    "beyond_seq_len": false,
+    "bond": {
+      "affinity": 0,
+      "playfulness": 0,
+      "tier": "stranger",
+      "trust": 0,
+      "wired_sync": 0
+    },
+    "boot": 1,
+    "config": {
+      "auto_episode": true,
+      "card": "verbose",
+      "ctx_cap": 128,
+      "episodes": true,
+      "exec_tags": true,
+      "heuristics": true,
+      "history": "fit",
+      "kv_mode": "stream",
+      "prefill": "",
+      "reply_budget": 32,
+      "reply_cap": 6,
+      "sim_tools": true,
+      "stop": "eos+end",
+      "system": ""
+    },
+    "episodes": [
+      {
+        "boot": 1,
+        "model_emitted": false,
+        "summary": "u:hello;l:thatnacsor where",
+        "turn_id": 1,
+        "valence": 0
+      }
+    ],
+    "memory": [],
+    "model_id": "tiny-dense",
+    "mood": "idle",
+    "mood_first_rate": 0.0,
+    "n64_kv_bytes_at_cap": 16128,
+    "next_card": "[U:?|B:stranger(a+0,t+0,p+0,w0)|E:u:hello;l:thatnacsor where]",
+    "panel": {
+      "caps": {
+        "episodes": 32,
+        "memory": 128
+      },
+      "card": "[U:?|B:stranger(a+0,t+0,p+0,w0)|E:u:hello;l:thatnacsor where]",
+      "ctx": {
+        "cap": 128,
+        "filled": 0.5313,
+        "used": 68
+      },
+      "flags": [],
+      "last_seed": 4,
+      "last_turn": {
+        "card_dropped": false,
+        "fed": 36,
+        "generated": 32,
+        "mean_entropy": 5.7479,
+        "mean_logprob": -5.3675,
+        "n64_est": {},
+        "open": false,
+        "prompt_tokens": 36,
+        "reused": 0,
+        "scripted": false,
+        "shifts": 0,
+        "turn": 0,
+        "turns_dropped": 0,
+        "turns_in_context": 0
+      },
+      "mood_index": 0,
+      "moods_total": 26,
+      "n64_kv_bytes_at_cap": 16128,
+      "n64_kv_bytes_now": 11808,
+      "n64_tps": 30.0,
+      "new_boot": {
+        "from": 1,
+        "label": "boot 1 → 2",
+        "to": 2
+      },
+      "pace": false,
+      "reserved_bytes": 210432,
+      "role_tokens": 0,
+      "specials": [
+        {
+          "emitted": 0,
+          "id": 0,
+          "in_last_prompt": 1,
+          "text": "<|bos|>"
+        },
+        {
+          "emitted": 0,
+          "id": 1,
+          "in_last_prompt": 0,
+          "text": "<|eos|>"
+        },
+        {
+          "emitted": 0,
+          "id": 2,
+          "in_last_prompt": 1,
+          "text": "<|sys|>"
+        },
+        {
+          "emitted": 0,
+          "id": 3,
+          "in_last_prompt": 1,
+          "text": "<|user|>"
+        },
+        {
+          "emitted": 0,
+          "id": 4,
+          "in_last_prompt": 1,
+          "text": "<|lain|>"
+        },
+        {
+          "emitted": 0,
+          "id": 5,
+          "in_last_prompt": 2,
+          "text": "<|end|>"
+        },
+        {
+          "emitted": 0,
+          "id": 6,
+          "in_last_prompt": 1,
+          "text": "[U:"
+        },
+        {
+          "emitted": 0,
+          "id": 7,
+          "in_last_prompt": 1,
+          "text": "|B:"
+        },
+        {
+          "emitted": 0,
+          "id": 8,
+          "in_last_prompt": 0,
+          "text": "|M:"
+        },
+        {
+          "emitted": 0,
+          "id": 9,
+          "in_last_prompt": 1,
+          "text": "]"
+        },
+        {
+          "emitted": 0,
+          "id": 10,
+          "in_last_prompt": 0,
+          "text": "<mem:fact:"
+        },
+        {
+          "emitted": 0,
+          "id": 11,
+          "in_last_prompt": 0,
+          "text": "<mem:like:"
+        },
+        {
+          "emitted": 0,
+          "id": 12,
+          "in_last_prompt": 0,
+          "text": "<mem:dislike:"
+        },
+        {
+          "emitted": 0,
+          "id": 13,
+          "in_last_prompt": 0,
+          "text": "<mem:episode:"
+        },
+        {
+          "emitted": 0,
+          "id": 14,
+          "in_last_prompt": 0,
+          "text": "<mem:bond:"
+        },
+        {
+          "emitted": 0,
+          "id": 15,
+          "in_last_prompt": 0,
+          "text": "<mem:note:"
+        },
+        {
+          "emitted": 0,
+          "id": 16,
+          "in_last_prompt": 0,
+          "text": "<mem:name="
+        },
+        {
+          "emitted": 0,
+          "id": 17,
+          "in_last_prompt": 0,
+          "text": "<mem:nick="
+        },
+        {
+          "emitted": 0,
+          "id": 18,
+          "in_last_prompt": 0,
+          "text": "<mem:forget="
+        },
+        {
+          "emitted": 0,
+          "id": 19,
+          "in_last_prompt": 0,
+          "text": "<rel:"
+        },
+        {
+          "emitted": 0,
+          "id": 20,
+          "in_last_prompt": 0,
+          "text": "<mood:"
+        },
+        {
+          "emitted": 0,
+          "id": 21,
+          "in_last_prompt": 0,
+          "text": "<tool:"
+        },
+        {
+          "emitted": 0,
+          "id": 22,
+          "in_last_prompt": 0,
+          "text": ">"
+        },
+        {
+          "emitted": 1,
+          "id": 23,
+          "in_last_prompt": 0,
+          "text": "|E:"
+        },
+        {
+          "emitted": 0,
+          "id": 24,
+          "in_last_prompt": 0,
+          "text": "<ep:"
+        },
+        {
+          "emitted": 0,
+          "id": 25,
+          "in_last_prompt": 0,
+          "text": "<|rsv2|>"
+        },
+        {
+          "emitted": 0,
+          "id": 26,
+          "in_last_prompt": 0,
+          "text": "<|rsv3|>"
+        },
+        {
+          "emitted": 0,
+          "id": 27,
+          "in_last_prompt": 0,
+          "text": "<|rsv4|>"
+        },
+        {
+          "emitted": 0,
+          "id": 28,
+          "in_last_prompt": 0,
+          "text": "<|rsv5|>"
+        },
+        {
+          "emitted": 0,
+          "id": 29,
+          "in_last_prompt": 0,
+          "text": "<|rsv6|>"
+        },
+        {
+          "emitted": 0,
+          "id": 30,
+          "in_last_prompt": 0,
+          "text": "<|rsv7|>"
+        },
+        {
+          "emitted": 0,
+          "id": 31,
+          "in_last_prompt": 0,
+          "text": "<|rsv8|>"
+        }
+      ],
+      "tier_score": 0,
+      "window": [
+        0
+      ]
+    },
+    "provenance": {
+      "models": [
+        {
+          "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+          "model_id": "tiny-dense",
+          "weights_bytes": 726452,
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+        }
+      ],
+      "tokenizer": {
+        "bytes": 5408,
+        "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+      }
+    },
+    "schema": "lain-eval/chat_state/v1",
+    "seed": 3,
+    "seq_len": 128,
+    "session_id": "chat-<id>",
+    "specials_emitted": {
+      "|E:": 1
+    },
+    "specials_in_last_prompt": {
+      "<|bos|>": 1,
+      "<|end|>": 2,
+      "<|lain|>": 1,
+      "<|sys|>": 1,
+      "<|user|>": 1,
+      "[U:": 1,
+      "]": 1,
+      "|B:": 1
+    },
+    "temperature": 0.7,
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    },
+    "tools": [],
+    "tools_note": "simulated: chat_memory.c does not execute <tool:> yet; the N64 prints it verbatim",
+    "top_p": 0.9,
+    "transcript": [
+      {
+        "card": "[U:?|B:stranger(a+0,t+0,p+0,w0)]",
+        "events": [],
+        "index": 1,
+        "mood": null,
+        "n64_est": {},
+        "open": false,
+        "raw": "� thatnac\u0015sor whereighunicatE5� it�|E:tsworkain\n�5ѪX8twork\u0016�5@�)",
+        "scripted": false,
+        "stats": {
+          "card_dropped": false,
+          "ctx_cap": 128,
+          "ctx_used": 68,
+          "fed": 36,
+          "generated": 32,
+          "mean_entropy": 5.7479,
+          "mean_logprob": -5.3675,
+          "mood_first": false,
+          "prompt_tokens": 36,
+          "reused": 0,
+          "role_tokens": 0,
+          "seed": 4,
+          "shifts": 0,
+          "tags": 0,
+          "turns_dropped": 0,
+          "turns_in_context": 0
+        },
+        "stop": "max tokens",
+        "user": "hello",
+        "visible": "� thatnac\u0015sor whereighunicatE5� it�|E:tsworkain\n�5ѪX8twork\u0016�5@�)"
+      }
+    ],
+    "transcript_tokens": 53,
+    "turns": 1,
+    "user_name": "",
+    "user_nick": "",
+    "variant": {
+      "label": "N64-QAT",
+      "quant": "n64",
+      "top_k": null
+    }
+  }
+}

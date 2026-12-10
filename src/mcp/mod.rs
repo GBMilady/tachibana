@@ -7,18 +7,20 @@
 //! (2025-11-25 and earlier) the server is dual-era: an `initialize` request selects legacy
 //! semantics for the rest of the process.
 //!
-//! `tools/list` is generated from `ops::OPS` and `tools/call` runs the same `run` function
-//! the CLI does. Nothing but protocol messages is written to the output; logs go to stderr.
+//! `tools/list` is generated from `ops::OPS` and `tools/call` goes through the one door of
+//! the bus, `Ctx::call`, which runs the same `run` function the CLI does: this file is the
+//! transport around it (the JSON-RPC envelope, one thread per call, `notifications/cancelled`
+//! mapped to `Bus::cancel`). Nothing but protocol messages is written to the output; logs go
+//! to stderr.
 
-use crate::ops::{self, guard, Ctx, JobCtl, OpKind};
-use crate::resources::SessionScope;
+use crate::bus::{self, Caller};
+use crate::ops::{self, guard, Ctx, OpKind};
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 /// Per-request-metadata revisions served statelessly.
 pub const MODERN_VERSIONS: &[&str] = &["2026-07-28"];
@@ -35,7 +37,7 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
-const INSTRUCTIONS: &str = "Evaluates Lain64 N64 language models. Start with `models`. `generate`, `compare`, `score` and `verify` return directly and take any number of models (`models` / `sides`). Tools whose description says \"Runs as a job\" (`eval`, `bench`, `chat_script`, `suite`, the precision, bulk, tracing and latent tools, ...) return a job_status object at once; poll `job_status` with `wait_ms` (a long poll, up to 25000) until `state` is done, then read `result`. Jobs run concurrently, with no cap. `eval` needs an explicit `out_dir` and writes <out_dir>/<job_id>/{status.json, result.json, report.md}; no tool writes to a default location. A tool that wraps a library takes that library's spec as `spec` and returns its report as `report`. Interactive chats: `chat_open` returns a session_id for `chat_send` / `chat_state` / `chat_edit` / `chat_save` / `chat_close`; a `scripted_reply` is processed exactly as model output, so the tag protocol can be tested without a trained model. Cart-LoRA adapters: `generate`, `score`, `compare` and `chat_open` take `adapter` (the path of an LNLR image or a LoRA state dict) and `adapter_scale`; the result then carries `adapter` with `reference_checked`, which is false for a run the PyTorch reference never checked. `adapter_load`, `adapters` and `adapter_unload` manage the loaded adapters; `adapter_route` says which one the cartridge would pick for a turn. A model is an ID from `models` or a directory containing config.json and model.safetensors. A seed left out is drawn at random and returned. Memory guard: nothing limits how many models, jobs or sessions are in use except free memory. An action that would not fit is refused with a tool error whose structuredContent is {error: \"resource_refused\", assessment}; override with `mem_guard` (\"warn\" or \"off\") on the call or the job, `resources_policy` for this connection or the process, or TACHIBANA_MEM_GUARD in the server's environment. `resources` shows what is loaded and reserved; `resources_preflight` asks without doing. Settings: defaults for arguments left out may come from a settings profile the server was started with; `settings_get` shows which, and every result that used one says so in its settings block.";
+const INSTRUCTIONS: &str = "Evaluates Lain64 N64 language models and orchestrates autonomous interpretability pipelines. Start with `models` or `auth_whoami`. Direct ops (`generate`, `compare`, `score`, `verify`, `probe_sites`, `cluster_nodes`, `workflow_run`, `harness_run`, `script_run`) return directly and take any number of models (`models` / `sides`). Job ops (`eval`, `bench`, `suite`, `trace_lens`, `trace_flow`, `latent_capture`, ...) return a job_status object at once; poll `job_status` with `wait_ms` (up to 25000) until `state` is done, then read `result`. `eval` needs an explicit `out_dir`; a wrapped library tool takes `spec` and returns `report`. Interactive chats: `chat_open` -> `chat_send`/`chat_state`/`chat_edit`/`chat_save`/`chat_close` (`scripted_reply` tests the tag protocol without a trained model). Events: `events` reads the ordered bus stream from a cursor. Runs: `run_start`/`run_state`/`run_stop`/`run_retune`/`run_flag`/`run_close`. Cart-LoRA adapters: `generate`, `score`, `compare` and `chat_open` take `adapter` and `adapter_scale` (returning `reference_checked`); `adapter_load`, `adapters`, `adapter_unload` and `adapter_route` manage loaded adapters. Lab DAG Workflows: `workflow_list`, `workflow_load`, `workflow_validate`, `workflow_save`, `workflow_run`, `workflow_status`, `data_transform`, `prompt_template`, `batch_fanout`. Scripting, Notebooks & Scheduler: `script_run`, `script_compile`, `notebook_list`, `notebook_save`, `notebook_load`, `schedule_create`, `schedule_list`, `schedule_control`. Autonomous Agent Harness: `harness_run`, `harness_status`, `harness_list`, `harness_control`, `artifacts_list`, `artifact_read` (also exposed via MCP resources). Multi-node Clusters: `cluster_nodes`, `cluster_node_add`, `cluster_node_remove`, `cluster_dispatch`, `cluster_broadcast`. Security & RBAC: `auth_whoami`, `auth_users`, `auth_keys`, `auth_key_create`, `auth_key_revoke`, `audit_log`. Memory guard: `resources`, `resources_preflight`, `resources_policy`, `mem_guard` override. Settings: defaults for arguments left out may come from a settings profile the server was started with; `settings_get` shows which (`settings_set`, `settings_write`, `settings_profile`).";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Era {
@@ -50,10 +52,12 @@ struct Server {
     out: Out,
     /// Set by `initialize`: requests without per-request metadata are then legacy.
     legacy: AtomicBool,
-    /// Controls of the tool calls in flight, by request ID, for `notifications/cancelled`.
-    in_flight: Mutex<HashMap<String, Arc<JobCtl>>>,
-    /// The memory-guard session scope of this connection (`resources_policy {scope: "session"}`).
-    scope: SessionScope,
+    /// The request IDs of the calls in flight that were cancelled
+    /// (`notifications/cancelled`): such a request gets no further message.
+    cancelled: Mutex<HashSet<String>>,
+    /// This connection as the bus knows it: origin `mcp`, one client, and so one
+    /// memory-guard session scope (`resources_policy {scope: "session"}`).
+    caller: Caller,
 }
 
 fn server_info() -> Value {
@@ -96,20 +100,40 @@ fn result_msg(id: &Value, era: Era, mut result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-/// The tool list, generated from the ops registry.
+/// The tool list, generated from the ops registry with MCP safety annotations.
 pub fn tools() -> Vec<Value> {
     ops::OPS
         .iter()
         .map(|op| {
-            let mut schema = ops::op_schema(op);
+            // (a job op also takes the door's own `wait_ms`)
+            let schema = bus::call_schema(op);
             let mut description = op.summary.to_string();
             if op.kind == OpKind::Job {
                 description.push_str(" Runs as a job: the call returns a job_status object at once (after `wait_ms`, if given); poll `job_status` until `state` is \"done\".");
-                if let Some(p) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
-                    p.insert("wait_ms".into(), json!({"type": "integer", "minimum": 0, "maximum": ops::jobs::MAX_WAIT_MS, "default": 0, "description": "Wait up to this long for the job to finish before returning its status (default 0)."}));
-                }
             }
-            json!({"name": op.name, "description": description, "inputSchema": schema})
+            let annotations = crate::auth::tool_annotations(op.name);
+            json!({
+                "name": op.name,
+                "description": description,
+                "inputSchema": schema,
+                "annotations": annotations,
+            })
+        })
+        .collect()
+}
+
+/// Lists structured artifacts as MCP resources (`tachibana://artifact/<id>`).
+pub fn resources_list(ctx: &Ctx) -> Vec<Value> {
+    ctx.harness
+        .list_artifacts(200, None)
+        .into_iter()
+        .map(|a| {
+            json!({
+                "uri": a.uri,
+                "name": a.title,
+                "description": a.summary.unwrap_or_else(|| format!("{} artifact ({})", a.op, a.kind)),
+                "mimeType": "application/json",
+            })
         })
         .collect()
 }
@@ -126,6 +150,10 @@ fn tool_result(r: Result<Value>) -> Value {
         Err(e) if guard::refusal(&e).is_some() => {
             let v = guard::refusal_json(guard::refusal(&e).unwrap());
             json!({"content": [{"type": "text", "text": serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())}], "structuredContent": v, "isError": true})
+        }
+        Err(e) if ops::is_forbidden(&e) => {
+            let v = json!({"error": "forbidden", "message": format!("{e:#}")});
+            json!({"content": [{"type": "text", "text": format!("forbidden: {e:#}")}], "structuredContent": v, "isError": true})
         }
         Err(e) => {
             let text = if ops::is_bad_args(&e) { format!("invalid arguments: {e:#}") } else { format!("{e:#}") };
@@ -172,8 +200,13 @@ impl Server {
             // notification
             if method == "notifications/cancelled" {
                 if let Some(rid) = params.get("requestId") {
-                    if let Some(ctl) = self.in_flight.lock().unwrap().get(&rid.to_string()) {
-                        ctl.cancel.store(true, Ordering::Relaxed);
+                    // remembered before the flag is raised, so the call's thread finds it
+                    // whenever it ends; forgotten again when no such call was in flight
+                    let key = rid.to_string();
+                    let mut cancelled = self.cancelled.lock().unwrap();
+                    cancelled.insert(key.clone());
+                    if !self.ctx.bus.cancel(&key) {
+                        cancelled.remove(&key);
                     }
                 }
             }
@@ -193,7 +226,7 @@ impl Server {
             let requested = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
             let version = if LEGACY_VERSIONS.contains(&requested) { requested } else { LEGACY_VERSIONS[0] };
             self.legacy.store(true, Ordering::SeqCst);
-            let result = json!({"protocolVersion": version, "capabilities": {"tools": {"listChanged": false}}, "serverInfo": server_info(), "instructions": INSTRUCTIONS});
+            let result = json!({"protocolVersion": version, "capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": false, "listChanged": false}}, "serverInfo": server_info(), "instructions": INSTRUCTIONS});
             send(&self.out, &json!({"jsonrpc": "2.0", "id": id, "result": result}));
             return;
         }
@@ -206,7 +239,7 @@ impl Server {
         };
         match method {
             "server/discover" if era == Era::Modern => {
-                let result = json!({"supportedVersions": supported_versions(), "capabilities": {"tools": {"listChanged": false}}, "instructions": INSTRUCTIONS, "ttlMs": 3_600_000, "cacheScope": "public"});
+                let result = json!({"supportedVersions": supported_versions(), "capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": false, "listChanged": false}}, "instructions": INSTRUCTIONS, "ttlMs": 3_600_000, "cacheScope": "public"});
                 send(&self.out, &result_msg(id, era, result));
             }
             "ping" => send(&self.out, &result_msg(id, era, json!({}))),
@@ -218,19 +251,37 @@ impl Server {
                 }
                 send(&self.out, &result_msg(id, era, result));
             }
+            "resources/list" => {
+                let result = json!({"resources": resources_list(&self.ctx)});
+                send(&self.out, &result_msg(id, era, result));
+            }
+            "resources/read" => {
+                let Some(uri) = params.get("uri").and_then(|u| u.as_str()) else {
+                    send(&self.out, &error_msg(Some(id), INVALID_PARAMS, "resources/read: params.uri (string) is required", None));
+                    return;
+                };
+                match self.ctx.harness.get_artifact(uri) {
+                    Some(art) => {
+                        let text = serde_json::to_string_pretty(&art.payload).unwrap_or_else(|_| "{}".into());
+                        let result = json!({"contents": [{"uri": art.uri, "mimeType": "application/json", "text": text}]});
+                        send(&self.out, &result_msg(id, era, result));
+                    }
+                    None => send(&self.out, &error_msg(Some(id), INVALID_PARAMS, format!("Unknown resource: {uri}"), None)),
+                }
+            }
             "tools/call" => self.call(id.clone(), era, &params),
             other => send(&self.out, &error_msg(Some(id), METHOD_NOT_FOUND, format!("Method not found: {other}"), None)),
         }
     }
 
     /// Runs a tool on its own thread, so a long poll or a long generation never blocks
-    /// another request.
+    /// another request. The request ID is the call's ID on the bus.
     fn call(self: &Arc<Self>, id: Value, era: Era, params: &Value) {
         let Some(name) = params.get("name").and_then(|n| n.as_str()) else {
             send(&self.out, &error_msg(Some(&id), INVALID_PARAMS, "tools/call: params.name (string) is required", None));
             return;
         };
-        let mut arguments = match params.get("arguments") {
+        let arguments = match params.get("arguments") {
             None | Some(Value::Null) => json!({}),
             Some(a) if a.is_object() => a.clone(),
             Some(_) => {
@@ -243,41 +294,20 @@ impl Server {
             return;
         };
         let key = id.to_string();
-        let ctl = Arc::new(JobCtl::new(key.clone()).in_session(&self.scope));
-        self.in_flight.lock().unwrap().insert(key.clone(), ctl.clone());
+        // opened here, on the thread that reads the requests: the call is on the bus
+        // before the next message is read, so a cancel right behind it finds it
+        let call = match self.ctx.open_call(&self.caller, &key, op.name) {
+            Ok(call) => call,
+            Err(e) => {
+                send(&self.out, &result_msg(&id, era, tool_result(Err(e))));
+                return;
+            }
+        };
         let server = self.clone();
         std::thread::spawn(move || {
-            let r = match op.kind {
-                OpKind::Sync => ops::run_op(&server.ctx, op.name, arguments, &ctl),
-                OpKind::Job => (|| {
-                    // a job is queued and its status returned, optionally after a wait
-                    let wait_ms = match arguments.as_object_mut().and_then(|o| o.remove("wait_ms")) {
-                        None | Some(Value::Null) => 0,
-                        Some(v) => v.as_u64().filter(|w| *w <= ops::jobs::MAX_WAIT_MS).ok_or_else(|| ops::bad(format!("wait_ms must be an integer 0..={}", ops::jobs::MAX_WAIT_MS)))?,
-                    };
-                    if op.name == "eval" && arguments.get("out_dir").and_then(|v| v.as_str()).is_none() {
-                        return Err(ops::bad("out_dir is required: the job writes <out_dir>/<job_id>/{status.json, result.json, report.md}"));
-                    }
-                    // a server started with settings fills the arguments left out now, so the
-                    // job's memory is planned from what it will really run with
-                    server.ctx.prefill(op, &mut arguments);
-                    let job = server.ctx.jobs.submit_in(&server.ctx, op, arguments, Some(server.scope.clone()));
-                    // refused at submit (it could never fit): a tool error, as for a sync op
-                    if let (true, Some(r)) = (job.state().finished(), job.refusal()) {
-                        if let Ok(a) = serde_json::from_value(r["assessment"].clone()) {
-                            return Err(guard::refused(a));
-                        }
-                    }
-                    let deadline = Instant::now() + Duration::from_millis(wait_ms);
-                    while wait_ms > 0 && !job.state().finished() && Instant::now() < deadline && !ctl.cancelled() {
-                        server.ctx.jobs.wait(&job, Duration::from_millis(100));
-                    }
-                    Ok(server.ctx.finish("job_status", job.status(true, true), &[]))
-                })(),
-            };
-            server.in_flight.lock().unwrap().remove(&key);
+            let r = call.run(arguments);
             // a cancelled request gets no further message
-            if ctl.cancelled() {
+            if server.cancelled.lock().unwrap().remove(&key) {
                 return;
             }
             send(&server.out, &result_msg(&id, era, tool_result(r)));
@@ -290,9 +320,9 @@ pub fn serve(ctx: Arc<Ctx>, input: impl BufRead, output: impl Write + Send + 'st
     // flags written through this server say so (`source: "mcp"`)
     ctx.set_origin("mcp");
     // `tachibana --mem-guard P mcp` starts the connection with that session policy
-    let scope = ctx.governor.session("mcp connection");
-    scope.set_policy(ctx.session.policy());
-    let server = Arc::new(Server { ctx, out: Arc::new(Mutex::new(Box::new(output))), legacy: AtomicBool::new(false), in_flight: Mutex::new(HashMap::new()), scope });
+    let caller = Caller::mcp();
+    ctx.scope_of(&caller).set_policy(ctx.session.policy());
+    let server = Arc::new(Server { ctx, out: Arc::new(Mutex::new(Box::new(output))), legacy: AtomicBool::new(false), cancelled: Mutex::new(HashSet::new()), caller });
     for line in input.lines() {
         let Ok(line) = line else { break };
         let line = line.trim();
@@ -304,17 +334,144 @@ pub fn serve(ctx: Arc<Ctx>, input: impl BufRead, output: impl Write + Send + 'st
             Err(e) => send(&server.out, &error_msg(None, PARSE_ERROR, format!("Parse error: {e}"), None)),
         }
     }
-    // end of input is the shutdown signal: stop the work, let running jobs record that
-    for ctl in server.in_flight.lock().unwrap().values() {
-        ctl.cancel.store(true, Ordering::Relaxed);
+    // end of input is the shutdown signal: stop the work, let running jobs record that.
+    // A call still in flight is cancelled with the rest and, like any cancelled request,
+    // gets no further message
+    {
+        let mut cancelled = server.cancelled.lock().unwrap();
+        cancelled.extend(server.ctx.bus.calls().into_iter().filter(|c| c.client == server.caller.client).map(|c| c.call_id));
     }
-    server.ctx.jobs.cancel_all();
-    let deadline = Instant::now() + Duration::from_millis(1500);
-    for job in server.ctx.jobs.list() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if !job.state().finished() && !left.is_zero() {
-            server.ctx.jobs.wait(&job, left);
+    server.ctx.shutdown();
+    Ok(())
+}
+
+/// Handles a single JSON-RPC 2.0 MCP message synchronously for Streamable HTTP (`/mcp`).
+/// Returns `None` for notifications that expect HTTP 202 Accepted with no body.
+pub fn handle_http_jsonrpc(ctx: &Arc<Ctx>, caller: &Caller, msg: Value) -> Option<Value> {
+    let Some(obj) = msg.as_object() else {
+        return Some(error_msg(None, INVALID_REQUEST, "a message must be a JSON-RPC object", None));
+    };
+    let method = obj.get("method").and_then(|m| m.as_str())?;
+    let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+    let Some(id) = obj.get("id") else {
+        if method == "notifications/cancelled" {
+            if let Some(rid) = params.get("requestId") {
+                ctx.bus.cancel(&rid.to_string());
+            }
         }
+        return None;
+    };
+    if !(id.is_string() || id.is_number()) {
+        return Some(error_msg(None, INVALID_REQUEST, "a request id must be a string or a number", None));
     }
+    if !params.is_object() {
+        return Some(error_msg(Some(id), INVALID_PARAMS, "params must be an object", None));
+    }
+
+    if method == "initialize" {
+        let requested = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
+        let version = if LEGACY_VERSIONS.contains(&requested) { requested } else { LEGACY_VERSIONS[0] };
+        let result = json!({
+            "protocolVersion": version,
+            "capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": false, "listChanged": false}},
+            "serverInfo": server_info(),
+            "instructions": INSTRUCTIONS,
+        });
+        return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+    }
+
+    // Over Streamable HTTP, accept both modern 2026-07-28 metadata AND stateless legacy calls
+    let era = if params.get("_meta").and_then(|m| m.get(META_VERSION)).is_some() {
+        Era::Modern
+    } else {
+        Era::Legacy
+    };
+
+    match method {
+        "server/discover" => {
+            let result = json!({
+                "supportedVersions": supported_versions(),
+                "capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": false, "listChanged": false}},
+                "instructions": INSTRUCTIONS,
+                "ttlMs": 3_600_000,
+                "cacheScope": "public",
+            });
+            Some(result_msg(id, era, result))
+        }
+        "ping" => Some(result_msg(id, era, json!({}))),
+        "tools/list" => {
+            let mut result = json!({"tools": tools()});
+            if era == Era::Modern {
+                result["ttlMs"] = json!(3_600_000);
+                result["cacheScope"] = json!("public");
+            }
+            Some(result_msg(id, era, result))
+        }
+        "resources/list" => Some(result_msg(id, era, json!({"resources": resources_list(ctx)}))),
+        "resources/read" => {
+            let Some(uri) = params.get("uri").and_then(|u| u.as_str()) else {
+                return Some(error_msg(Some(id), INVALID_PARAMS, "resources/read: params.uri (string) is required", None));
+            };
+            match ctx.harness.get_artifact(uri) {
+                Some(art) => {
+                    let text = serde_json::to_string_pretty(&art.payload).unwrap_or_else(|_| "{}".into());
+                    Some(result_msg(id, era, json!({"contents": [{"uri": art.uri, "mimeType": "application/json", "text": text}]})))
+                }
+                None => Some(error_msg(Some(id), INVALID_PARAMS, format!("Unknown resource: {uri}"), None)),
+            }
+        }
+        "tools/call" => {
+            let Some(name) = params.get("name").and_then(|n| n.as_str()) else {
+                return Some(error_msg(Some(id), INVALID_PARAMS, "tools/call: params.name (string) is required", None));
+            };
+            let arguments = match params.get("arguments") {
+                None | Some(Value::Null) => json!({}),
+                Some(a) if a.is_object() => a.clone(),
+                Some(_) => return Some(error_msg(Some(id), INVALID_PARAMS, "tools/call: params.arguments must be an object", None)),
+            };
+            if ops::find_op(name).is_none() {
+                return Some(error_msg(Some(id), INVALID_PARAMS, format!("Unknown tool: {name}"), None));
+            }
+            let call_id = format!("mcp-http-{}", id);
+            let res = ctx.call(caller, &call_id, name, arguments);
+            Some(result_msg(id, era, tool_result(res)))
+        }
+        other => Some(error_msg(Some(id), METHOD_NOT_FOUND, format!("Method not found: {other}"), None)),
+    }
+}
+
+/// Bridges stdio MCP clients directly to a remote `tachibana serve` `/mcp` endpoint
+/// (`tachibana mcp --connect https://... --token tch_...`).
+pub fn serve_remote(
+    client: Arc<crate::client::RemoteClient>,
+    input: impl BufRead,
+    output: impl Write + Send + 'static,
+) -> Result<()> {
+    let out: Out = Arc::new(Mutex::new(Box::new(output)));
+    for line in input.lines() {
+        let Ok(line) = line else { break };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let msg = match serde_json::from_str::<Value>(line) {
+            Ok(m) => m,
+            Err(e) => {
+                send(&out, &error_msg(None, PARSE_ERROR, format!("Parse error: {e}"), None));
+                continue;
+            }
+        };
+        let client_bg = client.clone();
+        let out_bg = out.clone();
+        std::thread::spawn(move || {
+            let id = msg.get("id").cloned();
+            match client_bg.mcp_jsonrpc(&msg) {
+                Ok(Some(reply)) => send(&out_bg, &reply),
+                Ok(None) => {}
+                Err(e) => send(&out_bg, &error_msg(id.as_ref(), -32000, format!("remote MCP error: {e:#}"), None)),
+            }
+        });
+    }
+    client.close();
     Ok(())
 }

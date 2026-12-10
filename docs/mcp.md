@@ -1,14 +1,18 @@
 # Operations, CLI and MCP server
 
 `tachibana::ops` holds one implementation of every operation, as a function from a JSON
-argument object to a JSON result object. Two thin shells sit on it:
+argument object to a JSON result object. Four front ends sit on it:
 
 - the CLI: `tachibana <op> [flags]`, `tachibana call <op> '<json>'`;
-- the MCP server: `tachibana mcp`, where every operation is a tool.
+- the MCP server: `tachibana mcp`, where every operation is a tool;
+- the terminal UI and the web UI ([web.md](web.md)), whose views call the same operations.
 
-Both read the registry `ops::OPS` (name, summary, kind, JSON Schema, run function), so a
-tool and its subcommand cannot drift apart. `tests/mcp.rs` checks that `call <op> --json`
-prints the same object the MCP tool returns.
+All read the registry `ops::OPS` (name, summary, kind, JSON Schema, run function), so a
+tool, its subcommand and a view's action cannot drift apart. The MCP server, the TUI and
+the web UI go through one bus (`src/bus.rs`): one path for a call, which carries who is
+calling, and one stream of events. `tests/mcp.rs` checks that `call <op> --json` prints the
+same object the MCP tool returns, and `tests/bus.rs` that every operation answers the same
+through the terminal's door, the MCP door and the web door.
 
 ## Starting the server
 
@@ -101,19 +105,21 @@ An **adapter** argument is the path of a Cart-LoRA adapter file, see
 | `eval` | job | `models?`, `variants?`, `builtin?`, `files?`, `texts?`, **`out_dir`**, `label?`, `parallel_models?` (models evaluated at once; same numbers) | `report` (the `eval::Report`), `artifacts {dir, json, md, status}`, `label` |
 | `bench` | job | `models?`, `variants?`, `prompt_tokens? [int]`, `new_tokens?`, `repeats?`, `warmup?`, `seed?`, `out_dir?`, `exclusive?` (wait for a quiet process before measuring) | `host {arch, os, cores}`, `contended`, `exclusive`, `exclusive_waited_s`, `seed`, `rows [{model_id, variant, prompt_tokens, new_tokens, load_ms, gen_tps {median, min, max, stddev}, prime_tps {…}, n64_tps}]` |
 | `chat_script` | job | `model`, `variant?`, `config?`, `steps [{user, scripted_reply?}]` or `script_path`, `temperature?`, `top_p?`, `seed?` | `turns [Turn]`, `state` (ChatState), `totals {fed, reused, generated}` |
-| `chat_open` | sync | `model`, `variant?`, `config?`, `temperature?`, `top_p?`, `seed?`, `adapter?`, `adapter_scale?` | `session_id`, `model_id`, `config`, `seq_len`, `beyond_seq_len`, `adapter?` |
-| `chat_send` | sync | `session_id`, `user`, `scripted_reply?`, `seed?` | Turn: `index`, `user`, `visible`, `raw`, `mood`, `card`, `stop`, `notice?`, `stats {ctx_used, ctx_cap, prompt_tokens, reused, fed, generated, shifts, gen_tps, seed, turns_in_context, turns_dropped, folded?, …}`, `n64_est? {ttft_s, reply_s}`, `events`, `adapter?` (a turn generated under one) |
-| `chat_state` | sync | `session_id`, `include? ["last_prompt", "log", "transcript"]` | ChatState: `user_name`, `user_nick`, `bond {tier, affinity, trust, playfulness, wired_sync}`, `mood`, `boot`, `memory`, `episodes`, `tools`, `specials_emitted`, `transcript_tokens`, `config`, `next_card`, `adapter` (null on the base model), … |
+| `chat_open` | sync | `model`, `variant?`, `config?`, `temperature?`, `top_p?`, `seed?`, `adapter?`, `adapter_scale?`, `reserve?` (default true; false opens the conversation without reserving its KV cache) | `session_id`, `model_id`, `config`, `seq_len`, `beyond_seq_len`, `adapter?` |
+| `chat_send` | sync | `session_id`, `user`, `scripted_reply?`, `seed?` | Turn: `index`, `user`, `visible`, `raw`, `mood`, `card`, `stop`, `open` (its reply is being generated), `notice?`, `stats {ctx_used, ctx_cap, prompt_tokens, reused, fed, generated, shifts, gen_tps, seed, turns_in_context, turns_dropped, folded?, …}`, `n64_est? {ttft_s, reply_s}`, `events`, `adapter?` (a turn generated under one) |
+| `chat_state` | sync | `session_id` (left out: `model?`, `config?` for a conversation that has no session yet), `include? ["last_prompt", "log", "transcript", "panel"]`, `draft?` | ChatState: `user_name`, `user_nick`, `bond {tier, affinity, trust, playfulness, wired_sync}`, `mood`, `boot`, `memory`, `episodes`, `tools`, `specials_emitted`, `transcript_tokens`, `config`, `next_card`, `adapter` (null on the base model), … |
 | `chat_edit` | sync | `session_id`, `op`, `args?` | ChatState (and `turn` for `regenerate`) |
 | `chat_close` | sync | `session_id` | `closed` |
-| `job_status` | sync | `job_id`, `wait_ms?` (0–25000) | `job_id`, `op`, `state`, `progress {done, total, label}`, `elapsed_s`, `queued_s`, `partial?`, `result?`, `error?`, `out_dir?`, `mem_guard?`, `waiting_on?` (`"memory"`, with `waiting_bytes`, `shortfall_bytes`), `resource_refused?` |
+| `job_status` | sync | `job_id`, `wait_ms?` (0–25000) | `job_id`, `op`, `state`, `progress {done, total, label}`, `elapsed_s`, `queued_s`, `partial?` (with what the op says beside its rows so far: an eval's `best`), `result?`, `error?`, `out_dir?`, `mem_guard?`, `waiting_on?` (`"memory"`, with `waiting_bytes`, `shortfall_bytes`), `resource_refused?` |
 | `job_cancel` | sync | `job_id` | as `job_status` |
 | `jobs` | sync | none | `jobs [status without result]` |
 
 `chat_edit` ops: `undo`, `regenerate`, `clear_turns`, `new_boot`, `clear_memory`,
 `set_name {name}`, `set_nick {nick}`, `adjust_rel {aff?, trust?, play?, wired?}` (deltas),
-`set_rel {affinity?, trust?, playfulness?, wired_sync?}` (absolute), `set_mood {mood}`,
-`upsert_memory {kind, key?, text, importance?, valence?, pinned?}`, `forget {key}`,
+`set_rel {affinity?, trust?, playfulness?, wired_sync?}` (absolute), `set_mood {mood}` or
+`{step}` (so many places along the list of expressions, which wraps),
+`upsert_memory {kind, key?, text, importance?, valence?, pinned?}` or `{line}` (the entry
+as one line, `kind:key=text`), `forget {key}`,
 `delete_memory {index}`, `pin {index}`, `set_config {…}`, `set_sampling {temperature?,
 top_p?, seed?}`, `set_model {model, variant?}`, `set_adapter {adapter?, adapter_scale?}`
 (a path, or `null` for the base model; with only `adapter_scale` the adapter stays). Chat
@@ -127,7 +133,42 @@ let through with `resource_warning`, under the same override scopes: `mem_guard`
 call, the chat session's own policy, the connection's, the process's, the environment's,
 the settings' when the server reads any),
 and a refusal leaves the session and its cap as they were; lowering the cap releases the
-difference at once.
+difference at once. `set_model` to the model the session is on (another variant of it)
+keeps the reservation it has and asks for nothing; another model's cache is reserved
+before the old one is let go.
+
+What a chat view needs so that it computes nothing itself:
+
+- A generated turn publishes on `chat:<session_id>`: `changed`, `prime`, `primed`, `token`,
+  `text` (the visible reply so far, with what its tags did), `shift`, `done`. `chat_send`
+  takes `pace?` for its own turn (left out: as the session is set with `set_sampling
+  {pace}`); a paced reply is shown at the model's N64 speed, and cancelling the call stops
+  it and keeps what was shown.
+- More `chat_edit` ops: `script_reply {text}` (a reply the user supplies in place of the
+  last one; the answer has `replaced {turn}`), `delete_episode {index}`, `delete_tool
+  {key}`, `release` (gives the session's KV cache and its reservation back and keeps the
+  conversation; the next generated turn asks again), `set_sampling {temperature?, top_p?,
+  seed?, pace?}`. `undo` answers `undone {user}`.
+- `chat_flag` also takes `scope: "replaced"` on a live session, for the reply that
+  `script_reply` replaced: it needs `label: "bad"` and records the original as rejected
+  and the supplied reply as chosen.
+- A generated turn runs on the model as it is on disk then: a model that was exported
+  again since the session's last turn is loaded anew and the turn starts from an empty KV
+  cache.
+- `chat_state` without `session_id` answers for a conversation that is not open yet,
+  as `chat_open {model, config}` would open it (the arguments left out are filled from
+  this run's settings as that call's would be): the same fields, `session_id` and
+  `variant` null, no turns. Nothing is opened, no model is loaded, nothing is reserved,
+  and the result has no `provenance`.
+- `chat_open {reserve: false}` opens a session that holds no reservation until its first
+  generated turn (`panel.reserved_bytes` is 0), as one that was released: for a state
+  edit made before the first message.
+- `panel.new_boot {from, to, label}`: the boot `new_boot` would begin, with the row's
+  words. `panel.mood_index` of `moods_total` is what `set_mood {step}` moves.
+- On `chat:<session_id>`, the `text` event behind every `token` carries `queued`: how
+  many tokens are still waiting behind the pace now that this one is shown (0 for an
+  unpaced reply). It is on `text` because a paced `token` is written when it is
+  sampled and `text` when it is shown.
 
 Every op also takes **`mem_guard`** (`"enforce" | "warn" | "off"`): the memory-guard policy
 for that call, or, on a job op, for everything the job starts. See
@@ -203,6 +244,7 @@ an explicit path. The interpretability libraries take token IDs; their ops also 
 | `trace_dla` | sync | **`model`**, `text?` | `DlaSpec` / `DlaReport` | [trace.md](trace.md) |
 | `trace_attn` | sync | **`model`**, `text?` | `AttnSpec` / `AttnReport` | [trace.md](trace.md) |
 | `trace_patch` | job | **`model`**, `clean_text?`, `corrupt_text?`, **`spec`**, `out_dir?` | `PatchSpec` / `PatchReport` | [trace.md](trace.md) |
+| `trace_flow` | sync | **`model`**, `text?` | `FlowSpec` / `FlowReport` | [trace.md](trace.md) |
 | `neuron_find` | job | **`model`**, `docs?` / `texts?` / `datasets?`, `contrast_docs?` / `contrast_texts?`, `out_dir?` | `FindSpec` / `FindReport` | [steer.md](steer.md) |
 | `neuron_edit` | job | **`model`**, `doc_texts?`, `prompt_texts?`, `out_dir?` | `EditSpec` / `EditReport` | [steer.md](steer.md) |
 | `steer_fit` | sync | **`model`**, `pos_docs` / `pos_texts`, `neg_docs` / `neg_texts`, `out_path?` | `FitSpec` / the `SteerVector` | [steer.md](steer.md) |
@@ -346,9 +388,10 @@ this connection only, and a settings file written at an explicit path.
 
 | Op | Kind | Arguments | Result (main fields) |
 |---|---|---|---|
-| `settings_get` | sync | none | `mode` (`builtin` / `shared` / `profile`), `profile`, `file`, `sha256`, `write_allowed`, `session`, `profiles`, `problems`, `settings [{key, name, group, type, range, default, scope, tip, value, source, from, read, settable, saved?, env?, flag?, fills?}]`, each with what its `type` adds: `minimum`, `maximum`, `step` (a number), `choices` (a choice), `words`, `only` (a word or a whole number), `default_place` (a directory) |
-| `settings_set` | sync | **`values`** (setting key to value; `null` clears), `scope?` (`"session"`) | `scope`, `set`, `cleared`, `session` |
+| `settings_get` | sync | none | `mode` (`builtin` / `shared` / `profile`), `profile`, `file`, `sha256`, `write_allowed`, `session`, `profiles`, `profile_seed {count, keys}`, `problems`, `groups [{name, about}]`, `settings [{key, name, group, type, range, default, scope, tip, value, shown, source, from, read, settable, base, set, applies, order, saved?, setting?, env?, flag?, fills?}]`, each with what its `type` adds: `minimum`, `maximum`, `step` (a number), `choices` (a choice), `words`, `only` (a word or a whole number), `default_place` (a directory) |
+| `settings_set` | sync | **`values`** (setting key to value; `null` clears), `scope?` (`"session"`), `get?` | `scope`, `set`, `cleared`, `session`, `get?` (the answer of `settings_get` after the change, when asked for) |
 | `settings_write` | sync | **`path`**, `values?`, `profile?`, `extends?` (`builtin` / `shared`), `from?` (`"effective"`) | `path`, `sha256`, `created`, `written`, `removed`, `profile?`, `extends?` |
+| `settings_profile` | sync | **`op`** (`create` / `rename` / `delete` / `use` / `copy`), **`name`**, `to?`, `extends?` (`builtin` / `shared`), `from?` (`"effective"`) | as `settings_get` |
 
 - `settings_set` takes the settings a headless run reads. It refuses `memory.policy` and
   names `resources_policy`, so the memory guard keeps one path; it refuses
@@ -358,13 +401,168 @@ this connection only, and a settings file written at an explicit path.
   settings file and refuses anything else at that path. The settings file the TUI reads is
   refused unless the server was started with `--settings-write`.
 - Settings never change `tools/list`: the schemas and their defaults are the registry's.
+- What a settings list shows is in `settings_get`, so that no front end works it out:
+  per row `base` (the value a change starts from: the session's, else the file's, else
+  the default; not the value in force when the environment or a profile outranks the
+  file), `set` (whether a reset would take anything away), `applies` (who reads the
+  setting, as a sentence) and `order` (its override order, the most specific first);
+  `groups`, in order, with what each is for; `profile_seed`, the keys a profile made now
+  with `from: "effective"` would hold. Four rows report what the memory guard and the
+  context have in force (`memory.policy`, `memory.headroom_mb`, `memory.safety`,
+  `paths.models_root`): each has the setting's own row beside it under `setting {value,
+  shown, source, from, saved?}`.
 
-That is 75 operations: 18 from the first headless pass, 39 wrapped library tools, 6 for
-flag and capture, 5 for the governor, 4 for Cart-LoRA adapters and 3 for settings. A new op
-is one `OpDef` line in `ops::OPS`, and `tools/list` and the CLI's `--help` follow from it.
+- `settings_profile` works on this run's own settings file and needs the permission to
+  save: the user's own front end (the TUI, the web UI), or a server started with
+  `--settings-write`.
+- For the user's own front end `settings_get` also answers `interactive: true`,
+  `save_target` (the file a save goes to, or null), `effective` (the directories in force)
+  and `state` (what the app keeps between runs), and `settings_set` also takes `scope:
+  "saved"`, `from: "session"` with `keys` (save the session's values of those keys), and
+  `state`. A save merges into the file as it is and answers `saved {written}`; when it
+  cannot be made the answer has `not_saved` with the reason and the change stays in force
+  for the run. An MCP connection sees `interactive: false` and `save_target: null`, and
+  nothing it sets is saved unless the server was started with `--settings-write`.
+
+### Runs
+
+A run is a generation that outlives the call that started it: one prompt on one or more
+sides, in lockstep from one seed, streamed on the event topic `run:<run_id>` (see
+[Front end](#front-end)). `run_state` is the truth about it; the events are its deltas.
+
+| Op | Kind | Arguments | Result (main fields) |
+|---|---|---|---|
+| `prompts` | sync | `builtin?` (default true), `files?` | `prompts [{id, category, mode, text, source, tokens}]`, `files [{path, prompts}]` |
+| `run_plan` | sync | `slots?` (`[{model, quant?, top_k?, adapter?, adapter_scale?}]`), `defaults?` (`{quant?, top_k?}`), `start?` (`first-two` / `last-used`), `ask_first_mb?` (the ask-first budget of this plan, in place of the setting; `null`: none) | `slots`, `sides [{slot, model_id, display_name, variant, own, resolved}]`, `problems`, `ask_first?`, `preflight {verdict, assessment}` |
+| `run_start` | sync | **`sides`** (`[{model, variant?, adapter?, adapter_scale?}]`), **`prompt`**, `temperature?`, `top_p?`, `max_tokens?`, `seed?`, `stop?`, `chat?`, `system?`, `pace?`, `replace?` | `run_id`, `state`, `seed`, `prompt`, `prompt_tokens`, `sides [{side, model_id, variant, n64_tps}]` |
+| `run_retune` | sync | **`run_id`**, `variant?`, `pace?` | `run_id`, `variant`, `marker?`, `continued`, `generated` |
+| `run_stop` | sync | **`run_id`** | as `run_state` |
+| `run_state` | sync | `run_id?`, `tokens?` (default true), `compare?` (`{a?, b?}` or a boolean), `wait_ms?` | `run_id`, `state`, `seed`, `prompt`, `params`, `retuned`, `sides [{side, model_id, variant, prefix, text, tokens?, generated, pending, mac_tps, n64_tps, prime, stop_reason?, flagged?}]`, `compare?`, `flags`; without `run_id`: `runs` of the calling client |
+| `run_flag` | sync | **`run_id`**, **`ledger`**, `side?`, `label?` or `winner?`, `tags?`, `note?`, `rating?`, `corrected_reply?` | `report`, `flag_ids` |
+| `run_close` | sync | **`run_id`** | `run_id`, `closed` |
+
+A `token` event of `run:<run_id>` carries `pending`: how many tokens of its side are
+still waiting behind the pace at the moment it is shown (0 in an unpaced run). It is
+`sides[].pending` of `run_state` without the read.
+
+More of what the run operations answer: `run_plan` also returns `run_sides`, the sides
+exactly as `run_start` takes them, and `n64_tps` per side. `run_retune` changes what its
+`variant` names and leaves the rest as the run has it (a `variant` with only `top_k` keeps
+the precision); it also answers `dropped` (tokens that were sampled and never shown) and
+`pace`. `run_flag` also answers `run_id`. A `token` event also carries `mac_tps`, and a
+`state` event carries `error` when the run failed. A run says `finished` only after its
+worker has given its models and reservations back.
+
+### Front end
+
+What a front end is built from. Every call, run, chat and job publishes what it does on one
+ordered event stream of the process; `events` reads it. The topics are `call:<call_id>`,
+`run:<run_id>`, `chat:<session_id>`, `job:<job_id>`, `resources`, `settings` and `models`;
+a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell more than
+65,536 events behind) the state ops are read again.
+
+| Op | Kind | Arguments | Result (main fields) |
+|---|---|---|---|
+| `events` | sync | `after?`, `topics?`, `wait_ms?` (a long poll, up to 25000), `limit?` (1 to 1000, default 256) | `events [{seq, topic, kind, at_ms, data}]`, `cursor`, `gap? {from, to}` |
+| `describe` | sync | **`what`** (any of `actions`, `views`, `ops`, `groups`, `form`, `themes`, `tokens`, `columns`, `dialogs`, `about`), `op?`, `line?` (`{field, text}` or `{field, value}`, with `form`) | one key per item of `what` |
+| `result_view` | sync | `job_id?` or `result?` or `path?`, `op?`, `arguments?` | `schema`, `op?`, `summary {text?, fields, folded}`, `sections`, `actions [{id, label, op, arguments}]`, `result` |
+| `form_save` | sync | **`op`**, **`arguments`**, **`path`** | `path`, `bytes` |
+| `form_load` | sync | **`path`** | `op`, `arguments` |
+| `fs_list` | sync | `dir?`, `prefix?`, `hidden?` | `dir`, `exact`, `asked?`, `parent?`, `home`, `entries [{name, kind, bytes?}]`, `completion?`, `select?` |
+
+### Security, Cluster, Harness, Workflows, Scripting & Scheduler
+
+| Operation | Kind | Arguments | Returns |
+|---|---|---|---|
+| `auth_whoami` | sync | — | `principal`, `node` |
+| `auth_users` | sync | — | `count`, `users` |
+| `auth_user_upsert` | sync | **`username`**, `password?`, `role?`, `active?` | `user` |
+| `auth_user_delete` | sync | **`username`** | `username`, `deleted` |
+| `auth_keys` | sync | — | `count`, `keys` |
+| `auth_key_create` | sync | **`label`**, `role?`, `allow_ops?`, `deny_ops?`, `max_calls?`, `max_wall_ms?`, `expires_utc?` | `key`, `token`, `notice` |
+| `auth_key_revoke` | sync | **`id`** | `id`, `revoked` |
+| `audit_log` | sync | `limit?`, `principal?`, `op?`, `denied_only?` | `count`, `entries` |
+| `cluster_nodes` | sync | `refresh?` | `count`, `online`, `aggregate`, `nodes` |
+| `cluster_node_add` | sync | **`name`**, **`url`**, `token?`, `tags?`, `insecure_tls?`, `probe?` | `peer`, `snapshot?` |
+| `cluster_node_remove` | sync | **`node`** | `node`, `removed` |
+| `cluster_dispatch` | sync | `node?`, **`op`**, `arguments?`, `timeout_s?` | `requested_node`, `node`, `op`, `result` |
+| `cluster_broadcast` | sync | **`op`**, `arguments?`, `nodes?`, `timeout_s?` | `op`, `total`, `succeeded`, `failed`, `results` |
+| `harness_run` | sync | `name?`, `goal?`, `template?`, `model?`, `prompt?`, `positive_prompts?`, `negative_prompts?`, `approval_policy?`, `budget?`, `steps?`, `wait_ms?` | `run` |
+| `harness_status` | sync | **`run_id`**, `include_results?` | `run` |
+| `harness_list` | sync | — | `count`, `runs`, `templates` |
+| `harness_control` | sync | **`run_id`**, **`action`** | `run` |
+| `artifacts_list` | sync | `limit?`, `op?` | `count`, `artifacts` |
+| `artifact_read` | sync | **`id`** | `artifact` |
+| `workflow_validate` | sync | **`graph`** | `report` |
+| `workflow_run` | sync | `id?`, `graph?`, `inputs?`, `wait?` | `run` |
+| `workflow_status` | sync | **`run_id`** | `run` |
+| `workflow_save` | sync | **`graph`** | `workflow` |
+| `workflow_load` | sync | **`id`** | `workflow` |
+| `workflow_list` | sync | — | `count`, `workflows` |
+| `workflow_delete` | sync | **`id`** | `id`, `deleted` |
+| `data_transform` | sync | **`mode`**, `config?` | `mode`, `output` |
+| `prompt_template` | sync | **`template`**, `vars?`, `sweep_key?`, `sweep_values?` | `text`, `count`, `prompts` |
+| `batch_fanout` | sync | **`op`**, **`items`**, `item_arg?`, `base_arguments?`, `node?` | `op`, `total`, `succeeded`, `failed`, `results` |
+| `script_run` | sync | **`source`**, `kernel_id?`, `reset?`, `vars?` | `kernel_id`, `duration_ms`, `value`, `outputs`, `artifacts`, `variables` |
+| `script_compile` | sync | `source?`, `graph?`, `id?`, `name?` | `direction`, `workflow?`, `source?` |
+| `notebook_list` | sync | — | `count`, `notebooks`, `kernels` |
+| `notebook_save` | sync | **`notebook`** | `notebook` |
+| `notebook_load` | sync | **`id`** | `notebook` |
+| `schedule_create` | sync | **`name`**, `trigger?`, `delay_s?`, `every_s?`, `cron?`, **`target`**, `enabled?`, `max_runs?` | `schedule` |
+| `schedule_list` | sync | — | `count`, `schedules` |
+| `schedule_control` | sync | **`id`**, **`action`** | schedule or run log |
+
+- Streamable HTTP MCP is served at `POST /mcp` and `GET /mcp` by `tachibana serve` ([agent-harness.md](agent-harness.md)); `tools/list` includes safety `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), and `resources/list` / `resources/read` expose `tachibana://artifact/<id>` URIs.
+- `events` keeps nothing between calls: hand the `cursor` of one answer to the next call
+  as `after`. Left out, `after` means from now. A call of `events` publishes nothing itself.
+- `fs_list` lists the directory `dir` names, or the nearest one above a path that is no
+  directory: `exact` says which, `asked` is the path as it was read, and `select` the
+  entry that leads to it. A `prefix` gives `completion`, also an empty one (what every
+  entry shares).
+- `describe {what: ["form"], op}`: a `path` field says what it names (`path_kind`:
+  `file`, `dir` or `any`), and an argument that is the door's and not the operation's
+  (`wait_ms` of a job op) is marked `door: true`; `describe {what: ["ops"], op}` lists
+  the same names as `door_arguments`. An action row may carry its words for a browser
+  (`web.label`, `web.tip`): `help.quit` stops the server there.
+- The lists a form types as one line are read and written by the core: `describe {what:
+  ["form"], op, line: {field, text}}` answers `form.line {field, kind, value, text}`,
+  the list the line stands for (a list of numbers: `-4..4 step 2`; a weighted sum:
+  `row:1 - mean + 2*token:5`), and `line: {field, value}` the line for a list. `field`
+  is the field's path from the arguments (`spec.terms`). A line that cannot be read is
+  a usage error in the words a form shows.
+- `result_view`: a heatmap says whether its cells show words of their own or their
+  numbers (`labelled`).
+- On `job:<job_id>`, `state` carries `elapsed_s` once the job runs (0 on `running`, its
+  whole time on the state it ends in) and, when the job starts to wait for memory, what
+  its status says of the wait (`waiting_on`, `waiting_bytes`, `shortfall_bytes`);
+  `progress` and `partial` carry `elapsed_s` too. An `eval` job's `partial` also carries
+  `best {n64_ce?}`: the row a list marks among the rows so far, counted in the order
+  they arrived (the `index` of the `partial` events), which with `parallel_models`
+  above 1 is not the order of the result's rows, whose own `best` counts those.
+- A job publishes `state`, `loading`, `progress` and `partial` on `job:<job_id>`; a call
+  publishes `started`, `loading`, `progress`, `item` (the tokens of `generate`) and
+  `finished` on `call:<call_id>`, where the call id over MCP is the request id. `progress`
+  is coalesced: one event per label and per half percent of the total.
+
+That is 128 operations: 18 from the first headless pass, 40 wrapped library tools, 6 for
+flag and capture, 5 for the governor, 4 for Cart-LoRA adapters, 4 for settings, 8 for runs,
+6 for a front end, 8 for security and audit, 5 for cluster federation, 6 for the autonomous
+agent harness and artifacts, 10 for Lab DAG workflows and dataflow, and 8 for
+TachibanaScript, notebooks, and scheduled timers. A new op is one `OpDef` line in
+`ops::OPS`, and `tools/list` and the CLI's `--help` follow from it.
 
 `verify` is the `golden_check.json` comparison of `tests/parity.rs` as an operation
 (top-8 logit MAE < 1e-4, max error < 1e-3, identical argmax and top-5).
+
+`models` and `model_info` give every model a `tag` (its architecture, or `unsup`) and a
+`quant_line` (its quantisation in one line), as every front end prints them. `model_info
+{weights: false}` answers from the configuration alone: nothing is loaded or hashed, and
+`quant_summary`, `warnings`, `weights_sha256` and `weights_bytes` are null. `eval`'s result
+has `best` (the index of the best row per metric), which also rides on each `partial` event
+while the job runs. `result_view` takes `overlay` (more results to lay over the first, for
+a projection with a second site) and `drill {section, row, col}` (the opened section of a
+heat-map cell, returned after its parent), and names the schema that chose the renderer as
+`result_schema`.
 
 ### Every result
 
@@ -433,7 +631,7 @@ is in [resources-policy.md](resources-policy.md); in short:
   `memory.policy` and the saved one. `warn` runs and adds `resource_warning` to the result.
 - `resources` shows the books; `resources_preflight` asks without doing.
 - Beside models and sessions, the books hold what an op keeps while it runs: the traces of
-  `trace_lens`, `trace_dla`, `trace_attn` and `trace_patch` and the buffers of
+  `trace_lens`, `trace_dla`, `trace_attn`, `trace_patch` and `trace_flow` and the buffers of
   `latent_capture` (kind `capture`), a what-if weight set (`what_if`), and every loaded
   adapter (`adapter`). A capture that does not fit is refused like a load.
 

@@ -195,7 +195,7 @@ an answered turn, and a `turn` that does not exist or was refused by the compose
 ## Ops (CLI / MCP)
 
 Registered in `src/ops/flag_ops.rs` (see `docs/mcp.md`). Each is one library call; `source`
-is `"mcp"` or `"cli"`. Over MCP `ledger` is required, so nothing is written to a default
+is the front end the call came through: `"tui"`, `"web"`, `"mcp"` or `"cli"`. Over MCP `ledger` is required, so nothing is written to a default
 location; the CLI defaults it to `flag::default_dir(root)` (`<root>/flags`).
 
 | Op | Arguments | Result | Call |
@@ -235,7 +235,7 @@ force is marked (`● reply  ○ window  ○ conversation`), and a path too long
 given whole in the row's balloon. A flagged turn shows `flagged good` / `flagged bad` /
 `pair recorded` after its marks, and the mark that was set is bold; the State panel shows
 the ledger's record count and the good / bad count of the current conversation. Every
-action is a row of the action table (`src/tui/keymap.rs`), so the Flags menu, the status
+action is a row of the action table (`src/ui.rs`), so the Flags menu, the status
 row, the balloons and the key reference list it from one source. Flags, "Browse the
 ledger…" opens the Lab on `flags_list`. Under `cfg(test)` the
 ledger defaults to a directory under the system temp dir.

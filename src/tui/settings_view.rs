@@ -2,12 +2,24 @@
 //! setting with its value, what it applies to and where the value comes from, and a panel
 //! about the selected setting (under the list; a third column from 160 columns).
 //!
-//! Everything shown comes from the settings core (`tachibana::settings`): the rows from
-//! `DEFS`, a value from `Settings::row`, the words of a source and of a scope from their
-//! `label`. A change goes through one path (`App::settings_put`, then
-//! `App::settings_commit`): it is checked, stored, applied to the app at once, handed to
-//! the operations context, and saved to the save target of this run. Without a target
-//! nothing is written and the status line says so.
+//! The tab is a client of the bus. What it shows is what `settings_get` answers (`Got`:
+//! every row's value, where it comes from and what the file holds; the session's values;
+//! the profiles; where a save goes), read again when a `settings` event says something
+//! changed, and laid out with the definitions of the settings table
+//! (`tachibana::settings::DEFS`: a row's name, kind, range, steps and tip). A change is one
+//! call: `settings_set {values, scope: "saved"}` for a value (`null` for the built-in
+//! default, one call with every key of a group for "Reset this group"),
+//! `settings_profile` for the profile in use and for making, renaming and deleting one,
+//! `settings_set {state}` for the directory last browsed. The core checks, stores and
+//! saves; the answer says whether a file was written (`saved`) or why not (`not_saved`),
+//! and the status line repeats it. A directory is listed by `fs_list`. Nothing here
+//! writes a file or holds a copy of the settings.
+//!
+//! One thing reaches past the client: `Got::of` reads two things `settings_get` does not
+//! answer from the context directly (its doc says which). After a change the shell is
+//! told (`App::settings_changed`) and applies what changed; what a control of a view
+//! changes for the session the shell sends itself (`App::session_sync`), and the tab
+//! reads again when it is next shown (`App::settings_stale`).
 //!
 //! How the three regions of the shell are used (`mouse.rs` gives a click no position):
 //! `Hit::Setting(i)` is row `i` of `DEFS`, and the same variant with a part above the row
@@ -20,17 +32,18 @@
 use super::mouse::{Hit, Scroll, SettingsCmd, Tip};
 use super::theme::{fg, on, Role, ThemeId};
 use super::ui::{column_rule, fit, wrap_words};
-use super::{glyph, widgets, App, Focus, LineEdit};
+use super::{glyph, widgets, App, Focus, LineEdit, View};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::Frame;
-use serde_json::{json, Value};
-use std::cell::Cell;
+use serde_json::{json, Map, Value};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use tachibana::settings::{self, key, Def, Extends, Fill, Group, IntStep, Kind, Saved, Scope, Source, DEFS, GROUPS};
+use tachibana::bus::{self, Event};
+use tachibana::settings::{self, key, Def, Fill, Group, IntStep, Kind, Scope, DEFS, GROUPS};
 use unicode_width::UnicodeWidthStr;
 
 /// The groups of the settings table; the left column lists them, then About, then the
@@ -72,9 +85,9 @@ pub(super) enum Modal {
     Browse(Browser),
 }
 
-/// A list of one directory, to pick a directory (or, for a list of files, a file) from.
-/// It only reads. A variant of the lab's browser (`lab::Browser`), whose navigation is
-/// private to the lab: a candidate to merge with it.
+/// A list of one directory, to pick a directory (or, for a list of files, a file) from:
+/// what `fs_list` answered for it, and a cursor. A variant of the lab's browser
+/// (`lab::Browser`), whose navigation is private to the lab: a candidate to merge with it.
 pub(super) struct Browser {
     pub dir: PathBuf,
     /// The entries of `dir`, directories first, each with whether it is a directory.
@@ -84,37 +97,14 @@ pub(super) struct Browser {
     hidden: bool,
     /// Files are listed and picked (a list of files); otherwise directories only.
     files: bool,
-    /// Where `~` returns to.
-    home: PathBuf,
+    /// The directory above `dir`; none: there is none.
+    parent: Option<PathBuf>,
     error: Option<String>,
 }
 
 impl Browser {
-    /// Opens on the directory `text` names, else on the nearest directory above it that
-    /// exists (what was below it is selected), else on `home`.
-    fn open(text: &str, home: &Path, files: bool) -> Browser {
-        let mut b = Browser { dir: home.to_path_buf(), entries: Vec::new(), sel: 0, hidden: false, files, home: home.to_path_buf(), error: None };
-        let mut select: Option<String> = None;
-        let t = text.trim();
-        if !t.is_empty() {
-            let p = tachibana::registry::expand_home(t);
-            let p = if p.is_relative() { home.join(&p) } else { p };
-            let mut below: Option<&Path> = None;
-            for a in p.ancestors() {
-                if a.as_os_str().is_empty() {
-                    break;
-                }
-                if a.is_dir() {
-                    b.dir = a.to_path_buf();
-                    select = below.and_then(|c| c.file_name()).and_then(|n| n.to_str()).map(String::from);
-                    break;
-                }
-                below = Some(a);
-            }
-        }
-        b.hidden = select.as_deref().map(|n| n.starts_with('.')).unwrap_or(false);
-        b.read(select.as_deref());
-        b
+    fn new(files: bool) -> Browser {
+        Browser { dir: PathBuf::new(), entries: Vec::new(), sel: 0, hidden: false, files, parent: None, error: None }
     }
 
     /// Rows above the entries: "use this directory" (not for files) and `..`.
@@ -130,34 +120,37 @@ impl Browser {
         self.head() + self.entries.len()
     }
 
-    fn read(&mut self, select: Option<&str>) {
-        self.entries.clear();
-        self.error = None;
-        match std::fs::read_dir(&self.dir) {
-            Ok(rd) => {
-                for e in rd.filter_map(|e| e.ok()) {
-                    let Ok(name) = e.file_name().into_string() else { continue };
-                    let is_dir = e.path().is_dir();
-                    if (name.starts_with('.') && !self.hidden) || (!is_dir && !self.files) {
-                        continue;
-                    }
-                    self.entries.push((name, is_dir));
-                }
-                self.entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())).then_with(|| a.0.cmp(&b.0)));
+    /// Takes the answer of `fs_list`: the directory it listed, the one above it, whether
+    /// dotfiles are in the list, the entries (the files only for a list of files), and why
+    /// the list is empty when the directory could not be read. The cursor goes to the
+    /// entry `select` names, else to the one the op says the asked path leads to, else to
+    /// the first row.
+    fn take(&mut self, listed: anyhow::Result<Value>, select: Option<&str>) {
+        let files = self.files;
+        match listed {
+            Ok(v) => {
+                self.dir = PathBuf::from(v["dir"].as_str().unwrap_or_default());
+                self.parent = v["parent"].as_str().map(PathBuf::from);
+                self.hidden = v["hidden"].as_bool().unwrap_or(self.hidden);
+                self.error = v["error"].as_str().map(String::from);
+                self.entries = v["entries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| {
+                        let name = e["name"].as_str()?;
+                        let is_dir = e["kind"].as_str() == Some("dir");
+                        (is_dir || files).then(|| (name.to_string(), is_dir))
+                    })
+                    .collect();
+                let select = select.or_else(|| v["select"].as_str());
+                self.sel = select.and_then(|n| self.entries.iter().position(|e| e.0 == n)).map(|i| i + self.head()).unwrap_or(0);
             }
-            Err(e) => self.error = Some(format!("{e}")),
-        }
-        self.sel = select.and_then(|n| self.entries.iter().position(|e| e.0 == n)).map(|i| i + self.head()).unwrap_or(0);
-    }
-
-    fn up(&mut self) {
-        let from = self.dir.file_name().and_then(|n| n.to_str()).map(String::from);
-        if let Some(parent) = self.dir.parent().map(Path::to_path_buf) {
-            self.dir = parent;
-            if from.as_deref().map(|n| n.starts_with('.')).unwrap_or(false) {
-                self.hidden = true;
+            Err(e) => {
+                self.entries.clear();
+                self.error = Some(format!("{e:#}"));
+                self.sel = 0;
             }
-            self.read(from.as_deref());
         }
     }
 
@@ -217,7 +210,7 @@ pub struct SettingsUi {
     pub edit: LineEdit,
     /// Where a change is saved. `None`: nothing is written (tests, `--no-settings`).
     /// The strip's `saved to <file>` reads it (`App::strip_items`).
-    /// `App::settings_mirror` copies it from `App::settings`.
+    /// `App::settings_fields` copies it from what `settings_get` answered.
     pub save_to: Option<PathBuf>,
     /// The profile in use; empty: none. The strip's `profile <name>` reads it.
     pub profile_name: String,
@@ -229,6 +222,173 @@ pub struct SettingsUi {
     pub(super) modal: Option<Modal>,
     /// The popup was opened from the groups column and gives the keyboard back to it.
     back_to_groups: bool,
+    /// What `settings_get` answered last: everything the tab shows of the settings.
+    got: RefCell<Got>,
+    /// Whether `got` is up to date as far as the tab knows. False until the first read,
+    /// and after the shell says it took other settings (`App::settings_mirror`).
+    fresh: Cell<bool>,
+    /// The last event of the bus `got` already covers: a `settings` event up to it is of
+    /// a call the tab made itself and read the answer of.
+    seen: Cell<u64>,
+}
+
+// ---- what `settings_get` answered -----------------------------------------------------------
+
+/// The ids of a row's `source`, as `settings_get` gives them.
+const BUILTIN: &str = "builtin";
+const SAVED: &str = "saved";
+const ENVIRONMENT: &str = "environment";
+
+/// A row of `settings_get`, as far as the tab reads it.
+#[derive(Debug, Clone, Default)]
+struct RowView {
+    /// The value in force.
+    value: Value,
+    /// The same as every front end prints it.
+    shown: String,
+    /// Where it comes from: the id (`BUILTIN`, `SAVED`, ..) and the words ("comes from").
+    source: String,
+    from: String,
+    /// What the file holds, when something outranks it.
+    saved: Option<Value>,
+}
+
+impl RowView {
+    fn of(v: &Value) -> RowView {
+        let text = |name: &str| v[name].as_str().unwrap_or_default().to_string();
+        RowView { value: v["value"].clone(), shown: text("shown"), source: text("source"), from: text("from"), saved: v.get("saved").cloned() }
+    }
+
+    /// What the file holds for the setting: the value in force when that comes from the
+    /// file, else what the row gives as `saved`. None: nothing is stored.
+    fn own(&self) -> Option<&Value> {
+        if self.source == SAVED {
+            Some(&self.value)
+        } else {
+            self.saved.as_ref()
+        }
+    }
+}
+
+/// A profile of `settings_get`.
+#[derive(Debug, Clone)]
+struct ProfileView {
+    name: String,
+    /// It extends the saved settings (else the built-in defaults).
+    shared: bool,
+    values: Map<String, Value>,
+}
+
+/// The settings the op changes the row of: for these four it answers with what the
+/// governor and the context have in force (the guard's policy with its own scopes, the
+/// root this run opened), see `Got::of`.
+const RESOLVED: [&str; 4] = [key::MEM_POLICY, key::MEM_HEADROOM_MB, key::MEM_SAFETY, key::MODELS_ROOT];
+
+/// What `settings_get` answered, as the tab reads it.
+#[derive(Default)]
+struct Got {
+    /// One row per entry of `DEFS`, in its order.
+    rows: Vec<RowView>,
+    /// The values the session holds, by key.
+    session: Map<String, Value>,
+    profiles: Vec<ProfileView>,
+    /// The profile in use.
+    profile: Option<String>,
+    /// Where a save of this app goes.
+    save_target: Option<PathBuf>,
+    /// The settings file of this run, and whether it was read or written (it may not
+    /// exist yet).
+    file: Option<PathBuf>,
+    on_disk: bool,
+    /// How many values a profile made now would start with.
+    seed: usize,
+}
+
+impl Got {
+    /// Reads the answer of `settings_get` (or of `settings_profile`, which answers alike).
+    ///
+    /// GAP (the core, two reads of the context that are no call): the op does not answer
+    /// them, and the tab showed both before. (1) For the four settings of `RESOLVED` the
+    /// op's row is what the governor and the context have in force, not the setting's own
+    /// row (its value, where that comes from, what the file holds): the tab lists the
+    /// setting, and says what the guard has in force on a line of its own. (2) How many
+    /// values a new profile would start with ("starts with the 2 shared values set now"):
+    /// `settings_profile {create, from: "effective"}` says it only by making the profile.
+    fn of(app: &App, v: &Value) -> Got {
+        let listed = v["settings"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let rows = DEFS
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                if RESOLVED.contains(&d.key) {
+                    return app.ctx.read_settings(|s| s.row(d.key)).map(|r| RowView { shown: d.show(&r.value), source: r.source.id().to_string(), from: r.source.label(), value: r.value, saved: r.saved }).unwrap_or_default();
+                }
+                let is = |r: &&Value| r["key"].as_str() == Some(d.key);
+                listed.get(i).filter(is).or_else(|| listed.iter().find(is)).map(RowView::of).unwrap_or_default()
+            })
+            .collect();
+        let profiles = v["profiles"].as_array().into_iter().flatten().map(|p| ProfileView { name: p["name"].as_str().unwrap_or_default().to_string(), shared: p["extends"].as_str() == Some("shared"), values: p["values"].as_object().cloned().unwrap_or_default() }).collect();
+        let path = |name: &str| v[name].as_str().map(PathBuf::from);
+        Got {
+            rows,
+            session: v["session"].as_object().cloned().unwrap_or_default(),
+            profiles,
+            profile: v["profile"].as_str().map(String::from),
+            save_target: path("save_target"),
+            file: path("file"),
+            on_disk: v["sha256"].is_string(),
+            seed: app.ctx.read_settings(|s| s.snapshot().len()),
+        }
+    }
+
+    fn profile(&self, name: &str) -> Option<&ProfileView> {
+        self.profiles.iter().find(|p| p.name == name)
+    }
+
+    /// The profile at place `p` of the profiles list: `None` is `default`.
+    fn profile_at(&self, p: usize) -> Option<String> {
+        p.checked_sub(1).and_then(|i| self.profiles.get(i)).map(|p| p.name.clone())
+    }
+
+    /// The value a change of row `i` starts from: the session's value when a control of a
+    /// view set one, else what the file holds for the key (else the built-in default).
+    /// Not the value in force: when the environment or a profile outranks the file, a
+    /// step still moves the saved value. For the profile: the one in use.
+    fn base(&self, i: usize) -> Value {
+        let d = &DEFS[i];
+        if d.key == key::PROFILE {
+            return self.profile.as_ref().map(|p| json!(p)).unwrap_or(Value::Null);
+        }
+        match self.session.get(d.key) {
+            Some(v) => v.clone(),
+            None => self.rows.get(i).and_then(|r| r.own()).cloned().unwrap_or_else(|| d.default_value()),
+        }
+    }
+
+    /// Whether the file stores which profile the app uses.
+    fn profile_stored(&self) -> bool {
+        self.rows.iter().zip(DEFS).find(|(_, d)| d.key == key::PROFILE).map(|(r, _)| r.source == SAVED || r.saved.is_some()).unwrap_or(false)
+    }
+}
+
+/// Reads `settings_get` through the client into the tab's state. A call that fails
+/// leaves what was read before.
+fn read(app: &App) {
+    let ui = &app.settings_ui;
+    if let Ok(v) = app.client.call(None, "settings_get", json!({})) {
+        *ui.got.borrow_mut() = Got::of(app, &v);
+    }
+    ui.fresh.set(true);
+    ui.seen.set(app.ctx.bus.last_seq());
+}
+
+/// Brings what the tab shows up to date: `settings_get` is read when the tab does not
+/// know it is current (never read, or the shell said the settings moved:
+/// `App::settings_stale`). `draw` and every handler start with it.
+fn sync(app: &App) {
+    if !app.settings_ui.fresh.get() {
+        read(app);
+    }
 }
 
 // ---- what is listed ------------------------------------------------------------------------
@@ -328,8 +488,8 @@ enum LeftItem {
     Profile(usize),
 }
 
-fn left_items(app: &App, room: usize) -> Vec<LeftItem> {
-    let profiles = 1 + app.settings.profile_names().len();
+fn left_items(got: &Got, room: usize) -> Vec<LeftItem> {
+    let profiles = 1 + got.profiles.len();
     let mut v: Vec<LeftItem> = (0..=N).map(LeftItem::Group).collect();
     if N + 3 + profiles <= room {
         v.push(LeftItem::Blank);
@@ -475,6 +635,15 @@ fn shown(d: &Def, v: &Value) -> String {
     }
 }
 
+/// The value in force of a row as the list shows it: a switch with its lamp, the rest
+/// as the row prints it.
+fn shown_row(d: &Def, row: &RowView) -> String {
+    match (d.kind, &row.value) {
+        (Kind::Bool, Value::Bool(_)) => shown(d, &row.value),
+        _ => one_line(&row.shown),
+    }
+}
+
 /// The role of a value: FP32 and N64-QAT have their own, a switch that is off is muted.
 fn value_role(d: &Def, v: &Value) -> Role {
     match (d.key, v.as_str(), v.as_bool()) {
@@ -501,10 +670,11 @@ pub(super) fn raw_text(d: &Def, v: &Value) -> String {
 /// Who holds a value in force that is not the stored one, for the status line and the
 /// panel. The built-in default can only be that under a profile that extends the built-in
 /// defaults: such a profile does not read the saved shared values.
-fn held_by(src: &Source) -> String {
-    match src {
-        Source::BuiltIn => "the profile in use (it extends the built-in defaults)".to_string(),
-        other => other.label(),
+fn held_by(row: &RowView) -> String {
+    if row.source == BUILTIN {
+        "the profile in use (it extends the built-in defaults)".to_string()
+    } else {
+        row.from.clone()
     }
 }
 
@@ -550,19 +720,22 @@ pub(super) fn draw(f: &mut Frame, app: &App, body: Rect) {
     if body.width < 50 || body.height < 6 {
         return;
     }
+    // what the frame shows is what `settings_get` answers now
+    sync(app);
+    let got = app.settings_ui.got.borrow();
     let g = geo(body);
     column_rule(f, g.rule, body);
     if let Some(x) = g.side {
         column_rule(f, x, body);
     }
-    draw_left(f, app, &g);
-    draw_list(f, app, &g);
-    draw_detail(f, app, &g);
+    draw_left(f, app, &got, &g);
+    draw_list(f, app, &got, &g);
+    draw_detail(f, app, &got, &g);
     join_rules(f, g.rule, body);
     if let Some(x) = g.side {
         join_rules(f, x, body);
     }
-    draw_modal(f, app, body);
+    draw_modal(f, app, &got, body);
 }
 
 /// Where header rules meet a column rule from one side or from both, the crossing is
@@ -587,12 +760,7 @@ fn join_rules(f: &mut Frame, x: u16, body: Rect) {
     }
 }
 
-/// The profile at place `p` of the profiles list: `None` is `default`.
-fn profile_at(app: &App, p: usize) -> Option<String> {
-    p.checked_sub(1).and_then(|i| app.settings.profile_names().get(i).cloned())
-}
-
-fn draw_left(f: &mut Frame, app: &App, g: &Geo) {
+fn draw_left(f: &mut Frame, app: &App, got: &Got, g: &Geo) {
     let ui = &app.settings_ui;
     let r = g.left;
     let focused = app.focus == Focus::Normal;
@@ -601,11 +769,11 @@ fn draw_left(f: &mut Frame, app: &App, g: &Geo) {
     let filter: Vec<Span<'static>> = if ui.filter.is_empty() { Vec::new() } else { vec![Span::styled(format!("{}{}", ui.filter, glyph::CURSOR), fg(if focused { Role::Focus } else { Role::Muted }))] };
     widgets::title_in(f, r.x, r.y, r.width - 1, "Settings", &filter, focused);
     let room = r.height.saturating_sub(1) as usize;
-    let items = left_items(app, room);
+    let items = left_items(got, room);
     let at = items.iter().position(|it| matches!(it, LeftItem::Group(n) if *n == ui.group) || matches!(it, LeftItem::Profile(p) if N + 1 + p == ui.group)).unwrap_or(0);
     let first = window(at, items.len(), room);
     let vis = visible(&ui.filter);
-    let in_use = app.settings.profile_name().map(str::to_string);
+    let in_use = got.profile.clone();
     let mut regions: Vec<(Rect, Hit, Option<Hit>, Tip)> = Vec::new();
     for (n, item) in items.iter().enumerate().skip(first).take(room) {
         let y = r.y + 1 + (n - first) as u16;
@@ -639,7 +807,7 @@ fn draw_left(f: &mut Frame, app: &App, g: &Geo) {
                 regions.push((row, Hit::SettingGroup(i), None, Tip::Text(words)));
             }
             LeftItem::Profile(p) => {
-                let name = profile_at(app, p);
+                let name = got.profile_at(p);
                 let used = name == in_use;
                 let cx = put(f, r.x + 2, y, if used { glyph::ON } else { glyph::OFF }, st(if used { Role::Text } else { Role::Muted }), end);
                 let label = name.clone().unwrap_or_else(|| "default".to_string());
@@ -716,7 +884,7 @@ fn resolve_scroll(ui: &SettingsUi, items: &[Item], h: usize) -> usize {
     first
 }
 
-fn draw_list(f: &mut Frame, app: &App, g: &Geo) {
+fn draw_list(f: &mut Frame, app: &App, got: &Got, g: &Geo) {
     let ui = &app.settings_ui;
     let r = g.list;
     let focused = matches!(app.focus, Focus::Settings) || (app.focus == Focus::SettingsEdit && matches!(ui.modal, Some(Modal::Value)));
@@ -770,7 +938,7 @@ fn draw_list(f: &mut Frame, app: &App, g: &Geo) {
             }
             Item::Row(i) => {
                 let d = &DEFS[i];
-                let Some(row) = app.settings.row(d.key) else { continue };
+                let Some(row) = got.rows.get(i) else { continue };
                 let cursor = i == ui.sel;
                 let bg = if !cursor {
                     Role::Surface
@@ -796,7 +964,7 @@ fn draw_list(f: &mut Frame, app: &App, g: &Geo) {
                 // two blanks before the next column
                 let v_end = (vx + cw.value).saturating_sub(2).min(end);
                 let arrows = cursor && focused && steps(d) && d.kind != Kind::Bool;
-                let text = shown(d, &row.value);
+                let text = shown_row(d, row);
                 let room = (v_end.saturating_sub(vx) as usize).saturating_sub(if arrows { 2 } else { 0 });
                 let mut cx = put(f, vx, y, &clip(&text, room), st(value_role(d, &row.value)), v_end);
                 // what the file holds, when something outranks it
@@ -809,7 +977,7 @@ fn draw_list(f: &mut Frame, app: &App, g: &Geo) {
                 regions.push((Rect { x: vx, y, width: v_end.saturating_sub(vx), height: 1 }, Hit::Setting(P_VALUE + i), None));
                 if arrows {
                     // an arrow that leads nowhere is faint
-                    let base = app.settings_base(d);
+                    let base = got.base(i);
                     let at_end = |dir: i32| d.key != key::PROFILE && d.step(&base, dir) == base;
                     put(f, vx - 2, y, glyph::BACK, st(if at_end(-1) { Role::Faint } else { Role::Focus }), end);
                     regions.push((Rect { x: vx - 2, y, width: 2, height: 1 }, Hit::Setting(P_BACK + i), None));
@@ -819,8 +987,7 @@ fn draw_list(f: &mut Frame, app: &App, g: &Geo) {
                 if cw.applies > 0 {
                     put(f, ax, y, &clip(d.scope.label(), cw.applies.saturating_sub(1) as usize), st(Role::Muted), end);
                 }
-                let from = row.source.label();
-                put(f, fx, y, &clip(&from, (cw.from as usize).min(end.saturating_sub(fx) as usize)), st(if row.source == Source::BuiltIn { Role::Muted } else { Role::Text }), end);
+                put(f, fx, y, &clip(&row.from, (cw.from as usize).min(end.saturating_sub(fx) as usize)), st(if row.source == BUILTIN { Role::Muted } else { Role::Text }), end);
             }
         }
     }
@@ -886,7 +1053,7 @@ struct Rows {
 
 /// The range of a setting in the words of the tab (the labels a person types, where the
 /// settings table's own `range_text` speaks of stored values).
-fn range_words(app: &App, d: &Def) -> String {
+fn range_words(got: &Got, d: &Def) -> String {
     let num = |x: f64| json!(x).to_string().trim_end_matches(".0").to_string();
     let words = |cs: &[settings::Choice]| cs.iter().map(|c| c.label).collect::<Vec<_>>().join(", ");
     match d.kind {
@@ -903,7 +1070,7 @@ fn range_words(app: &App, d: &Def) -> String {
         Kind::Paths => "files, with a comma between two".into(),
         Kind::Sort => "run order, or a column and a direction: ce asc".into(),
         Kind::ProfileName => {
-            let names = app.settings.profile_names();
+            let names: Vec<&str> = got.profiles.iter().map(|p| p.name.as_str()).collect();
             if names.is_empty() {
                 "none: there is no profile yet".into()
             } else {
@@ -936,24 +1103,24 @@ fn order_words(app: &App, d: &Def) -> String {
     v.join(", ")
 }
 
-fn detail(app: &App, w: usize, side: bool, tip_lines: usize, value_room: usize, applies_first: bool) -> Option<Detail> {
+fn detail(app: &App, got: &Got, w: usize, side: bool, tip_lines: usize, value_room: usize, applies_first: bool) -> Option<Detail> {
     let ui = &app.settings_ui;
     let text = fg(Role::Text);
     let muted = fg(Role::Muted);
     // in the groups column, on a profile: what that profile is
     if app.focus == Focus::Normal && ui.group > N {
         let p = ui.group - N - 1;
-        let in_use = app.settings.profile_name().map(str::to_string);
+        let in_use = got.profile.clone();
         let mut lines = Rows::default();
-        let Some(name) = profile_at(app, p) else {
+        let Some(name) = got.profile_at(p) else {
             lines.lines.extend(wrap_words(&[("The saved settings as they are, with no profile laid over them.".to_string(), text)], w));
             labelled(&mut lines, "in use", &[(if in_use.is_none() { "yes" } else { "no" }.to_string(), text)], w);
             return Some(Detail { name: "Default".into(), meta: "no profile".into(), right: String::new(), lines: lines.lines, starts: lines.starts });
         };
-        let prof = app.settings.profile(&name)?;
+        let prof = got.profile(&name)?;
         lines.lines.extend(wrap_words(&[("A named set of overrides: the values it sets hold while it is in use.".to_string(), text)], w));
         labelled(&mut lines, "in use", &[(if in_use.as_deref() == Some(name.as_str()) { "yes" } else { "no" }.to_string(), text)], w);
-        labelled(&mut lines, "extends", &[(if prof.extends == Extends::Shared { "the saved settings: a value it does not set comes from them" } else { "the built-in defaults: a shared value it does not set is the built-in" }.to_string(), text)], w);
+        labelled(&mut lines, "extends", &[(if prof.shared { "the saved settings: a value it does not set comes from them" } else { "the built-in defaults: a shared value it does not set is the built-in" }.to_string(), text)], w);
         let mut segs: Vec<(String, Style)> = Vec::new();
         // in the order of the list
         for d in DEFS {
@@ -975,7 +1142,7 @@ fn detail(app: &App, w: usize, side: bool, tip_lines: usize, value_room: usize, 
         return None;
     }
     let d = &DEFS[ui.sel];
-    let row = app.settings.row(d.key)?;
+    let row = got.rows.get(ui.sel)?;
     let mut lines = Rows::default();
     // what it is; a theme also says what it looks like
     let mut tip = d.tip.to_string();
@@ -997,14 +1164,14 @@ fn detail(app: &App, w: usize, side: bool, tip_lines: usize, value_room: usize, 
     }
     lines.lines.extend(tip);
     // what is in force, when it is not what the file holds
-    let own = app.settings.saved_value(d.key).cloned().unwrap_or_else(|| d.default_value());
-    if d.key != key::PROFILE && (!matches!(row.source, Source::Saved | Source::BuiltIn) || row.value != own) {
-        let env = if row.source == Source::Environment && !d.env.is_empty() { format!(" ({})", d.env.join(", ")) } else { String::new() };
-        let from = if row.source == Source::BuiltIn { "the built-in: the profile in use extends the built-in defaults".to_string() } else { format!("from {}{env}", row.source.label()) };
-        labelled(&mut lines, "in force", &[(format!("{} {from}; the saved value is {}", one_line(&d.show(&row.value)), one_line(&d.show(&own))), text)], w);
-    } else if shown(d, &row.value).width() > value_room {
+    let own = row.own().cloned().unwrap_or_else(|| d.default_value());
+    if d.key != key::PROFILE && (!matches!(row.source.as_str(), SAVED | BUILTIN) || row.value != own) {
+        let env = if row.source == ENVIRONMENT && !d.env.is_empty() { format!(" ({})", d.env.join(", ")) } else { String::new() };
+        let from = if row.source == BUILTIN { "the built-in: the profile in use extends the built-in defaults".to_string() } else { format!("from {}{env}", row.from) };
+        labelled(&mut lines, "in force", &[(format!("{} {from}; the saved value is {}", one_line(&row.shown), one_line(&d.show(&own))), text)], w);
+    } else if shown_row(d, row).width() > value_room {
         // the list had to cut it
-        labelled(&mut lines, "value", &[(one_line(&d.show(&row.value)), text)], w);
+        labelled(&mut lines, "value", &[(one_line(&row.shown), text)], w);
     }
     if d.key == key::MEM_POLICY {
         // the guard has links of its own above the settings: this session, until exit
@@ -1044,7 +1211,7 @@ fn detail(app: &App, w: usize, side: bool, tip_lines: usize, value_room: usize, 
         };
         ("choices", shown)
     } else {
-        ("range", wrap_words(&[(range_words(app, d), text)], w.saturating_sub(LABEL_W).max(8)))
+        ("range", wrap_words(&[(range_words(got, d), text)], w.saturating_sub(LABEL_W).max(8)))
     };
     let beside = format!("   built-in default  {default}");
     let mut default_row = true;
@@ -1095,7 +1262,7 @@ fn detail(app: &App, w: usize, side: bool, tip_lines: usize, value_room: usize, 
     Some(Detail { name: d.name.to_string(), meta: d.key.to_string(), right: format!("setting {nth} of {}", in_group.len()), lines: lines.lines, starts: lines.starts })
 }
 
-fn draw_detail(f: &mut Frame, app: &App, g: &Geo) {
+fn draw_detail(f: &mut Frame, app: &App, got: &Got, g: &Geo) {
     let r = g.detail;
     if r.height == 0 || r.width < 12 {
         return;
@@ -1106,7 +1273,7 @@ fn draw_detail(f: &mut Frame, app: &App, g: &Geo) {
     let list_w = (g.list.right() - 1).saturating_sub(g.list.x + 2);
     let cw = col_widths(list_w);
     let value_room = cw.value.saturating_sub(4) as usize;
-    let found = detail(app, w as usize, g.side.is_some(), if g.side.is_some() { usize::MAX } else if r.height > 6 { 3 } else { 2 }, value_room, cw.applies == 0);
+    let found = detail(app, got, w as usize, g.side.is_some(), if g.side.is_some() { usize::MAX } else if r.height > 6 { 3 } else { 2 }, value_room, cw.applies == 0);
     let muted = fg(Role::Muted);
     if g.side.is_some() {
         let Some(d) = found else { return };
@@ -1129,7 +1296,7 @@ fn draw_detail(f: &mut Frame, app: &App, g: &Geo) {
 
 /// The popup that is open, over the body: the prompt for a profile's name, the question
 /// before a profile is deleted, the directory browser. (A value is typed in its row.)
-fn draw_modal(f: &mut Frame, app: &App, body: Rect) {
+fn draw_modal(f: &mut Frame, app: &App, got: &Got, body: Rect) {
     let ui = &app.settings_ui;
     if app.focus != Focus::SettingsEdit {
         return;
@@ -1145,8 +1312,7 @@ fn draw_modal(f: &mut Frame, app: &App, body: Rect) {
             let (title, note) = match modal {
                 Modal::RenameProfile(from) => ("Rename profile".to_string(), format!("another name for {from}")),
                 _ => {
-                    let n = app.settings_snapshot().len();
-                    let note = match n {
+                    let note = match got.seed {
                         0 => "starts empty: nothing is set over the built-in defaults".to_string(),
                         n => format!("starts with the {} set now", count(n, "shared value")),
                     };
@@ -1166,7 +1332,7 @@ fn draw_modal(f: &mut Frame, app: &App, body: Rect) {
         }
         Modal::DeleteProfile(name, at) => {
             let tw = widgets::dialog_text_width(body) as usize;
-            let n = app.settings.profile(name).map(|p| p.values.len()).unwrap_or(0);
+            let n = got.profile(name).map(|p| p.values.len()).unwrap_or(0);
             let mut lines = wrap_words(&[(format!("Delete the profile {name}?"), raised(Role::Text).add_modifier(Modifier::BOLD))], tw);
             lines.extend(wrap_words(&[(format!("It sets {}. The saved settings stay as they are.", count(n, "value")), raised(Role::Muted))], tw));
             let choices = [widgets::Choice { key: "1".into(), label: format!("Delete {name}"), on: *at == 0 }, widgets::Choice { key: "Esc".into(), label: "Cancel".into(), on: *at == 1 }];
@@ -1200,7 +1366,7 @@ fn draw_modal(f: &mut Frame, app: &App, body: Rect) {
                     let bg = if cursor { Role::Sel } else { Role::Raised };
                     let (label, role) = match b.row(i) {
                         BrowseRow::Here => ("use this directory".to_string(), Role::Text),
-                        BrowseRow::Up if b.dir.parent().is_some() => ("../".to_string(), Role::Muted),
+                        BrowseRow::Up if b.parent.is_some() => ("../".to_string(), Role::Muted),
                         BrowseRow::Up => ("no directory above".to_string(), Role::Faint),
                         BrowseRow::Dir(p) => (format!("{}/", p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()), Role::Text),
                         BrowseRow::File(p) => (p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), Role::Muted),
@@ -1228,15 +1394,52 @@ fn draw_modal(f: &mut Frame, app: &App, body: Rect) {
 // ---- keys, clicks, commands ----------------------------------------------------------------
 
 impl App {
-    /// Copies what the strip and the tab's info line read from the settings of this run
-    /// (the save target, the profile in use), and drops a popup that no longer has the
-    /// keyboard. Every handler of this file starts with it, and the shell calls it once
-    /// when it takes the settings (`App::use_settings`), so that the first frame of the tab
-    /// already names the file.
+    /// SEAM (the shell calls it for every event of the bus that is not the echo of a
+    /// settings call of the app itself, once per pass of the event loop). The tab's own:
+    /// `changed` on the topic `settings` (another client of the same context saved
+    /// something or set a value for the session), and a gap (events were lost).
+    /// `settings_get` is read again. True when the tab is in front: the frame is then
+    /// drawn again. (The shell applies the change itself: `App::settings_heard`.)
+    pub(super) fn settings_event(&mut self, ev: &Event) -> bool {
+        if !(ev.is_gap() || (ev.topic == bus::TOPIC_SETTINGS && ev.seq > self.settings_ui.seen.get())) {
+            return false;
+        }
+        read(self);
+        self.settings_fields();
+        self.view == View::Settings
+    }
+
+    /// SEAM (the shell calls it once when it takes the settings of this run,
+    /// `App::use_settings`, so that the first frame of the tab already names the file):
+    /// the context has other settings now, whatever the tab read before.
     pub(super) fn settings_mirror(&mut self) {
+        self.settings_ui.fresh.set(false);
+        self.settings_sync();
+    }
+
+    /// SEAM (the shell calls it after a settings call of its own: a control of a view set
+    /// a session value, "Save these as my defaults", "Back to my defaults"). What the tab
+    /// read is no longer current: it reads again when it is next drawn or used.
+    pub(super) fn settings_stale(&self) {
+        self.settings_ui.fresh.set(false);
+    }
+
+    /// Every handler of this file starts with it: what the tab shows is brought up to
+    /// date (`sync`), and so is what the shell reads of it.
+    fn settings_sync(&mut self) {
+        sync(self);
+        self.settings_fields();
+    }
+
+    /// Copies what the strip and the tab's info line read (the save target, the profile
+    /// in use) from what `settings_get` answered, and drops a popup that no longer has
+    /// the keyboard.
+    fn settings_fields(&mut self) {
         let ui = &mut self.settings_ui;
-        ui.save_to = self.settings.save_to.clone();
-        ui.profile_name = self.settings.profile_name().unwrap_or_default().to_string();
+        let got = ui.got.borrow();
+        ui.save_to = got.save_target.clone();
+        ui.profile_name = got.profile.clone().unwrap_or_default();
+        drop(got);
         if self.focus != Focus::SettingsEdit {
             ui.modal = None;
         }
@@ -1244,7 +1447,7 @@ impl App {
 
     /// How many lines the left column has: the groups, About, `default`, the profiles.
     fn settings_left_len(&self) -> usize {
-        N + 2 + self.settings.profile_names().len()
+        N + 2 + self.settings_ui.got.borrow().profiles.len()
     }
 
     /// Moves the left cursor. On a group (or About) the list goes there: the group's
@@ -1293,25 +1496,28 @@ impl App {
         self.status = if ui.filter.trim().is_empty() { "every setting is listed again".to_string() } else { format!("{} of {} settings have {:?} in their name", vis.len(), DEFS.len(), ui.filter.trim()) };
     }
 
-    /// The value a change starts from: what the file holds for the key (else the built-in
-    /// default), or the session's value when a control of a view set one. Not the value
-    /// in force: when the environment or a profile outranks the file, a step still moves
-    /// the saved value.
-    pub(super) fn settings_base(&self, d: &Def) -> Value {
-        if d.key == key::PROFILE {
-            return self.settings.get(d.key);
-        }
-        match self.settings.session_values().get(d.key) {
-            Some(v) => v.clone(),
-            None => self.settings.saved_value(d.key).cloned().unwrap_or_else(|| d.default_value()),
-        }
+    /// The value a change of row `i` starts from (`Got::base`).
+    fn settings_base(&self, i: usize) -> Value {
+        self.settings_ui.got.borrow().base(i)
     }
 
-    /// The one way a value is changed: checked, stored, applied, saved. A value that is
-    /// what the file already holds changes nothing and writes nothing. True when the
-    /// value was taken (also when it was the same).
+    /// The call that stores a value: `settings_set {values, scope: "saved"}`; the profile
+    /// the app uses is `settings_profile {op: "use"}` (no profile: the setting, `null`).
+    fn settings_send(&self, d: &Def, v: &Value) -> anyhow::Result<Value> {
+        if d.key == key::PROFILE && !v.is_null() {
+            return self.client.call(None, "settings_profile", json!({"op": "use", "name": v}));
+        }
+        let values: Map<String, Value> = [(d.key.to_string(), v.clone())].into_iter().collect();
+        self.client.call(None, "settings_set", json!({"values": values, "scope": "saved"}))
+    }
+
+    /// The one way a value is changed: the core checks, stores and saves it
+    /// (`settings_send`), the app follows. A value that is what the file already holds
+    /// changes nothing and no call is made. True when the value was taken (also when it
+    /// was the same).
     pub(super) fn settings_put(&mut self, i: usize, value: Value) -> bool {
         let d = &DEFS[i];
+        // (the definition's own check: the value in its stored form, to compare)
         let v = match d.check(&value) {
             Ok(v) => v,
             Err(e) => {
@@ -1319,62 +1525,81 @@ impl App {
                 return false;
             }
         };
-        let same = if d.key == key::PROFILE {
-            let stored = self.settings.state("profile").map(|s| !s.is_null()).unwrap_or(false);
-            self.settings.profile_name() == v.as_str() && if v.is_null() { !stored } else { self.settings.source(d.key) == Source::Saved }
-        } else {
-            !self.settings.session_values().contains_key(d.key) && self.settings_base(d) == v
+        let same = {
+            let got = self.settings_ui.got.borrow();
+            if d.key == key::PROFILE {
+                got.profile.as_deref() == v.as_str() && if v.is_null() { !got.profile_stored() } else { got.rows.get(i).map(|r| r.source == SAVED).unwrap_or(false) }
+            } else {
+                !got.session.contains_key(d.key) && got.base(i) == v
+            }
         };
         if same {
             self.status = format!("{} is unchanged: {}", d.name, one_line(&d.show(&v)));
             return true;
         }
-        if let Err(e) = self.settings.set(d.key, v.clone()) {
-            self.status = format!("settings: {e}");
-            return false;
-        }
-        // the shell applies a setting only when its value differs from what it applied
-        // last, and a control of a view may have moved since (a session value, which the
-        // `set` above dropped): this one is applied whatever the shell remembers
-        self.applied.remove(d.key);
-        self.apply_settings();
+        let mut answer = match self.settings_send(d, &v) {
+            Ok(a) => a,
+            Err(e) => {
+                self.status = format!("settings: {e:#}");
+                return false;
+            }
+        };
+        self.settings_took(&[d.key]);
         // a control of a view may hold a value more coarsely than the table (the
         // temperature to one decimal): what is stored is what the app can hold, or the
         // difference would come back as a session value
         let mut stored = v;
-        if self.settings.source(d.key) == Source::Saved {
+        if self.settings_ui.got.borrow().rows.get(i).map(|r| r.source == SAVED).unwrap_or(false) {
             if let Some((_, held)) = self.session_values().into_iter().find(|(k, _)| *k == d.key) {
                 let differ = match (held.as_f64(), stored.as_f64()) {
                     (Some(a), Some(b)) => (a - b).abs() >= 1e-6,
                     _ => held != stored,
                 };
-                if differ && self.settings.set(d.key, held.clone()).is_ok() {
-                    stored = d.check(&held).unwrap_or(held);
+                if differ {
+                    if let Ok(a) = self.settings_send(d, &held) {
+                        answer = a;
+                        stored = d.check(&held).unwrap_or(held);
+                        self.settings_took(&[d.key]);
+                    }
                 }
             }
         }
-        self.settings_commit(&[d.key], format!("{} = {}", d.name, one_line(&d.show(&stored))));
+        self.settings_say(&[d.key], format!("{} = {}", d.name, one_line(&d.show(&stored))), &answer);
         true
     }
 
-    /// After the settings changed: the app follows, the operations context gets its
-    /// copy, and the file is written when this run has one. `keys` is what changed, for
-    /// the tab's count; `what` is said on the status line.
-    fn settings_commit(&mut self, keys: &[&str], what: String) {
-        self.apply_settings();
-        self.ctx.set_settings(self.settings.clone());
+    /// After a call changed the settings: the app follows and the tab reads them again.
+    fn settings_took(&mut self, keys: &[&str]) {
+        self.settings_changed(keys);
+        read(self);
+    }
+
+    /// After a call changed the settings (`settings_took`), and what the status line says
+    /// of it (`settings_say`).
+    fn settings_done(&mut self, keys: &[&str], what: String, answer: &Value) {
+        self.settings_took(keys);
+        self.settings_say(keys, what, answer);
+    }
+
+    /// The status line after a change, as the answer of the call says it: `saved` (the
+    /// file was written, or already said it) or `not_saved` with the reason. `keys` is
+    /// what changed, for the tab's count; `what` is said on the status line.
+    fn settings_say(&mut self, keys: &[&str], what: String, answer: &Value) {
         // what is in force when it is not the value that was just stored
         let note = match keys {
-            [k] if *k != key::PROFILE => match settings::def(k).map(|d| (d, self.settings.lookup(k))) {
-                Some((d, (v, src))) if v != self.settings.saved_value(k).cloned().unwrap_or_else(|| d.default_value()) => format!("; {} keeps {} in force", held_by(&src), one_line(&d.show(&v))),
-                _ => String::new(),
-            },
+            [k] if *k != key::PROFILE => {
+                let got = self.settings_ui.got.borrow();
+                match DEFS.iter().position(|d| d.key == *k).and_then(|i| got.rows.get(i).map(|r| (&DEFS[i], r))) {
+                    Some((d, r)) if r.value != r.own().cloned().unwrap_or_else(|| d.default_value()) => format!("; {} keeps {} in force", held_by(r), one_line(&r.shown)),
+                    _ => String::new(),
+                }
+            }
             _ => String::new(),
         };
         // the memory readout and the panel read the guard's last snapshot
         self.mem_refresh();
-        self.status = match self.settings.save() {
-            Ok(Saved::Written(_)) => {
+        self.status = match (answer.get("saved"), answer["not_saved"].as_str()) {
+            (Some(_), _) => {
                 for k in keys {
                     if self.settings_ui.changed_keys.insert(k.to_string()) {
                         self.settings_ui.changed += 1;
@@ -1382,22 +1607,26 @@ impl App {
                 }
                 format!("saved: {what}{note}")
             }
-            Ok(Saved::NoTarget) => format!("{}; {what} holds until the app exits{note}", settings::NOT_SAVED),
-            Err(e) => format!("failed: the settings were not saved: {e:#}"),
+            (None, Some(why)) if settings::NOT_SAVED.ends_with(why) => format!("{}; {what} holds until the app exits{note}", settings::NOT_SAVED),
+            (None, Some(why)) => format!("failed: the settings were not saved: {why}"),
+            (None, None) => format!("{what}{note}"),
         };
-        self.settings_mirror();
+        self.settings_fields();
     }
 
     /// `←` `→`, an arrow of a row, a click on a value: the next or the previous value.
     fn settings_step(&mut self, i: usize, dir: i32) {
         let d = &DEFS[i];
         if d.key == key::PROFILE {
-            let names = self.settings.profile_names();
+            let (names, in_use): (Vec<String>, Option<String>) = {
+                let got = self.settings_ui.got.borrow();
+                (got.profiles.iter().map(|p| p.name.clone()).collect(), got.profile.clone())
+            };
             if names.is_empty() {
                 self.status = "there is no profile to choose yet".into();
                 return;
             }
-            let at = self.settings.profile_name().and_then(|n| names.iter().position(|x| x == n)).map(|p| p + 1).unwrap_or(0) as i64;
+            let at = in_use.and_then(|n| names.iter().position(|x| *x == n)).map(|p| p + 1).unwrap_or(0) as i64;
             let to = (at + dir as i64).rem_euclid(names.len() as i64 + 1) as usize;
             self.settings_put(i, to.checked_sub(1).map(|p| json!(names[p])).unwrap_or(Value::Null));
             return;
@@ -1406,7 +1635,8 @@ impl App {
             self.status = format!("{} has no steps: it is typed", d.name);
             return;
         }
-        let base = self.settings_base(d);
+        // (how a value steps is the definition's: `Def::step`)
+        let base = self.settings_base(i);
         let next = d.step(&base, dir);
         if next == base {
             self.status = format!("{} is at its limit: {}", d.name, one_line(&d.show(&base)));
@@ -1423,7 +1653,7 @@ impl App {
             self.settings_step(i, 1);
             return;
         }
-        let text = raw_text(d, &self.settings_base(d));
+        let text = raw_text(d, &self.settings_base(i));
         self.settings_ui.edit.set(&text);
         self.settings_ui.modal = Some(Modal::Value);
         self.settings_ui.back_to_groups = false;
@@ -1443,7 +1673,7 @@ impl App {
                     self.settings_modal_close();
                     // a directory that is not there yet is taken as typed, and said
                     if let (Kind::Dir { words, .. }, Some(s)) = (d.kind, v.as_str()) {
-                        if !words.iter().any(|w| w.value == s) && !tachibana::registry::expand_home(s).is_dir() {
+                        if !words.iter().any(|w| w.value == s) && !self.settings_is_dir(s) {
                             self.status.push_str(" (there is no such directory yet)");
                         }
                     }
@@ -1460,12 +1690,45 @@ impl App {
         }
     }
 
+    /// Whether `text` names a directory that exists: `fs_list` lists the directory a text
+    /// names, or the nearest one above it. (GAP, the core: the op does not say which of
+    /// the two it did, so the directory it listed is held against what was typed: it
+    /// ends with the path as typed, without the `~/` the op expands.)
+    fn settings_is_dir(&self, text: &str) -> bool {
+        let asked = text.trim();
+        let asked = asked.strip_prefix("~/").unwrap_or(asked);
+        match self.client.call(None, "fs_list", json!({"dir": text})) {
+            Ok(v) => v["dir"].as_str().map(|dir| Path::new(dir).ends_with(asked)).unwrap_or(false),
+            Err(_) => false,
+        }
+    }
+
     /// Closes whatever popup is open and gives the keyboard back to where it came from.
     fn settings_modal_close(&mut self) {
         self.settings_ui.modal = None;
         if self.focus == Focus::SettingsEdit {
             self.focus = if self.settings_ui.back_to_groups { Focus::Normal } else { Focus::Settings };
         }
+    }
+
+    /// Lists a directory into the browser with `fs_list`: `dir` (left out: where file
+    /// browsers open, which the op knows from the setting), with or without dotfiles. The
+    /// cursor goes to the entry `select` names.
+    fn settings_browse_list(&self, b: &mut Browser, dir: Option<&str>, hidden: bool, select: Option<&str>) {
+        let mut a = Map::new();
+        if let Some(dir) = dir {
+            a.insert("dir".into(), json!(dir));
+        }
+        a.insert("hidden".into(), json!(hidden));
+        b.take(self.client.call(None, "fs_list", Value::Object(a)), select);
+    }
+
+    /// The directory above the one listed, on the directory that was left.
+    fn settings_browse_up(&self, b: &mut Browser) {
+        let Some(parent) = b.parent.clone() else { return };
+        let from = b.dir.file_name().and_then(|n| n.to_str()).map(String::from);
+        let hidden = b.hidden || from.as_deref().map(|n| n.starts_with('.')).unwrap_or(false);
+        self.settings_browse_list(b, Some(&parent.display().to_string()), hidden, from.as_deref());
     }
 
     /// The directory browser for the path setting of row `i`, on the directory `typed`
@@ -1480,39 +1743,37 @@ impl App {
                 return;
             }
         };
-        let base = self.settings_base(d);
+        let base = self.settings_base(i);
         let own = match (&base, d.kind) {
             (Value::String(s), Kind::Dir { words, .. }) if !words.iter().any(|w| w.value == s) => s.clone(),
             (Value::Array(a), _) => a.last().and_then(|x| x.as_str()).unwrap_or_default().to_string(),
             _ => String::new(),
         };
-        // where file browsers open: a directory, the last one used, else the models root
-        let home = match self.settings.text(key::BROWSE).as_deref() {
-            Some("last") => self.settings.state("browse_dir").and_then(|v| v.as_str()).map(PathBuf::from),
-            _ => self.settings.path(key::BROWSE),
-        }
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| self.root.clone());
         let text = typed.filter(|t| !t.trim().is_empty()).unwrap_or(own);
+        let mut b = Browser::new(files);
+        self.settings_browse_list(&mut b, Some(text.trim()).filter(|t| !t.is_empty()), false, None);
         self.settings_ui.sel = i;
-        self.settings_ui.modal = Some(Modal::Browse(Browser::open(&text, &home, files)));
+        self.settings_ui.modal = Some(Modal::Browse(b));
         self.settings_ui.back_to_groups = false;
         self.focus = Focus::SettingsEdit;
     }
 
     /// Takes a path picked in the browser: a directory setting becomes it, a list of
-    /// files gains it.
+    /// files gains it. The directory it was picked in is what the app remembers as the
+    /// last one browsed (`settings_set {state}`: the core holds it for this run, and
+    /// writes it when "Where file browsers open" is the last one used).
     fn settings_browse_pick(&mut self, path: PathBuf, from: PathBuf) {
         let i = self.settings_ui.sel.min(DEFS.len() - 1);
         let d = &DEFS[i];
         self.settings_modal_close();
-        if self.settings.text(key::BROWSE).as_deref() == Some("last") {
-            self.settings.set_state("browse_dir", json!(from.display().to_string()));
+        if self.client.call(None, "settings_set", json!({"state": {"browse_dir": from.display().to_string()}})).is_ok() {
+            // (the app follows, whether or not the value below changes)
+            self.settings_changed(&[]);
         }
         let text = path.display().to_string();
         let value = match d.kind {
             Kind::Paths => {
-                let mut list: Vec<Value> = self.settings_base(d).as_array().cloned().unwrap_or_default();
+                let mut list: Vec<Value> = self.settings_base(i).as_array().cloned().unwrap_or_default();
                 if !list.iter().any(|x| x.as_str() == Some(text.as_str())) {
                     list.push(json!(text));
                 }
@@ -1528,60 +1789,46 @@ impl App {
         b.sel = i.min(b.rows().saturating_sub(1));
         match b.row(b.sel) {
             BrowseRow::Here => return self.settings_browse_pick(b.dir.clone(), b.dir),
-            BrowseRow::Up => b.up(),
+            BrowseRow::Up => self.settings_browse_up(&mut b),
             BrowseRow::Dir(p) => {
-                b.dir = p;
-                b.read(None);
+                let hidden = b.hidden;
+                self.settings_browse_list(&mut b, Some(&p.display().to_string()), hidden, None);
             }
             BrowseRow::File(p) => return self.settings_browse_pick(p, b.dir),
         }
         self.settings_ui.modal = Some(Modal::Browse(b));
     }
 
-    /// What a new profile is made of: the shared and profile settings as they are set now
-    /// by the session, the profile in use or the file. Not what the environment or the
-    /// command line holds (a profile would carry one machine's `--root` to the next), not
-    /// a value nobody set, and not the app's own settings (theme, mouse, the TUI's
-    /// directories), which no profile replaces.
-    pub(super) fn settings_snapshot(&self) -> Vec<(&'static str, Value)> {
-        DEFS.iter()
-            .filter(|d| d.scope != Scope::App && d.key != key::PROFILE)
-            .filter_map(|d| self.settings.explicit(d.key).map(|(v, src)| (d, v, src)))
-            .filter(|(d, v, src)| matches!(src, Source::Profile(_)) || *v != d.default_value())
-            .map(|(d, v, _)| (d.key, v))
-            .collect()
-    }
-
-    /// Makes a profile from the values in force (`settings_snapshot`), laid over the
-    /// saved settings. It is not put in use: Enter on its row does that.
+    /// Makes a profile from the values in force, laid over the saved settings
+    /// (`settings_profile {op: "create", extends: "shared", from: "effective"}`). It is not
+    /// put in use: Enter on its row does that.
     fn settings_profile_new(&mut self, name: &str) -> Result<(), String> {
-        let values = self.settings_snapshot();
-        self.settings.profile_create(name, Extends::Shared)?;
-        for (k, v) in &values {
-            self.settings.profile_set(name, k, v.clone())?;
-        }
-        let p = self.settings.profile_names().iter().position(|n| n == name).unwrap_or(0);
-        self.settings_ui.group = N + 2 + p;
+        let answer = self.client.call(None, "settings_profile", json!({"op": "create", "name": name, "extends": "shared", "from": "effective"})).map_err(|e| format!("{e:#}"))?;
         self.settings_ui.back_to_groups = true;
         self.settings_modal_close();
-        self.settings_commit(&[format!("profiles.{name}").as_str()], format!("profile {name}, made from {} set now", count(values.len(), "value")));
+        // (the answer lists the profiles as `settings_get` does: how many values it was made with)
+        let made = answer["profiles"].as_array().into_iter().flatten().find(|p| p["name"].as_str() == Some(name)).and_then(|p| p["values"].as_object()).map(|v| v.len()).unwrap_or(0);
+        self.settings_done(&[format!("profiles.{name}").as_str()], format!("profile {name}, made from {} set now", count(made, "value")), &answer);
+        let p = self.settings_ui.got.borrow().profiles.iter().position(|p| p.name == name).unwrap_or(0);
+        self.settings_ui.group = N + 2 + p;
         Ok(())
     }
 
     /// The profile a command is about: the one under the left cursor, else the one in use.
     fn settings_profile_target(&self) -> Option<String> {
-        self.settings_ui.group.checked_sub(N + 1).and_then(|p| profile_at(self, p)).or_else(|| self.settings.profile_name().map(str::to_string))
+        let got = self.settings_ui.got.borrow();
+        self.settings_ui.group.checked_sub(N + 1).and_then(|p| got.profile_at(p)).or_else(|| got.profile.clone())
     }
 
     fn settings_profile_delete(&mut self, name: &str) {
         self.settings_modal_close();
-        match self.settings.profile_delete(name) {
-            Ok(()) => {
+        match self.client.call(None, "settings_profile", json!({"op": "delete", "name": name})) {
+            Ok(answer) => {
+                self.settings_done(&[format!("profiles.{name}").as_str()], format!("profile {name} is deleted"), &answer);
                 let last = self.settings_left_len() - 1;
                 self.settings_ui.group = self.settings_ui.group.min(last);
-                self.settings_commit(&[format!("profiles.{name}").as_str()], format!("profile {name} is deleted"));
             }
-            Err(e) => self.status = format!("settings: {e}"),
+            Err(e) => self.status = format!("settings: {e:#}"),
         }
     }
 
@@ -1590,27 +1837,28 @@ impl App {
         if self.focus == Focus::SettingsEdit {
             self.settings_modal_close();
         }
-        self.settings_mirror();
         // a command can arrive without a key or a click before it (a menu entry's act):
         // what the controls of the views hold is a session value by now, as after any key
         self.session_sync();
+        self.settings_sync();
         let from_groups = self.focus == Focus::Normal;
         match cmd {
             SettingsCmd::ResetGroup => {
                 let g = if self.settings_ui.group < N { self.settings_ui.group } else { group_of(&DEFS[self.settings_ui.sel.min(DEFS.len() - 1)]) };
-                let mut keys: Vec<&str> = Vec::new();
-                for d in DEFS.iter().filter(|d| group_of(d) == g) {
-                    let set = if d.key == key::PROFILE { self.settings.profile_name().is_some() || self.settings.state("profile").map(|s| !s.is_null()).unwrap_or(false) } else { self.settings.saved_value(d.key).is_some() || self.settings.session_values().contains_key(d.key) };
-                    if set && self.settings.reset(d.key).is_ok() {
-                        // applied whatever the shell applied last (see `settings_put`)
-                        self.applied.remove(d.key);
-                        keys.push(d.key);
-                    }
-                }
+                // the settings of the group that somebody set: in the file, or for the session
+                let keys: Vec<&str> = {
+                    let got = self.settings_ui.got.borrow();
+                    let is_set = |i: usize, d: &Def| if d.key == key::PROFILE { got.profile.is_some() || got.profile_stored() } else { got.rows.get(i).map(|r| r.own().is_some()).unwrap_or(false) || got.session.contains_key(d.key) };
+                    DEFS.iter().enumerate().filter(|(i, d)| group_of(d) == g && is_set(*i, d)).map(|(_, d)| d.key).collect()
+                };
                 if keys.is_empty() {
                     self.status = format!("{}: every setting is at its built-in default already", group_label(g));
                 } else {
-                    self.settings_commit(&keys, format!("{} is back to the built-in defaults ({} changed)", group_label(g), count(keys.len(), "setting")));
+                    let values: Map<String, Value> = keys.iter().map(|k| (k.to_string(), Value::Null)).collect();
+                    match self.client.call(None, "settings_set", json!({"values": values, "scope": "saved"})) {
+                        Ok(answer) => self.settings_done(&keys, format!("{} is back to the built-in defaults ({} changed)", group_label(g), count(keys.len(), "setting")), &answer),
+                        Err(e) => self.status = format!("settings: {e:#}"),
+                    }
                 }
             }
             SettingsCmd::NewProfile => {
@@ -1629,8 +1877,9 @@ impl App {
                 }
             },
             SettingsCmd::ShowFile => {
-                self.status = match self.settings.save_to.as_deref().or(self.settings.file()) {
-                    Some(p) if p.exists() => format!("the settings file is {}", p.display()),
+                let got = self.settings_ui.got.borrow();
+                self.status = match got.save_target.as_deref().or(got.file.as_deref()) {
+                    Some(p) if got.on_disk => format!("the settings file is {}", p.display()),
                     Some(p) => format!("the settings file will be {} (nothing is saved yet)", p.display()),
                     None => "this run has no settings file: nothing is read and nothing is saved".into(),
                 };
@@ -1644,7 +1893,7 @@ impl App {
     /// the groups (`Focus::Normal`) and the list (`Focus::Settings`). So is `Esc` outside
     /// a popup, once the filter is empty.
     pub(super) fn settings_key(&mut self, k: &KeyEvent) -> bool {
-        self.settings_mirror();
+        self.settings_sync();
         let plain = !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match self.focus {
             Focus::SettingsEdit => self.settings_modal_key(k),
@@ -1659,7 +1908,7 @@ impl App {
                     KeyCode::Enter | KeyCode::Right if at <= N => self.set_focus(Focus::Settings),
                     KeyCode::Enter => {
                         // a profile: it is the one this app uses from now on
-                        let name = profile_at(self, at - N - 1);
+                        let name = self.settings_ui.got.borrow().profile_at(at - N - 1);
                         let i = DEFS.iter().position(|d| d.key == key::PROFILE).unwrap_or(0);
                         self.settings_put(i, name.map(|n| json!(n)).unwrap_or(Value::Null));
                     }
@@ -1755,17 +2004,17 @@ impl App {
                         self.settings_modal_close();
                         self.status = format!("profile {from} keeps its name");
                     } else {
-                        match self.settings.profile_rename(&from, &to) {
-                            Ok(()) => {
-                                let p = self.settings.profile_names().iter().position(|n| *n == to).unwrap_or(0);
+                        match self.client.call(None, "settings_profile", json!({"op": "rename", "name": from, "to": to})) {
+                            Ok(answer) => {
+                                self.settings_modal_close();
+                                self.settings_done(&[format!("profiles.{to}").as_str()], format!("profile {from} is now {to}"), &answer);
+                                let p = self.settings_ui.got.borrow().profiles.iter().position(|p| p.name == to).unwrap_or(0);
                                 if self.settings_ui.group > N {
                                     self.settings_ui.group = N + 2 + p;
                                 }
-                                self.settings_modal_close();
-                                self.settings_commit(&[format!("profiles.{to}").as_str()], format!("profile {from} is now {to}"));
                             }
                             Err(e) => {
-                                self.status = format!("settings: {e}");
+                                self.status = format!("settings: {e:#}");
                                 self.settings_ui.modal = Some(Modal::RenameProfile(from));
                             }
                         }
@@ -1808,15 +2057,15 @@ impl App {
                     KeyCode::PageDown => b.sel = step(b.sel, 10),
                     KeyCode::Home => b.sel = 0,
                     KeyCode::End => b.sel = n.saturating_sub(1),
-                    KeyCode::Left | KeyCode::Backspace => b.up(),
+                    KeyCode::Left | KeyCode::Backspace => self.settings_browse_up(&mut b),
                     KeyCode::Char('.') => {
                         let keep = b.sel.checked_sub(b.head()).and_then(|i| b.entries.get(i)).map(|e| e.0.clone());
-                        b.hidden = !b.hidden;
-                        b.read(keep.as_deref());
+                        let (dir, hidden) = (b.dir.display().to_string(), !b.hidden);
+                        self.settings_browse_list(&mut b, Some(&dir), hidden, keep.as_deref());
                     }
                     KeyCode::Char('~') => {
-                        b.dir = b.home.clone();
-                        b.read(None);
+                        let hidden = b.hidden;
+                        self.settings_browse_list(&mut b, None, hidden, None);
                     }
                     _ => {}
                 }
@@ -1840,7 +2089,7 @@ impl App {
     /// `Hit::Profile(p)`; `d` is +1 for the left button and -1 for the right, `double` a
     /// second click on the same region within the double-click time. True when used.
     pub(super) fn settings_click(&mut self, hit: &Hit, d: i32, double: bool) -> bool {
-        self.settings_mirror();
+        self.settings_sync();
         let in_popup = matches!(hit, Hit::Setting(n) if n / PART >= P_POP_ROW / PART);
         if self.focus == Focus::SettingsEdit && !in_popup {
             // a click elsewhere takes what was typed for a value, as leaving a field does
@@ -1898,7 +2147,7 @@ impl App {
                 self.set_focus(Focus::Normal);
                 if double {
                     let i = DEFS.iter().position(|d| d.key == key::PROFILE).unwrap_or(0);
-                    let name = profile_at(self, p);
+                    let name = self.settings_ui.got.borrow().profile_at(p);
                     self.settings_put(i, name.map(|n| json!(n)).unwrap_or(Value::Null));
                 }
             }
@@ -1934,7 +2183,7 @@ impl App {
     /// wheel up. The left column and the browser move their cursor; the list scrolls, its
     /// cursor stays (the next arrow key brings it back into view). True when used.
     pub(super) fn settings_wheel(&mut self, pane: u8, d: i32) -> bool {
-        self.settings_mirror();
+        self.settings_sync();
         match pane {
             0 => {
                 let at = self.settings_ui.group as i64 - d as i64;

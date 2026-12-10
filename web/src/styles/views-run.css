@@ -1,0 +1,131 @@
+/* Layout that belongs to the run views: the playground, the arena and the chat. Components
+   and colours are in app.css (and the rules every view shares: inspector rows, folds, form
+   rows, dialog fields). Colour comes only from the role variables. */
+
+/* ----------------------------------------------------------------------------- playground */
+
+.detail-pane { max-height: 46%; }
+.title .meta { display: inline-flex; gap: var(--s3); min-width: 0; align-items: baseline; }
+.title .variant { white-space: nowrap; flex: none; }
+.statsrow .warn { color: var(--warn); }
+.statsrow .warn b { color: var(--warn); }
+.flag-row { display: flex; align-items: center; gap: var(--s2); }
+.btn.is-bad { color: var(--error); }
+.run-settings { flex: none; }
+.inspect.scroll { overflow: auto; }
+/* the key to the colours stands as a list in the inspector, one step a line */
+.inspect .legend { flex-direction: column; gap: 0; line-height: 20px; }
+/* a switch among the labelled rows: its name and its value stand where a stepper's do
+   (a stepper keeps room for its two arrows) */
+.inspect-rows .ctl.wide-row:not([role="spinbutton"]) { padding-left: calc(var(--s2) + 20px); padding-right: calc(var(--s2) + 20px); }
+
+/* A column that is a panel when the window is narrow. It stays in the page while it is
+   closed (clear, and out of the pointer's way), so that Tab and "Model list" reach it; the
+   keyboard inside it is what opens it. */
+@media (max-width: 699px) {
+  .body[data-view="playground"] > .col.pick, .body[data-view="arena"] > .col.pick {
+    display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: min(320px, 86%);
+    background: var(--surface); border-right: 1px solid var(--float-edge); box-shadow: var(--float-shadow);
+  }
+  .body[data-view="playground"] > .col.pick:not(:focus-within), .body[data-view="arena"] > .col.pick:not(:focus-within) {
+    opacity: 0; pointer-events: none; box-shadow: none;
+  }
+  .body[data-view="playground"] > .col.pick + .col { border-left: 0; }
+}
+
+/* ---------------------------------------------------------------------------------- arena */
+
+/* Slot panes side by side, in as many rows as they need. Each pane draws its own top and left
+   rule one pixel outside itself, and the grid cuts off the ones on its edge. */
+.slots {
+  flex: 1 1 0; min-height: 120px; overflow: hidden;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(248px, 1fr)); grid-auto-rows: minmax(0, 1fr);
+}
+.slot { border-top: 1px solid var(--rule); border-left: 1px solid var(--rule); margin: -1px 0 0 -1px; }
+.slots[data-zoom="true"] .slot:not([data-current="true"]) { display: none; }
+/* the slot the slot keys act on, when the keyboard is elsewhere: its letter stays in the text
+   colour and the others step back */
+.slot:not([data-current="true"]) > .title .name { color: var(--muted); }
+.pane.slot:focus > .title .name, .pane.slot:focus-within > .title .name { color: var(--focus); }
+.slot .title b { font-weight: 700; }
+.slot-foot {
+  display: flex; align-items: center; gap: var(--s3); flex: none; min-height: var(--row);
+  padding: 0 var(--s1) 0 var(--gutter); font-size: var(--t-small); color: var(--muted); white-space: nowrap; overflow: hidden;
+}
+.slot-foot b { font-weight: 400; color: var(--text); font-family: var(--mono); }
+.slot-foot .btn + .btn { margin-left: calc(-1 * var(--s3)); }
+.slotbar { display: flex; align-items: center; gap: var(--s1); flex: none; height: 26px; padding: 0 var(--s3) 0 calc(var(--gutter) - var(--s2)); }
+
+/* the token table: under the panes it is as tall as ten rows and their header */
+.cmp-pane { flex: none; }
+.cmp-scroll { flex: 0 1 auto; max-height: calc(11 * var(--row)); }
+.cmp th, .cmp td { padding: 0 var(--s2); }
+.cmp .tok { display: inline-block; max-width: 15ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: pre; }
+.cmp .special { color: var(--faint); }
+.cmp-pane .statsrow { min-height: var(--row); align-items: center; }
+.ruled.has-actions .tail { display: flex; gap: var(--s1); font-size: var(--t-body); }
+
+@media (min-width: 1440px) {
+  /* eight columns of figures do not fit the inspector's width: the arena takes it from the pick column */
+  .body[data-view="arena"] { --pick: 320px; --inspect: clamp(560px, 38vw, 680px); }
+  .col.inspect .cmp-pane { flex: 1 1 0; }
+  .col.inspect .cmp-scroll { flex: 1 1 0; max-height: none; }
+}
+@media (max-width: 899px) {
+  /* the model list is a panel over the panes */
+  .body[data-view="arena"] { grid-template-columns: minmax(0, 1fr); }
+  .body[data-view="arena"] > .col.pick {
+    display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: min(320px, 86%);
+    background: var(--surface); border-right: 1px solid var(--float-edge); box-shadow: var(--float-shadow);
+  }
+  .body[data-view="arena"] > .col.pick:not(:focus-within) { opacity: 0; pointer-events: none; box-shadow: none; }
+  .body[data-view="arena"] > .col.pick + .col { border-left: 0; }
+}
+
+/* ----------------------------------------------------------------------------------- chat */
+
+.body[data-view="chat"][data-inspect] { grid-template-columns: minmax(0, 1fr) var(--inspect); }
+.transcript { padding: var(--s2) var(--s3) var(--s3) var(--gutter); max-width: calc(var(--measure) + 8ch); }
+.turn { margin-bottom: var(--s3); }
+/* the speaker hangs at the left and what was said wraps under itself */
+.said-row { display: grid; grid-template-columns: 7ch minmax(0, 1fr); font-family: var(--mono); font-size: var(--t-read); line-height: 1.6; }
+.said { white-space: pre-wrap; overflow-wrap: anywhere; }
+.said .special { color: var(--faint); }
+.said .cursor { display: inline-block; width: 0.55em; height: 1.05em; vertical-align: -0.15em; background: var(--busy); animation: lamp 0.8s steps(2, jump-none) infinite; }
+.under { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s3); margin-left: 7ch; min-height: 20px; font-size: var(--t-small); color: var(--muted); }
+.under b { font-weight: 400; font-family: var(--mono); color: var(--text); }
+.under .btn:first-child { margin-left: -6px; }
+.under .btn + .btn { margin-left: calc(-1 * var(--s2)); }
+.under .warn { color: var(--warn); }
+.under.offer { margin-bottom: var(--s3); }
+.transcript .placeholder { font-family: var(--ui); }
+
+.item.kv { grid-template-columns: var(--gutter) 10ch minmax(0, 1fr); }
+.item.kv.plain:hover { background: none; }
+.item.kv .value.faint { color: var(--faint); }
+.item.kv .value.n64 { color: var(--n64); }
+.chat-state .card { overflow-wrap: anywhere; font-size: var(--t-small); line-height: 18px; }
+.chat-state .words { font-size: var(--t-small); line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-state .words.warn { color: var(--warn); }
+.chat-state .pad { padding-bottom: 0; margin: 0; }
+.chat-state .state-head { flex: none; }
+/* a section header of the State panel can hold the cursor */
+.ruled.fold[aria-selected="true"] { background: var(--raised); }
+.pane:focus .ruled.fold[aria-selected="true"], .pane:focus-within .ruled.fold[aria-selected="true"] { background: var(--sel); }
+
+/* in a dialog: the tokens of the palette, one of several values, the prompt as it was fed */
+.palette { display: flex; flex-wrap: wrap; gap: 0 var(--s1); padding: 0 var(--s3) var(--s3); }
+.palette .btn[aria-selected="true"] { background: var(--sel); }
+.choice-row { display: inline-flex; flex-wrap: wrap; gap: var(--s1); margin-left: calc(-1 * var(--s2)); }
+.context-text { padding: 0 var(--s4) var(--s3); margin: 0; }
+
+@media (max-width: 899px) {
+  /* the State panel is a panel over the transcript, at the right */
+  .body[data-view="chat"][data-inspect] { grid-template-columns: minmax(0, 1fr); }
+  .body[data-view="chat"] > .chat-state {
+    display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; right: 0; width: min(344px, 86%);
+    background: var(--surface); border-left: 1px solid var(--float-edge); box-shadow: var(--float-shadow);
+  }
+  .body[data-view="chat"] > .chat-state:not(:focus-within) { opacity: 0; pointer-events: none; box-shadow: none; }
+}
+@media (prefers-reduced-motion: reduce) { .said .cursor { animation: none; } }

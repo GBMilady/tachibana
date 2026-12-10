@@ -5,6 +5,10 @@ use super::support::*;
 #[test]
 fn eval_suite_writes_report() {
     let mut a = app();
+    // a report directory of its own, not made yet: the job writes its status there from
+    // its first moment, and other tests look at the directory every test app starts with
+    a.report_dir = scratch(std::env::temp_dir().join(format!("tachibana-test-{}-eval-suite", std::process::id())));
+    let _ = std::fs::remove_dir_all(&a.report_dir);
     // `e` only navigates: nothing runs and nothing is written until Enter
     key(&mut a, KeyCode::Char('e'));
     assert_eq!(a.view, View::Eval);
@@ -16,10 +20,21 @@ fn eval_suite_writes_report() {
     assert!(a.eval.error.is_none(), "{:?}", a.eval.error);
     let runnable = a.entries.iter().filter(|e| e.runnable()).count();
     assert!(a.eval.results.len() >= 2 * runnable);
+    // the report is the `eval` job's: `<reports>/<job_id>/report.md`, `result.json`, `status.json`
     let (md, json) = a.eval.report.clone().expect("report paths");
     assert!(md.is_file() && json.is_file());
+    let dir = md.parent().unwrap();
+    assert_eq!((md.file_name().unwrap().to_str(), json.file_name().unwrap().to_str(), json.parent(), dir.parent()), (Some("report.md"), Some("result.json"), Some(dir), Some(a.report_dir.as_path())));
+    let job = dir.file_name().unwrap().to_str().unwrap();
+    assert!(job.starts_with("eval-") && dir.join("status.json").is_file(), "{job}");
+    assert_eq!(a.status, format!("eval report written: {job}/report.md"));
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
-    assert_eq!(v["results"].as_array().unwrap().len(), a.eval.results.len());
+    assert_eq!((v["job_id"].as_str(), v["report"]["results"].as_array().unwrap().len()), (Some(job), a.eval.results.len()));
+    // the rows on screen are the rows of the report, in its order, and the run is whole
+    for (shown, written) in a.eval.results.iter().zip(v["report"]["results"].as_array().unwrap()) {
+        assert_eq!((shown.model_id.as_str(), shown.variant.as_str(), shown.ce, shown.prompts.len()), (written["model_id"].as_str().unwrap(), written["variant"].as_str().unwrap(), written["ce"].as_f64().unwrap(), written["prompts"].as_array().unwrap().len()));
+    }
+    assert!(a.eval.total > 0 && a.eval.done == a.eval.total && a.eval.label == "done" && !a.eval.running, "{} of {}, {}", a.eval.done, a.eval.total, a.eval.label);
     println!("{}", screen(&mut a, 150, 46));
     // rows are clickable and the wheel walks the table
     if a.eval.results.len() >= 3 {
@@ -388,4 +403,59 @@ fn eval_model_actions_follow_the_cursor_row_and_the_detail_scrolls_by_key() {
     assert_eq!(a.eval_detail_scroll, max, "it stops at the end");
     key(&mut a, KeyCode::PageUp);
     assert_eq!(a.eval_detail_scroll, max.saturating_sub(5));
+}
+
+/// The suite is the `eval` job of the core: an error of the op is said in the view, Esc
+/// cancels the job and frees the view at once, what the stopped job still says changes
+/// nothing, and the suite's jobs are this view's runs, not rows of the lab's jobs panel.
+#[test]
+fn eval_runs_as_the_eval_job_says_what_failed_and_stops() {
+    let (_probe, mut a) = lab_app(64 * GIB);
+    a.switch_view(View::Eval);
+    let eval_jobs = |a: &App| a.ctx.jobs.list().iter().filter(|j| j.op == "eval").count();
+    // a file that cannot be read: the job fails, the view says why and is free again
+    a.eval.files = vec![a.report_dir.join("no-such-prompts.jsonl")];
+    key(&mut a, KeyCode::Enter);
+    assert!(a.eval.running && a.running(), "{:?}", a.eval.error);
+    wait(&mut a);
+    let said = a.eval.error.clone().expect("the op's error");
+    assert!(said.contains("no-such-prompts.jsonl") && !a.eval.running && a.eval.results.is_empty() && a.eval.report.is_none(), "{said}");
+    assert_eq!(screen(&mut a, 120, 36).matches("no-such-prompts.jsonl").count(), 2, "on the strip and, once, under the title");
+    // an output directory that is the models root is refused before any job is made
+    let (jobs, reports) = (eval_jobs(&a), a.report_dir.clone());
+    a.eval.files.clear();
+    a.report_dir = a.root.clone();
+    key(&mut a, KeyCode::Enter);
+    assert!(!a.eval.running && !a.running() && a.eval.error.is_some() && eval_jobs(&a) == jobs, "{:?}", a.eval.error);
+    a.report_dir = reports;
+    // a run: the rows arrive as the job scores them, the report is the job's
+    key(&mut a, KeyCode::Enter);
+    assert!(a.eval.running && a.eval.error.is_none() && a.eval.label == "starting");
+    wait(&mut a);
+    assert!(a.eval.error.is_none() && a.eval.results.len() >= 4 && a.eval.report.is_some(), "{:?}", a.eval.error);
+    let (rows, report) = (a.eval.results.len(), a.eval.report.clone());
+    // Esc: the view is free at once; the job is told to stop and what it still says is not shown
+    key(&mut a, KeyCode::Enter);
+    assert!(a.eval.running && a.eval.results.is_empty());
+    key(&mut a, KeyCode::Esc);
+    assert!(!a.eval.running && !a.running() && a.eval.label == "cancelled");
+    lab_wait(&mut a, "the stopped job ends", |a| a.ctx.jobs.list().iter().all(|j| j.state().finished()));
+    for _ in 0..20 {
+        pump(&mut a);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!a.eval.running && a.eval.label == "cancelled" && a.eval.report.is_none(), "a job the view let go of says nothing in the view");
+    let last = a.ctx.jobs.list().into_iter().rev().find(|j| j.op == "eval").unwrap();
+    assert!(matches!(last.state().name(), "cancelled" | "done"), "{}", last.state().name());
+    // the next run is whole again
+    key(&mut a, KeyCode::Enter);
+    wait(&mut a);
+    assert_eq!((a.eval.results.len(), a.eval.report.is_some(), a.eval.report == report), (rows, true, false));
+    // four jobs of the core were made, and none is a row of the lab's jobs
+    assert_eq!((eval_jobs(&a), a.lab_jobs().len()), (jobs + 3, 0));
+    a.switch_view(View::Lab);
+    pump(&mut a);
+    let text = screen(&mut a, 120, 36);
+    assert!(a.lab_jobs().is_empty() && text.contains("no jobs") && text.contains("none running"), "{text}");
+    let _ = std::fs::remove_dir_all(&a.report_dir);
 }

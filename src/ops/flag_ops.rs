@@ -10,7 +10,8 @@
 //! returned unchanged under `report`.
 
 use super::lab::{done, lib_err, Lab};
-use super::{bad, Ctx, JobCtl};
+use super::{bad, chat_ops, Ctx, JobCtl};
+use crate::bus;
 use crate::flag::{self, export, ArenaFlagRequest, ChatFlagRequest, GenerationFlagRequest, GenerationRecord, Label, ListFilter, ModelRef, Scope, Verdict};
 use crate::registry::{expand_home, Entry};
 use anyhow::Result;
@@ -155,7 +156,7 @@ pub fn chat_flag_schema() -> Value {
             ("session", json!({"type": "string", "description": "Alias of session_id (the name docs/flag.md uses)."})),
             ("session_file", json!({"type": "string", "description": "Instead of a live session: a session file written by chat_save (or exported from a flag). Turns of a file saved without capture have no prompt. The file format has no adapter field: a turn generated under an adapter is recorded with what its log line kept (name, weight_fmt, scale, sha256; `from_log: true`)."})),
             ("model", json!({"type": "string", "description": "With session_file only: the model the session ran on (an ID or a directory), so the flag carries its weights and tokenizer hashes. A live session records its own model."})),
-            ("scope", json!({"type": "string", "enum": ["reply", "window", "conversation"], "description": "reply: one turn (the last answered one, or `turn`). window: the turns that were in the model's context for the latest prompt, with the system turn as fed. conversation: every turn of the log, with the whole session."})),
+            ("scope", json!({"type": "string", "enum": ["reply", "window", "conversation", "replaced"], "description": "reply: one turn (the last answered one, or `turn`). window: the turns that were in the model's context for the latest prompt, with the system turn as fed. conversation: every turn of the log, with the whole session. replaced: the reply that chat_edit {op: \"script_reply\"} just replaced, as a pair with the reply that replaced it (the replaced one rejected, the replacement chosen as its corrected reply); a live session only, with label \"bad\" and nothing else of a verdict: the record was made when the reply was replaced, is of scope reply, and can be written once, while the replacement is still the last turn."})),
             ("turn", json!({"type": "integer", "minimum": 0, "description": "Scope reply only: the turn's index in the log (default: the last answered turn)."})),
             p_label(),
             p_tags(),
@@ -168,12 +169,55 @@ pub fn chat_flag_schema() -> Value {
     )
 }
 
+/// The verdict arguments and the other source of `chat_flag` that scope `replaced` does not take.
+const NOT_WITH_REPLACED: [&str; 7] = ["turn", "tags", "note", "rating", "corrected_reply", "session_file", "model"];
+
+/// `chat_flag {scope: "replaced"}`: appends the record `chat_edit {op: "script_reply"}`
+/// prepared when it replaced a reply (the replaced reply rejected, the replacement chosen),
+/// as it is. Nothing of a verdict is taken here: the record is sealed, and its label is bad.
+fn flag_replaced(ctx: &Ctx, mut l: Lab, ctl: &JobCtl) -> Result<Value> {
+    if let Some(k) = NOT_WITH_REPLACED.into_iter().find(|k| l.has(k)) {
+        return Err(bad(format!("chat_flag: {k} does not go with scope \"replaced\": the record was made when the reply was replaced (the replaced reply rejected, the reply that replaced it chosen); give session_id, label \"bad\" and ledger")));
+    }
+    if label_of(&mut l)? != Label::Bad {
+        return Err(bad("chat_flag: scope \"replaced\" records the replaced reply as the rejected one: label must be \"bad\""));
+    }
+    let ledger = ledger_of(&mut l)?;
+    let id = match (l.string("session_id")?, l.string("session")?) {
+        (Some(_), Some(_)) => return Err(bad("chat_flag: session is an alias of session_id; give one")),
+        (a, b) => a.or(b).ok_or_else(|| bad("chat_flag: scope \"replaced\" needs session_id (a live chat session)"))?,
+    };
+    let session = ctx.chats.get(&id)?;
+    let gate = chat_ops::gate(&session);
+    let _idle = chat_ops::lock(&gate);
+    let mut s = chat_ops::lock(&session);
+    let (turn, rec) = s.take_replaced().ok_or_else(|| anyhow::anyhow!("chat_flag: no replaced reply to record: chat_edit {{op: \"script_reply\"}} replaces the last reply with a text of yours, then scope \"replaced\" records the pair, once, while that reply is still the last turn"))?;
+    let receipt = match flag::record_to(&ledger, &rec) {
+        Ok(r) => r,
+        Err(e) => {
+            // not written: the pair can still be recorded
+            s.put_replaced(turn, rec);
+            return lib_err(Err(e));
+        }
+    };
+    s.mark(turn, "pair");
+    let out = done(ctx, ctl, "chat_flag", &receipt, &[&s.entry], None);
+    drop(s);
+    ctx.bus.publish(&bus::chat_topic(&id), "changed", json!({"what": "flag"}));
+    out
+}
+
 /// `chat_flag`: flag a reply, a window or a whole conversation of a live chat session or of
 /// a saved session file, and append the record to the ledger. Each turn of the record
-/// names the adapter it was generated under (`flag::AdapterRef`), beside the model.
+/// names the adapter it was generated under (`flag::AdapterRef`), beside the model. A live
+/// session remembers what its turns were flagged as (`chat_state`'s `panel.flags`).
 pub fn chat_flag(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
     let mut l = Lab::new("chat_flag", a, &["session_id", "session", "session_file", "model", "scope", "turn", "label", "tags", "note", "rating", "corrected_reply", "ledger"])?;
-    let scope = scope_of("chat_flag", &l.need_string("scope")?)?;
+    let scope = l.need_string("scope")?;
+    if scope == "replaced" {
+        return flag_replaced(ctx, l, ctl);
+    }
+    let scope = Scope::parse(&scope).ok_or_else(|| bad(format!("chat_flag: scope must be \"reply\", \"window\", \"conversation\" or \"replaced\", got {scope:?}")))?;
     let verdict = verdict_of(&mut l)?;
     let ledger = ledger_of(&mut l)?;
     let turn = l.uint("turn")?.map(|t| t as usize);
@@ -190,10 +234,22 @@ pub fn chat_flag(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
                 return Err(bad("chat_flag: model goes with session_file; a live session records its own model"));
             }
             let session = ctx.chats.get(&id)?;
-            let s = session.lock().unwrap_or_else(|p| p.into_inner());
+            // a reply in flight is waited for: a flag is about whole turns
+            let gate = chat_ops::gate(&session);
+            let _idle = chat_ops::lock(&gate);
+            let mut s = chat_ops::lock(&session);
             req.model = Some(model_ref(ctx, &s.entry));
-            let receipt = lib_err(flag::flag_chat_to(&ledger, &s.conv, &ctx.tok, &req))?;
-            done(ctx, ctl, "chat_flag", &receipt, &[&s.entry], None)
+            let rec = lib_err(flag::flag_chat(&s.conv, &ctx.tok, &req))?;
+            let receipt = lib_err(flag::record_to(&ledger, &rec))?;
+            // the session remembers what its turns were flagged as
+            let label = if rec.verdict.label == Label::Good { "good" } else { "bad" };
+            for t in &rec.turns {
+                s.mark(t.index, label);
+            }
+            let out = done(ctx, ctl, "chat_flag", &receipt, &[&s.entry], None);
+            drop(s);
+            ctx.bus.publish(&bus::chat_topic(&id), "changed", json!({"what": "flag"}));
+            out
         }
         (None, Some(path)) => {
             let entry = match model {

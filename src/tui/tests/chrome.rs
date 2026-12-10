@@ -201,7 +201,7 @@ fn width_ladder_nothing_overlaps_or_leaves_the_frame() {
             let mut a = app();
             a.switch_view(v);
             let wordmark = if w >= 90 { " ● NAVI tachibana  ".chars().count() } else { " ● NAVI ".chars().count() } as u16;
-            let bar: u16 = crate::tui::menu::MENUS.iter().map(|name| if name.is_empty() { v.name().len() } else { name.len() } as u16 + 2).sum();
+            let bar: u16 = crate::tui::menu::MENUS.iter().enumerate().map(|(i, name)| if i == crate::tui::menu::OWN_MENU { v.name().len() } else { name.len() } as u16 + 2).sum();
             let after = wordmark + bar;
             let mut t = Terminal::new(TestBackend::new(w, 1)).unwrap();
             let mut stop = 0;
@@ -496,50 +496,60 @@ fn a_warning_is_one_readable_status_line() {
 }
 
 /// While the TUI runs, a `warn` verdict's text is shown on the status line instead of
-/// being written to stderr across the screen: the sink `run` installs hands it to the
-/// app from whatever thread raised it. A worker's progress line does not replace it; a
-/// key's feedback does. Dropping the sink gives stderr back.
+/// being written to stderr across the screen: the sink `run` installs keeps it off
+/// stderr, and the app shows it when its `warning` event arrives on the topic `resources`,
+/// from whatever thread raised it. A run's progress line does not replace it; a key's
+/// feedback does. Dropping the sink gives stderr back.
 ///
 /// The sink is process-wide, so the whole of it is one test, and it only looks for its
 /// own lines.
 #[test]
 fn memory_guard_warnings_are_shown_on_the_status_line_while_the_tui_runs() {
     let (probe, mut a) = warn_app(64 * GIB);
-    let sink = WarningSink::install(&a.mem_warnings);
+    let sink = WarningSink::install();
+    // a warning as the core publishes it (`guard::warn_on`: the sink, then the event)
+    let warn = |a: &App, message: &str| {
+        guard::emit_warning(message);
+        a.ctx.bus.publish(tachibana::bus::TOPIC_RESOURCES, "warning", json!({"message": message, "assessment": null}));
+    };
 
-    // 1. from another thread, as a worker's load raises it
+    // 1. from another thread, as a call's load raises it
     let marker = "Memory guard: \"marker-7c1 load\" (1 item) needs 3.3 GiB new, but only 1.0 MiB is available without swapping (64.0 GiB RAM): short by 3.3 GiB. Running it risks thrashing to swap or an out-of-memory kill. Going ahead because the policy is \"warn\" (from environment).";
-    std::thread::spawn(move || guard::emit_warning(marker)).join().unwrap();
-    assert_eq!(a.mem_warnings.lock().unwrap().len(), 1, "the sink was given the message");
+    let bus = a.ctx.bus.clone();
+    std::thread::spawn(move || {
+        guard::emit_warning(marker);
+        bus.publish(tachibana::bus::TOPIC_RESOURCES, "warning", json!({"message": marker, "assessment": null}));
+    })
+    .join()
+    .unwrap();
     pump(&mut a);
-    assert!(a.mem_warnings.lock().unwrap().is_empty());
     assert_eq!(a.status, "memory guard: marker-7c1 load is short by 3.3 GiB; going ahead (policy warn), it may swap");
     assert!(a.needs_draw(), "a warning redraws the screen");
     assert!(screen(&mut a, 120, 30).contains("memory guard: marker-7c1 load is short by 3.3 GiB"), "{}", screen(&mut a, 120, 30));
     assert!(screen(&mut a, 120, 30).lines().last().unwrap().starts_with(" ! memory guard: marker-7c1"), "the status row marks a warning with ! and has no caret before it");
     // several in one pass: the last one, and how many more
-    guard::emit_warning(marker);
-    guard::emit_warning(&marker.replace("marker-7c1", "marker-7c2"));
+    warn(&a, marker);
+    warn(&a, &marker.replace("marker-7c1", "marker-7c2"));
     pump(&mut a);
     assert!(a.status.starts_with("memory guard: marker-7c2 load is short by") && a.status.ends_with("(+1 more)"), "{}", a.status);
     // the progress lines of the run that was current when it was raised do not replace
     // it; a later run's do, and so does a key's feedback
-    a.job = Some(Job { id: 77, kind: JobKind::Playground, cancel: Arc::new(AtomicBool::new(false)), holds: RunHolds::default() });
-    guard::emit_warning(&marker.replace("marker-7c1", "marker-7c4"));
+    a.job = Some(Job { id: 77, kind: JobKind::Playground });
+    warn(&a, &marker.replace("marker-7c1", "marker-7c4"));
     pump(&mut a);
     let shown = a.status.clone();
     assert!(shown.starts_with("memory guard: marker-7c4 load is short by"), "{shown}");
     for line in ["loading tiny-dense …", "generating"] {
-        a.tx.send(Msg::Status(77, line.into())).unwrap();
+        a.run_progress(line.into());
         pump(&mut a);
         assert_eq!(a.status, shown, "{line:?} of the warned run does not replace the warning");
     }
-    a.job = Some(Job { id: 78, kind: JobKind::Playground, cancel: Arc::new(AtomicBool::new(false)), holds: RunHolds::default() });
-    a.tx.send(Msg::Status(78, "loading tiny-moe …".into())).unwrap();
+    a.job = Some(Job { id: 78, kind: JobKind::Playground });
+    a.run_progress("loading tiny-moe …".into());
     pump(&mut a);
     assert_eq!(a.status, "loading tiny-moe …", "the next run's progress is shown");
     a.job = None;
-    guard::emit_warning(marker);
+    warn(&a, marker);
     pump(&mut a);
     assert!(a.status.contains("marker-7c1"));
     key(&mut a, KeyCode::Char('n'));
@@ -569,15 +579,14 @@ fn memory_guard_warnings_are_shown_on_the_status_line_while_the_tui_runs() {
     assert!(a.panes[0].gen_count() > 0, "the run went ahead: {}", a.status);
     assert!(shown, "the warning of the run was on the status line (status now: {})", a.status);
     assert!(!worker_line_after, "\"loading\" / \"generating\" did not replace it");
-    assert!(a.mem_warnings.lock().unwrap().is_empty());
     // the run's own end replaces it, as any status that is not a worker's progress
     assert!(a.status.starts_with("finished: ") || a.status.starts_with("memory guard: "), "{}", a.status);
     await_sessions(&mut a, true, &[], "the run ended");
 
-    // 3. the sink is gone with the guard: warnings are written to stderr again
+    // 3. the sink is gone with the guard: a warning's text is written to stderr again
+    // (a warning that is raised outside a call is on no bus, so the app is not told)
     drop(sink);
     guard::emit_warning("marker-7c3: to stderr, the terminal is the shell's again");
-    assert!(a.mem_warnings.lock().unwrap().is_empty(), "nothing reaches the app after the sink is dropped");
     pump(&mut a);
     assert!(!a.status.contains("marker-7c3"));
     let _ = std::fs::remove_dir_all(&a.report_dir);
@@ -1033,16 +1042,16 @@ fn settings_are_applied_at_start_and_a_view_control_saves_nothing() {
     key(&mut a, KeyCode::Char('q'));
     key(&mut a, KeyCode::Char('h'));
     assert_eq!((a.temperature, a.qat, a.heat), (1.3, true, false));
-    assert_eq!(a.settings.lookup(skey::TEMPERATURE), (json!(1.3), Source::Session));
-    assert_eq!(a.settings.lookup(skey::PRECISION), (json!("n64-qat"), Source::Session));
-    assert_eq!(a.settings.lookup(skey::HEAT), (json!(false), Source::Session));
-    assert_eq!(a.settings.lookup(skey::TOP_P).1, Source::Saved, "what no control touched is not a session value");
-    assert_eq!(a.settings.saved_value(skey::TEMPERATURE), Some(&json!(1.2)));
+    assert_eq!(a.ctx.settings().lookup(skey::TEMPERATURE), (json!(1.3), Source::Session));
+    assert_eq!(a.ctx.settings().lookup(skey::PRECISION), (json!("n64-qat"), Source::Session));
+    assert_eq!(a.ctx.settings().lookup(skey::HEAT), (json!(false), Source::Session));
+    assert_eq!(a.ctx.settings().lookup(skey::TOP_P).1, Source::Saved, "what no control touched is not a session value");
+    assert_eq!(a.ctx.settings().saved_value(skey::TEMPERATURE), Some(&json!(1.2)));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "a control in a view saves nothing");
     // a strip control and a menu entry go the same way (a click, `App::act`)
     a.act(Act::Density(Density::Roomy));
     a.act(Act::Theme(crate::tui::theme::ThemeId::from_name("silver").unwrap()));
-    assert_eq!((a.settings.lookup(skey::DENSITY), a.settings.lookup(skey::THEME)), ((json!("roomy"), Source::Session), (json!("silver"), Source::Session)));
+    assert_eq!((a.ctx.settings().lookup(skey::DENSITY), a.ctx.settings().lookup(skey::THEME)), ((json!("roomy"), Source::Session), (json!("silver"), Source::Session)));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     // applying the settings again (the Settings tab does after a change) keeps the session's values
     a.apply_settings();
@@ -1051,7 +1060,7 @@ fn settings_are_applied_at_start_and_a_view_control_saves_nothing() {
     // Sampling, "Back to my defaults": the saved values again
     a.act(Act::SamplingReset);
     assert_eq!((a.temperature, a.qat, a.heat), (1.2, false, true));
-    assert_eq!(a.settings.lookup(skey::TEMPERATURE), (json!(1.2), Source::Saved));
+    assert_eq!(a.ctx.settings().lookup(skey::TEMPERATURE), (json!(1.2), Source::Saved));
     assert_eq!(a.theme.name(), "silver", "only the sampling values go back");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 
@@ -1064,7 +1073,7 @@ fn settings_are_applied_at_start_and_a_view_control_saves_nothing() {
     // (pacing went back to its default, off, and a default is not stored)
     assert_eq!((saved.lookup(skey::TEMPERATURE), saved.lookup(skey::PACE)), ((json!(1.1), Source::Saved), (json!(false), Source::BuiltIn)));
     assert_eq!(saved.lookup(skey::THEME), (json!("night"), Source::Saved), "the theme of this session was not saved with them");
-    assert_eq!(a.settings.lookup(skey::TEMPERATURE), (json!(1.1), Source::Saved));
+    assert_eq!(a.ctx.settings().lookup(skey::TEMPERATURE), (json!(1.1), Source::Saved));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "one file, no leftovers");
 
     // without a save target nothing is written, and the status line says so
@@ -1082,7 +1091,7 @@ fn settings_are_applied_at_start_and_a_view_control_saves_nothing() {
     c.use_settings(refused);
     assert!(c.status.starts_with("settings: ") && c.status.contains("not valid JSON"), "{}", c.status);
     assert!(rows(&mut c, 160, 30)[29].starts_with(" ! settings: "));
-    assert_eq!((c.theme.name(), c.settings.save_to.is_none(), c.view), ("copland", true, View::Playground));
+    assert_eq!((c.theme.name(), c.ctx.settings().save_to.is_none(), c.view), ("copland", true, View::Playground));
     key(&mut c, KeyCode::Char('t'));
     c.act(Act::SamplingSave);
     assert_eq!(c.status, settings::NOT_SAVED);
@@ -1096,7 +1105,7 @@ fn settings_are_applied_at_start_and_a_view_control_saves_nothing() {
     key(&mut d, KeyCode::Char('t'));
     d.remember();
     assert!(!fresh.exists(), "the built-in defaults never write a file");
-    d.settings.set(skey::START_VIEW, json!("last")).unwrap();
+    d.change_settings(|s| s.set(skey::START_VIEW, json!("last")).unwrap());
     d.remember();
     let again = Settings::load(&fresh, None).unwrap();
     assert_eq!(again.state("last_view"), Some(&json!("arena")));
@@ -1112,7 +1121,7 @@ fn settings_are_applied_at_start_and_a_view_control_saves_nothing() {
 #[test]
 fn a_hostile_settings_file_never_reaches_an_app_built_for_a_test() {
     const HOSTILE: &str = r#"{"schema": "tachibana/settings/v1", "values": {"display.theme": "silver", "display.depth": "none", "display.density": "compact", "display.glyphs": "ascii", "display.hints": false, "display.start_view": "last", "mouse.capture": false, "mouse.balloons": "off", "mouse.dwell_ms": 2000, "sampling.temperature": 1.5, "sampling.top_p": 0.5, "sampling.max_tokens": 8, "sampling.precision": "fp32", "tui.pace": true, "tui.heat": true, "memory.arena_limit_mb": 1, "memory.policy": "off", "arena.table": "all", "eval.builtin": false, "paths.models_root": "/nonexistent/hostile-models-root", "paths.reports": "/nonexistent/hostile-reports", "paths.flags": "/nonexistent/hostile-flags"}, "tui": {"last_view": "settings"}}"#;
-    let base = std::env::temp_dir().join(format!("tachibana-hermetic-{}", std::process::id()));
+    let base = scratch(std::env::temp_dir().join(format!("tachibana-hermetic-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&base);
     let exe = std::env::current_exe().unwrap();
     let home_of = |name: &str| base.join(name);
@@ -1461,14 +1470,14 @@ fn the_side_columns_have_a_menu_entry_that_gives_them_the_keyboard() {
 fn a_saved_value_between_two_steps_is_no_session_value() {
     use tachibana::settings::{key as k, Source};
     let mut a = app();
-    let mut st = a.settings.clone();
+    let mut st = a.ctx.settings();
     st.set(k::TEMPERATURE, serde_json::json!(0.75)).unwrap();
     st.set(k::TOP_P, serde_json::json!(0.93)).unwrap();
     a.use_settings(st);
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Up);
-    assert_eq!((a.settings.source(k::TEMPERATURE), a.settings.source(k::TOP_P)), (Source::Saved, Source::Saved));
-    assert_eq!(a.settings.get(k::TEMPERATURE), serde_json::json!(0.75));
+    assert_eq!((a.ctx.settings().source(k::TEMPERATURE), a.ctx.settings().source(k::TOP_P)), (Source::Saved, Source::Saved));
+    assert_eq!(a.ctx.settings().get(k::TEMPERATURE), serde_json::json!(0.75));
     key(&mut a, KeyCode::Char('t'));
-    assert_eq!(a.settings.source(k::TEMPERATURE), Source::Session, "a key steps it: now it is the session's");
+    assert_eq!(a.ctx.settings().source(k::TEMPERATURE), Source::Session, "a key steps it: now it is the session's");
 }
