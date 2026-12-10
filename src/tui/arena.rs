@@ -1,27 +1,33 @@
 //! The arena: any number of slots run side by side on one prompt and one seed. A slot is a
 //! model plus its own quantization and MoE top-k (or "auto", which follows the global `q` /
 //! `k` controls), so one model can appear several times with different settings.
+//!
+//! The slots are the view's draft. What each of them runs is the core's to say
+//! (`run_plan`), the run is the core's (`run_start`, through `playground::run_begin`), and
+//! so are the figures of the token table (`run_state`'s `compare`). The memory-guard
+//! dialog is here too, for every view: its choices are the rows of `tachibana::ui`.
 
 use super::mouse::{Hit, Overlay, Scroll, SlotPart, Tip};
 use super::{inspector, playground};
 use super::theme::{self, fg, on, Role};
 use super::ui::{self, fit, piece, rfit, sp};
 use super::widgets::{self, Choice};
-use super::{cache_has, glyph, App, Cols, Focus, JobKind, Pane, Tok, View};
+use super::{glyph, App, Cols, Focus, JobKind, Pane, QuantMode, Tok};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tachibana::model::QuantMode;
-use tachibana::ops::{self, JobCtl};
-use tachibana::registry::Entry;
+use tachibana::ops;
 use tachibana::resources::human;
+use tachibana::ui::Effect;
 use serde_json::{json, Value};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::Frame;
-use std::cell::Cell;
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::cell::{Cell, RefCell};
 use unicode_width::UnicodeWidthStr;
+
+/// The memory-guard scope the arena's calls are made in (`bus::Caller::in_scope`): "this
+/// session" of its dialog holds for it, until the arena is left.
+const SCOPE: &str = "arena";
 
 /// State of the arena that is its own (`App::arena_ui`; the slots and what the keys move
 /// are fields of `App`). Below 100 columns the arena has no pick column and the model list
@@ -37,6 +43,30 @@ pub struct ArenaUi {
     seen: Cell<Option<Focus>>,
     /// The last arena frame had no pick column.
     narrow: Cell<bool>,
+    // ---- the run the panes show: the arena's, or the playground's (they share the panes) ----
+    /// Its id on the bus, from the answer of `run_start` until the panes are given to the
+    /// next run or blanked. Its events are on `bus::run_topic` of it.
+    pub(super) run: Option<String>,
+    /// The run is going and its events are taken. Off once it has ended or was stopped.
+    pub(super) live: bool,
+    /// The `run_start` that has not answered yet (its models are loading).
+    pub(super) call: Option<String>,
+    /// The run the panes showed before that start, which the start closes (`replace`).
+    pub(super) replaced: Option<String>,
+    /// Events up to this sequence number of the bus are in what `run_state` last said.
+    pub(super) floor: u64,
+    /// Whether the run was last told to pace itself.
+    pub(super) paced: bool,
+    /// A token of the run was shown since the last tick.
+    pub(super) shown: bool,
+    /// What `run_plan` last said of the slots: (what was asked, its sides or none).
+    plan: RefCell<Option<(String, Option<Vec<Value>>)>>,
+    /// What `run_state` last said of the comparison: (what it covers, the figures).
+    compare: RefCell<Option<(String, Option<Value>)>>,
+    /// Tests: the comparison of made-up output, which no run of the core stands behind
+    /// (the pair's two sides are given): read in place of `run_state`'s `compare`.
+    #[cfg(test)]
+    pub test_compare: Option<fn(&App, usize, usize) -> Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,10 +83,19 @@ impl Slot {
     pub fn auto(model: &str) -> Self {
         Self { model: model.to_string(), quant: None, k: None }
     }
-}
 
-/// What one side of a run is: the model, its quantization, its MoE top-k.
-pub type Spec = (Entry, QuantMode, Option<usize>);
+    /// The slot as `run_plan` takes it: what is on auto is left out.
+    fn to_json(&self) -> Value {
+        let mut v = json!({"model": self.model});
+        if let Some(q) = self.quant {
+            v["quant"] = json!(if q == QuantMode::FP32 { "fp32" } else { "n64" });
+        }
+        if let Some(k) = self.k {
+            v["top_k"] = json!(k);
+        }
+        v
+    }
+}
 
 /// A, B, … Z, AA, AB, …
 pub fn slot_label(i: usize) -> String {
@@ -72,16 +111,10 @@ pub fn slot_label(i: usize) -> String {
     s
 }
 
-// ---- memory preflight --------------------------------------------------------------------
+// ---- the memory dialog -------------------------------------------------------------------
 
-/// A model a run needs.
-pub struct MemItem {
-    pub id: String,
-    pub dir: PathBuf,
-    /// Already in the model cache: costs nothing more.
-    pub loaded: bool,
-}
-
+/// The numbers of a run that was not started: the ask-first budget's (`run_plan`'s
+/// `ask_first`) or the governor's refusal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemCheck {
     /// Estimated bytes the run would add.
@@ -103,7 +136,7 @@ pub enum MemScope {
 
 /// What the memory dialog starts when the answer is "run anyway".
 pub enum MemPending {
-    /// The arena run in `MemWarn::plan`.
+    /// The arena run `MemWarn::plan` resolved.
     Arena,
     /// A lab op with its arguments.
     Lab { op: &'static str, args: Value },
@@ -116,35 +149,14 @@ pub enum MemPending {
 /// The memory dialog: a run that was not started, the numbers, and what to do about it.
 pub struct MemWarn {
     pub check: MemCheck,
-    pub plan: Vec<Spec>,
+    /// The answer of `run_plan` for the arena run that was not started (one element);
+    /// empty for every other view.
+    pub plan: Vec<Value>,
     pub sel: usize,
     pub pending: MemPending,
     /// The governor's refusal (`{error: "resource_refused", message, assessment}`); none
     /// when the ask-first budget (`App::mem_limit`) raised the dialog.
     pub assessment: Option<Value>,
-}
-
-/// The ask-first budget of the arena, on top of the memory governor: returns the numbers
-/// when the estimate exceeds `limit`, `None` when the run may start. The estimate is 2x the
-/// size of `model.safetensors` (FP32 plus the dequantized QAT copy) for each distinct model
-/// not yet loaded. It is off unless the setting `memory.arena_limit_mb` (`App::mem_limit`)
-/// sets a budget; whether a run fits the machine is the governor's call (`resources_preflight`
-/// before the run, `Ctx::load_with` for every load), and the dialog's answers set the
-/// governor's scopes (`App::mem_choose`).
-pub fn mem_preflight(models: &[MemItem], limit: u64) -> Option<MemCheck> {
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut items = Vec::new();
-    let mut need = 0u64;
-    for m in models {
-        if m.loaded || !seen.insert(m.id.as_str()) {
-            continue;
-        }
-        let size = std::fs::metadata(m.dir.join("model.safetensors")).map(|x| x.len()).unwrap_or(0);
-        let bytes = size.saturating_mul(2);
-        items.push((m.id.clone(), bytes));
-        need = need.saturating_add(bytes);
-    }
-    (need > limit).then_some(MemCheck { need, limit, items })
 }
 
 fn gib(b: u64) -> String {
@@ -176,50 +188,71 @@ pub struct ArenaSummary {
     pub agreement: Vec<Vec<Option<f64>>>,
 }
 
-fn shown_toks(p: &Pane) -> Vec<&Tok> {
-    p.toks[..p.shown()].iter().filter(|t| !t.marker).collect()
+/// The sides of a plan (`run_plan`) when every slot can run: none when a slot's model is
+/// missing or unsupported, or there is no slot.
+fn plan_sides(plan: &Value) -> Option<Vec<Value>> {
+    let sides = plan["sides"].as_array()?;
+    let whole = plan["problems"].as_array().map(|p| p.is_empty()).unwrap_or(true);
+    (whole && !sides.is_empty()).then(|| sides.clone())
 }
 
 impl App {
+    /// The comparison of the run the panes show, as the core figures it (`run_state`'s
+    /// `compare`: the pair table of sides `a` and `b`, the summary of every side, the
+    /// agreement of every two). None when the panes show no run, or not these sides of
+    /// one. Asked again only when the panes hold something else than the last time.
+    fn compare(&self, a: usize, b: usize) -> Option<Value> {
+        #[cfg(test)]
+        if let Some(made_up) = self.arena_ui.test_compare {
+            return Some(made_up(self, a, b));
+        }
+        // (the panes may have been blanked under a run the core still has)
+        let run = self.arena_ui.run.as_ref().filter(|_| [a, b].iter().all(|i| self.panes.get(*i).is_some_and(|p| p.active)))?;
+        let held: String = self.panes.iter().map(|p| format!(" {}{}", p.toks.len(), if p.done.is_some() { "." } else { "" })).collect();
+        let key = format!("{run} {a} {b}{held}");
+        if let Some((covers, figures)) = self.arena_ui.compare.borrow().as_ref() {
+            if *covers == key {
+                return figures.clone();
+            }
+        }
+        let figures = self.client.call(None, "run_state", json!({"run_id": run, "tokens": false, "compare": {"a": a, "b": b}})).ok().map(|v| v["compare"].clone()).filter(|c| c.is_object());
+        *self.arena_ui.compare.borrow_mut() = Some((key, figures.clone()));
+        figures
+    }
+
+    /// The slots of the last arena run summed up, a row each, and how far every two agree:
+    /// the core's figures, with what the panes hold of each slot (its letter, name and
+    /// variant, and the two speeds its foot shows).
     pub fn arena_summary(&self) -> ArenaSummary {
         let n = self.arena_run.min(self.panes.len());
-        let toks: Vec<Vec<&Tok>> = self.panes[..n].iter().map(shown_toks).collect();
-        let rows = (0..n)
-            .map(|i| {
-                let t = &toks[i];
-                let len = t.len().max(1) as f64;
-                let lp = t.iter().map(|x| x.stat.logprob as f64).sum::<f64>() / len;
-                let h = t.iter().map(|x| x.stat.entropy as f64).sum::<f64>() / len;
-                let common = t.len().min(toks[0].len());
-                SlotStat {
-                    label: slot_label(i),
-                    name: self.panes[i].title.clone(),
-                    sub: self.panes[i].sub.clone(),
-                    n: t.len(),
-                    mean_logprob: lp,
-                    ppl: (-lp).exp(),
-                    mean_entropy: h,
-                    mac_tps: self.panes[i].mac_tps,
-                    n64_tps: self.panes[i].n64_tps,
-                    first_div: (0..common).find(|&x| t[x].stat.id != toks[0][x].stat.id),
-                }
+        let Some(c) = (n > 0).then(|| self.compare(0, 0)).flatten() else { return ArenaSummary { rows: Vec::new(), agreement: Vec::new() } };
+        let rows = c["summary"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(n)
+            .enumerate()
+            .map(|(i, r)| SlotStat {
+                label: slot_label(i),
+                name: self.panes[i].title.clone(),
+                sub: self.panes[i].sub.clone(),
+                n: r["n"].as_u64().unwrap_or(0) as usize,
+                mean_logprob: r["mean_logprob"].as_f64().unwrap_or(0.0),
+                ppl: r["ppl"].as_f64().unwrap_or(0.0),
+                mean_entropy: r["mean_entropy"].as_f64().unwrap_or(0.0),
+                mac_tps: self.panes[i].mac_tps,
+                n64_tps: self.panes[i].n64_tps,
+                first_div: r["differs_at"].as_u64().map(|d| d as usize),
             })
             .collect();
-        let agreement = (0..n)
-            .map(|i| {
-                (0..n)
-                    .map(|j| {
-                        let common = toks[i].len().min(toks[j].len());
-                        (common > 0).then(|| (0..common).filter(|&x| toks[i][x].stat.id == toks[j][x].stat.id).count() as f64 / common as f64)
-                    })
-                    .collect()
-            })
-            .collect();
+        let agreement = c["agreement"].as_array().into_iter().flatten().take(n).map(|row| row.as_array().into_iter().flatten().take(n).map(|a| a.as_f64()).collect()).collect();
         ArenaSummary { rows, agreement }
     }
 
     /// At least two valid slots while there are runnable models; slots of models that are
-    /// gone are dropped.
+    /// gone are dropped. (The shell calls this while it builds the app, before anything
+    /// may be on the bus: it goes by the shell's own model list, as `run_plan` without
+    /// slots does by the core's.)
     pub(super) fn default_arena_slots(&mut self) {
         let runnable: Vec<String> = self.entries.iter().filter(|e| e.runnable()).map(|e| e.id.clone()).collect();
         self.arena.retain(|s| runnable.contains(&s.model));
@@ -232,45 +265,41 @@ impl App {
         // the view opens with both slots in sight: the model list comes up when asked for
         self.arena_ui.popup.set(false);
         self.arena_ui.seen.set(Some(Focus::Normal));
+        // the models may have changed under the plan that was last asked for
+        *self.arena_ui.plan.borrow_mut() = None;
     }
 
-    /// What each slot runs. Slots left on auto that share a model are told apart, so the
-    /// comparison says something: a MoE runs k=2, k=4, …; a dense model runs FP32 then
-    /// N64-QAT. `None` when a slot's model is missing or unsupported.
-    pub fn arena_plan(&self) -> Option<Vec<Spec>> {
+    /// What `run_plan` is asked: the slots as they are, and what one left on auto follows
+    /// (the precision and the top-k of the strip).
+    fn plan_args(&self) -> Value {
+        json!({"slots": self.arena.iter().map(Slot::to_json).collect::<Vec<_>>(), "defaults": self.plan_defaults()})
+    }
+
+    /// What each slot runs, as the core resolves it (`run_plan`'s `sides`: the model, the
+    /// variant with its label, whether the slot has a setting of its own). Slots left on
+    /// auto that share a model are told apart there, so the comparison says something.
+    /// `None` when a slot's model is missing or unsupported. Asked again only when the
+    /// slots, the strip's defaults or the model list changed.
+    pub fn arena_plan(&self) -> Option<Vec<Value>> {
         if self.arena.is_empty() {
             return None;
         }
-        let is_auto = |s: &Slot| s.quant.is_none() && s.k.is_none();
-        let mut out = Vec::with_capacity(self.arena.len());
-        for (i, s) in self.arena.iter().enumerate() {
-            let e = self.entry(&s.model)?.clone();
-            if !e.runnable() {
-                return None;
+        let args = self.plan_args();
+        let key = format!("{args} {}", self.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>().join(" "));
+        if let Some((asked, sides)) = self.arena_ui.plan.borrow().as_ref() {
+            if *asked == key {
+                return sides.clone();
             }
-            let (moe, n_experts) = e.cfg.as_ref().map(|c| (c.is_moe(), c.n_experts)).unwrap_or((false, 0));
-            let mut quant = s.quant.unwrap_or(self.quant());
-            let mut k = if moe { s.k.filter(|k| (1..=n_experts).contains(k)).or_else(|| self.eff_k(&e)) } else { None };
-            if is_auto(s) {
-                let twins = self.arena.iter().filter(|o| is_auto(o) && o.model == s.model).count();
-                let nth = self.arena[..i].iter().filter(|o| is_auto(o) && o.model == s.model).count();
-                if twins >= 2 {
-                    if moe && n_experts >= 4 {
-                        let ks: Vec<usize> = [2usize, 4, 1, 3, 6, 8].into_iter().filter(|k| *k <= n_experts).collect();
-                        k = Some(ks[nth % ks.len()]);
-                    } else {
-                        quant = if nth % 2 == 0 { QuantMode::FP32 } else { QuantMode::N64 };
-                    }
-                }
-            }
-            out.push((e, quant, k));
         }
-        Some(out)
+        let sides = self.client.call(Some(SCOPE), "run_plan", args).ok().and_then(|plan| plan_sides(&plan));
+        *self.arena_ui.plan.borrow_mut() = Some((key, sides.clone()));
+        sides
     }
 
-    /// Slot edits invalidate what the panes show: stop an arena run and blank them.
+    /// Slot edits invalidate what the panes show: stop an arena run, blank the panes and
+    /// let the core forget the run.
     fn arena_changed(&mut self) {
-        if self.job.as_ref().map(|j| j.kind == JobKind::Arena).unwrap_or(false) || (self.view == View::Arena && self.panes.iter().any(|p| p.pending())) {
+        if self.job.as_ref().map(|j| j.kind == JobKind::Arena).unwrap_or(false) {
             self.cancel_job();
         }
         if self.arena_run > 0 {
@@ -278,6 +307,7 @@ impl App {
                 *p = Pane::empty();
             }
             self.arena_run = 0;
+            self.run_forget();
         }
         self.arena_focus = self.arena_focus.min(self.arena.len().saturating_sub(1));
         self.arena_ref = self.arena_ref.min(self.arena.len().saturating_sub(1));
@@ -462,95 +492,120 @@ impl App {
 
     pub(super) fn start_arena(&mut self) {
         self.cancel_job();
-        let Some(plan) = self.arena_plan() else {
-            self.status = "the arena needs runnable models in every slot (+ adds the highlighted one, - removes the focused slot)".into();
-            return;
-        };
-        if !self.mem_exit_ok && !self.mem_session_ok {
-            let items: Vec<MemItem> = plan.iter().map(|(e, _, _)| MemItem { id: e.id.clone(), dir: e.dir.clone(), loaded: cache_has(&self.cache, e) }).collect();
-            if let Some(check) = mem_preflight(&items, self.mem_limit) {
-                self.status = format!("not started: these slots would load about {} and the limit is {}", gib(check.need), gib(check.limit));
-                self.mem_warn = Some(MemWarn { check, plan, sel: 0, pending: MemPending::Arena, assessment: None });
+        // asked now, not read from the last frame's: what the memory guard and the
+        // ask-first budget say changes with what is loaded
+        let mut plan = match self.client.call(Some(SCOPE), "run_plan", self.plan_args()) {
+            Ok(plan) => plan,
+            Err(e) => {
+                self.status = format!("failed: {e:#}");
                 return;
             }
-            // the governor, asked through the ops layer before anything is loaded
-            let models: Vec<Value> = plan.iter().map(|(e, _, _)| json!({"model": e.id})).collect();
-            let ctl = JobCtl::new("tui-preflight").in_session(&self.arena_scope);
-            if let Ok(v) = ops::run_op(&self.ctx, "resources_preflight", json!({"op": "generate", "arguments": {"models": models, "prompt": ""}}), &ctl) {
-                if v["verdict"] == "refuse" {
-                    self.mem_refused(true, json!({"error": "resource_refused", "message": v["assessment"]["message"], "assessment": v["assessment"]}));
-                    return;
+        };
+        if self.arena.is_empty() || plan_sides(&plan).is_none() {
+            self.status = "the arena needs runnable models in every slot (+ adds the highlighted one, - removes the focused slot)".into();
+            return;
+        }
+        if !self.mem_exit_ok && !self.mem_session_ok {
+            // the ask-first budget is a setting of the context, and `run_plan` goes by it.
+            // The shell still holds the budget itself (`App::mem_limit`, in bytes): where
+            // the context has another one it is told, so the plan asks by what the app
+            // was given
+            let mine = (self.mem_limit != u64::MAX).then(|| self.mem_limit.div_ceil(1 << 20).clamp(1, 1 << 20));
+            if plan["ask_first"]["limit_bytes"].as_u64().map(|b| b >> 20) != mine {
+                let told = self.client.call(None, "settings_set", json!({"values": {tachibana::settings::key::ARENA_LIMIT_MB: mine.map(|mb| json!(mb)).unwrap_or(json!("off"))}}));
+                if let Some(again) = told.ok().and_then(|_| self.client.call(Some(SCOPE), "run_plan", self.plan_args()).ok()) {
+                    plan = again;
                 }
             }
+            let ask = &plan["ask_first"];
+            if ask["exceeded"] == true {
+                let check = MemCheck {
+                    need: ask["estimate_bytes"].as_u64().unwrap_or(0),
+                    limit: ask["limit_bytes"].as_u64().unwrap_or(0),
+                    items: ask["models"].as_array().into_iter().flatten().map(|m| (m["model_id"].as_str().unwrap_or_default().to_string(), m["bytes"].as_u64().unwrap_or(0))).collect(),
+                };
+                self.status = format!("not started: these slots would load about {} and the limit is {}", gib(check.need), gib(check.limit));
+                self.mem_warn = Some(MemWarn { check, plan: vec![plan], sel: 0, pending: MemPending::Arena, assessment: None });
+                return;
+            }
+            // the governor, asked before anything is loaded
+            if plan["preflight"]["verdict"] == "refuse" {
+                let a = plan["preflight"]["assessment"].clone();
+                self.mem_refused(true, json!({"error": "resource_refused", "message": a["message"], "assessment": a}));
+                return;
+            }
         }
-        self.launch_arena(plan);
+        self.launch_arena(&plan, false);
     }
 
-    fn launch_arena(&mut self, plan: Vec<Spec>) {
-        let ids = self.tok.encode(&self.input.text, true, false);
-        let n = plan.len();
+    /// Starts the arena run a plan resolved (`run_plan`): a pane for each of its sides,
+    /// then `run_start` with the sides as the plan gives them. `force` is one "run anyway"
+    /// of the memory dialog.
+    fn launch_arena(&mut self, plan: &Value, force: bool) {
+        let sides = plan["sides"].as_array().cloned().unwrap_or_default();
+        let n = sides.len();
+        // one seed for every slot, random mode or not (a random one is the core's to draw)
+        let seed = (!self.seed_random[self.view_idx()]).then_some(self.seed);
         self.panes = (0..n.max(2)).map(|_| Pane::empty()).collect();
-        for (i, (e, quant, k)) in plan.iter().enumerate() {
-            let mut pane = Pane::empty();
-            pane.title = format!("{} · {}", slot_label(i), e.display_name);
-            pane.sub = Self::side_label(e, *quant, *k);
-            pane.prefix = self.prefix_of(&ids);
-            pane.n64_tps = e.n64_tps;
-            pane.prev = ids.last().copied();
+        for (i, side) in sides.iter().enumerate() {
+            let pane = &mut self.panes[i];
+            pane.title = format!("{} · {}", slot_label(i), side["display_name"].as_str().unwrap_or_default());
+            pane.set_variant(&side["variant"]);
+            pane.n64_tps = side["n64_tps"].as_f64();
             pane.active = true;
-            pane.model_id = e.id.clone();
-            pane.prompt = ids.clone();
-            self.panes[i] = pane;
+            pane.model_id = side["model_id"].as_str().unwrap_or_default().to_string();
+            pane.seed = seed;
         }
         self.arena_run = n;
         self.arena_table_back = 0;
         self.arena_sum_scroll = 0;
-        // one seed for every slot, random mode or not
-        let seed = self.run_seed();
-        for (i, (_, quant, k)) in plan.iter().enumerate() {
-            self.panes[i].run = Some(super::flag_view::PaneRun { quant: quant.label().to_string(), top_k: *k, temperature: self.temperature, top_p: self.top_p, max_new: self.max_tokens, seed, retuned: false });
-        }
-        let params = self.params(self.max_tokens, seed);
-        self.spawn_gen(JobKind::Arena, plan, ids, params);
+        // (as the loads of the view always were: past the check after "this session" and
+        // "until exit")
+        let force = force || self.mem_exit_ok || self.mem_session_ok;
+        self.run_begin(JobKind::Arena, Some(SCOPE), plan["run_sides"].clone(), force);
     }
 
-    /// The answer to the memory warning: 0 this run, 1 this session, 2 until exit, 3 cancel.
+    /// The answer to the memory warning, by its place among the dialog's choices
+    /// (`choices`): this run, this session, until exit, cancel. What a choice does is its
+    /// row's `effect`: the first makes the refused call again past the guard, the next two
+    /// are a call (`resources_policy`) made under the scope the row names, and after any
+    /// of the three the refused call is made again.
     pub(super) fn mem_choose(&mut self, choice: usize) {
         let Some(w) = self.mem_warn.take() else { return };
         let cap_change = matches!(w.pending, MemPending::ChatCap(_));
-        let scope = match choice {
-            0 => MemScope::Run,
-            1 => MemScope::Session,
-            2 => MemScope::Exit,
+        let row = choices(&w.pending).get(choice);
+        let scope = match row.map(|r| r.effect) {
+            Some(Effect::Local { name: "retry_without_guard" }) => MemScope::Run,
+            Some(Effect::Op { op, arguments }) => {
+                let args = arguments();
+                let lasts = if args["scope"] == "process" { MemScope::Exit } else { MemScope::Session };
+                if let Err(e) = self.client.call(row.and_then(|r| r.scope), op, args) {
+                    self.status = format!("memory guard: {e:#}");
+                }
+                lasts
+            }
             _ => {
                 self.status = if cap_change { "context cap left as it was: nothing was reserved".into() } else { "run cancelled: nothing was loaded".into() };
                 return;
             }
         };
-        // each answer sets exactly the governor scope it names: this run is an invocation
-        // override on the run itself (the job override, for a job op); this session is the
-        // view's own scope; until exit is the process policy
-        let session = match &w.pending {
-            MemPending::Arena => self.arena_scope.clone(),
-            MemPending::Lab { .. } => self.lab.scope.clone(),
-            MemPending::Rerun | MemPending::ChatCap(_) => self.ctx.session.clone(),
-        };
         match scope {
             MemScope::Run => {}
-            MemScope::Session => self.mem_set_policy("session", &session, Some("off")),
+            // the choice's call has set the scope of the bus it names: the readout follows
+            MemScope::Session => self.mem_refresh(),
             MemScope::Exit => {
-                self.mem_set_policy("process", &session, Some("off"));
                 self.mem_exit_ok = true;
+                self.mem_refresh();
             }
         }
         let place = match w.pending {
             MemPending::Arena => {
-                match scope {
-                    MemScope::Run => self.mem_run_ok = true,
-                    MemScope::Session => self.mem_session_ok = true,
-                    MemScope::Exit => {}
+                if scope == MemScope::Session {
+                    self.mem_session_ok = true;
                 }
-                self.launch_arena(w.plan);
+                if let Some(plan) = w.plan.first() {
+                    self.launch_arena(plan, scope == MemScope::Run);
+                }
                 "until you leave the arena"
             }
             MemPending::Lab { op, mut args } => {
@@ -593,9 +648,11 @@ impl App {
         let a = &refusal["assessment"];
         let need = a["needed_bytes"].as_u64().unwrap_or(0);
         let check = MemCheck { need, limit: a["available_bytes"].as_u64().unwrap_or(0), items: vec![(a["plan"].as_str().unwrap_or("this run").to_string(), need)] };
-        let (pending, plan) = match self.arena_plan() {
-            Some(p) if arena => (MemPending::Arena, p),
-            _ => (MemPending::Rerun, Vec::new()),
+        // the arena's run is started again from its plan, any other view's by its run button
+        let plan = if arena { self.client.call(Some(SCOPE), "run_plan", self.plan_args()).ok().filter(|p| plan_sides(p).is_some()) } else { None };
+        let (pending, plan) = match plan {
+            Some(p) => (MemPending::Arena, vec![p]),
+            None => (MemPending::Rerun, Vec::new()),
         };
         self.status = "not started: refused by the memory guard".into();
         self.mem_warn = Some(MemWarn { check, plan, sel: 0, pending, assessment: Some(refusal) });
@@ -616,16 +673,27 @@ impl App {
         let Some(w) = self.mem_warn.as_mut() else { return false };
         match k.code {
             KeyCode::Up => w.sel = w.sel.saturating_sub(1),
-            KeyCode::Down | KeyCode::Tab => w.sel = (w.sel + 1).min(3),
-            KeyCode::Char('1') => self.mem_choose(0),
-            KeyCode::Char('2') => self.mem_choose(1),
-            KeyCode::Char('3') => self.mem_choose(2),
-            KeyCode::Esc | KeyCode::Char('c') => self.mem_choose(3),
+            KeyCode::Down | KeyCode::Tab => w.sel = (w.sel + 1).min(choices(&w.pending).len().saturating_sub(1)),
             KeyCode::Enter => {
                 let sel = w.sel;
                 self.mem_choose(sel);
             }
-            _ => {}
+            // the terminal's own second key for Cancel, the last choice
+            KeyCode::Char('c') => {
+                let last = choices(&w.pending).len().saturating_sub(1);
+                self.mem_choose(last);
+            }
+            // a choice by the key its row has (`1`, `2`, `3`, `Esc`)
+            code => {
+                let named = choices(&w.pending).iter().position(|c| match code {
+                    KeyCode::Char(ch) => c.key.len() == 1 && c.key.starts_with(ch),
+                    KeyCode::Esc => c.key == "Esc",
+                    _ => false,
+                });
+                if let Some(i) = named {
+                    self.mem_choose(i);
+                }
+            }
         }
         true
     }
@@ -964,7 +1032,9 @@ fn draw_models_popup(f: &mut Frame, app: &App, body: Rect) {
         }
         // the letters of the slots the model is in, then its architecture
         let letters: Vec<String> = app.arena.iter().enumerate().filter(|(_, s)| s.model == e.id).map(|(j, _)| slot_label(j)).collect();
-        let (badge, role) = if e.runnable() { (e.tag().to_string(), if e.is_moe() { Role::Moe } else { Role::Dense }) } else { (format!("{} unsup", glyph::REMOVE), Role::Error) };
+        // the badge is the word `models` has for the model (`tag`), with the terminal's mark
+        let tag = ops::model_ops::tag(e);
+        let (badge, role) = if e.runnable() { (tag.to_string(), if e.is_moe() { Role::Moe } else { Role::Dense }) } else { (format!("{} {tag}", glyph::REMOVE), Role::Error) };
         let mut tail = cut(&letters.join(" "), 9);
         if !tail.is_empty() {
             tail.push(' ');
@@ -1048,14 +1118,17 @@ fn draw_bar(f: &mut Frame, app: &App, bar: Rect, a: &Areas) {
 
 /// What slot `i` runs as its title says it: the precision, the MoE top-k, and whether the
 /// slot has a setting of its own. A pane that ran says what it ran.
-fn variant(app: &App, i: usize, plan: &Option<Vec<Spec>>) -> (String, Option<usize>, bool) {
+fn variant(app: &App, i: usize, plan: &Option<Vec<Value>>) -> (String, Option<usize>, bool) {
     let slot = app.arena.get(i);
     let own = slot.map(|s| s.quant.is_some() || s.k.is_some()).unwrap_or(false);
-    if let Some(run) = app.panes.get(i).filter(|p| p.active).and_then(|p| p.run.as_ref()) {
-        return (run.quant.clone(), run.top_k, own);
+    if let Some((quant, k)) = app.panes.get(i).filter(|p| p.active).and_then(|p| p.ran.as_ref()) {
+        return (quant.clone(), *k, own);
     }
     match plan.as_ref().and_then(|p| p.get(i)) {
-        Some((_, q, k)) => (q.label().to_string(), *k, own),
+        Some(side) => {
+            let (quant, k) = playground::variant_parts(&side["variant"]);
+            (quant, k, own)
+        }
         None => (slot.and_then(|s| s.quant).unwrap_or(app.quant()).label().to_string(), slot.and_then(|s| s.k), own),
     }
 }
@@ -1127,7 +1200,7 @@ pub(super) const IDLE: &str = "not run yet";
 
 /// One pane: its slot on the first row (letter, model, variant), the output, and a foot
 /// with the speed, the token count, the winner mark and the slot's move and remove marks.
-fn draw_slot(f: &mut Frame, app: &App, i: usize, rect: Rect, on_rule: bool, plan: &Option<Vec<Spec>>, keyboard: bool) {
+fn draw_slot(f: &mut Frame, app: &App, i: usize, rect: Rect, on_rule: bool, plan: &Option<Vec<Value>>, keyboard: bool) {
     if rect.width < 4 || rect.height == 0 {
         return;
     }
@@ -1175,7 +1248,7 @@ fn draw_slot(f: &mut Frame, app: &App, i: usize, rect: Rect, on_rule: bool, plan
 /// what the slot really runs, bold when the slot has a setting of its own. A click on the
 /// name focuses the slot, on the precision or the top-k steps the slot's own.
 #[allow(clippy::too_many_arguments)]
-fn draw_slot_title(f: &mut Frame, app: &App, i: usize, rect: Rect, on_rule: bool, plan: &Option<Vec<Spec>>, focused: bool, keyboard: bool) {
+fn draw_slot_title(f: &mut Frame, app: &App, i: usize, rect: Rect, on_rule: bool, plan: &Option<Vec<Value>>, focused: bool, keyboard: bool) {
     let (x, y) = (rect.x, rect.y);
     // the last cell is the gutter; on a header rule one more cell of rule closes the row
     let end = rect.right() - 1 - u16::from(on_rule);
@@ -1246,9 +1319,9 @@ fn draw_slot_foot(f: &mut Frame, app: &App, i: usize, row: Rect, pane: Option<&P
     // narrow pane, and where a four-digit speed would otherwise cost the winner mark
     let needed = pane.map(|p| {
         let shown = p.toks[..p.shown()].iter().filter(|t| !t.marker).count();
-        let total = p.gen_count();
+        let total = p.sampled();
         let count = if shown < total { format!("{shown}/{total}") } else { shown.to_string() };
-        let can_win = i < app.arena_run && app.arena_run >= 2 && p.done.is_some() && !p.pending();
+        let can_win = i < app.arena_run && app.arena_run >= 2 && p.done.is_some();
         let mark = if p.flagged == Some("winner") { 8 } else { 6 };
         format!("{:.0} tok/s Mac", p.mac_tps).width() + 2 + count.width() + 4 + if can_win { 2 + mark } else { 0 }
     });
@@ -1276,11 +1349,11 @@ fn draw_slot_foot(f: &mut Frame, app: &App, i: usize, row: Rect, pane: Option<&P
     let Some(p) = pane else { return };
     let (text, muted) = (fg(Role::Text), fg(Role::Muted));
     let shown = p.toks[..p.shown()].iter().filter(|t| !t.marker).count();
-    let total = p.gen_count();
+    let total = p.sampled();
     let mut groups: Vec<(u8, Vec<Span<'static>>)> = vec![(0, vec![sp(format!("{:.0}", p.mac_tps), text), sp(" tok/s Mac", muted)])];
     groups.push((1, vec![sp(if shown < total { format!("{shown}/{total}") } else { shown.to_string() }, text), sp(" tok", muted)]));
     // a finished run of two slots or more can be given a winner
-    let can_win = i < app.arena_run && app.arena_run >= 2 && p.done.is_some() && !p.pending();
+    let can_win = i < app.arena_run && app.arena_run >= 2 && p.done.is_some();
     let won = p.flagged == Some("winner");
     let mark = if won { format!("{} winner", glyph::BEST) } else { "winner".to_string() };
     if can_win {
@@ -1315,6 +1388,20 @@ fn draw_slot_foot(f: &mut Frame, app: &App, i: usize, row: Rect, pane: Option<&P
     }
 }
 
+/// The style of one piece of a pane's stream: the mark of a retune, a control token, a
+/// token in its log-probability's heat step, or plain.
+fn tok_style(app: &App, t: &Tok) -> Style {
+    if t.marker {
+        bold(Role::Muted)
+    } else if t.special {
+        fg(Role::Faint)
+    } else if app.heat {
+        fg(theme::heat(t.stat.logprob))
+    } else {
+        fg(Role::Text)
+    }
+}
+
 /// The stream of one pane as wrapped lines: the prompt as fed (muted), then the output.
 fn pane_lines(app: &App, pane: &Pane, width: usize) -> Vec<Line<'static>> {
     let mut segs: Vec<(String, Style)> = Vec::new();
@@ -1323,16 +1410,7 @@ fn pane_lines(app: &App, pane: &Pane, width: usize) -> Vec<Line<'static>> {
     }
     let shown = pane.shown();
     for t in &pane.toks[..shown] {
-        let style = if t.marker {
-            bold(Role::Muted)
-        } else if t.special {
-            fg(Role::Faint)
-        } else if app.heat {
-            fg(theme::heat(t.stat.logprob))
-        } else {
-            fg(Role::Text)
-        };
-        segs.push((t.text.clone(), style));
+        segs.push((t.text.clone(), tok_style(app, t)));
     }
     if pane.active && (pane.done.is_none() || shown < pane.toks.len()) {
         let lit = (app.started.elapsed().as_millis() / 400) % 2 == 0;
@@ -1423,8 +1501,12 @@ fn draw_summary(f: &mut Frame, app: &App, inner: Rect, gutter: u16) {
         return;
     }
     let (text, muted) = (fg(Role::Text), fg(Role::Muted));
-    // the columns between the name and the shares: (header, width, what it is worth)
-    const COLS: [(&str, usize, u8); 7] = [("n", 4, 5), ("log-p", 7, 1), ("ppl", 7, 2), ("H", 6, 6), ("tok/s Mac", 9, 3), ("tok/s N64", 9, 4), ("differs at", 10, 0)];
+    // the heads are the shared table's (`describe`'s `columns.arena_summary`): the slot,
+    // what it ran and its model, then the figures
+    let heads = tachibana::ui::ARENA_SUMMARY_COLUMNS;
+    let head_of = |i: usize| heads.get(i).map(|c| c.label).unwrap_or_default();
+    // the columns between the name and the shares: (width, what it is worth)
+    const COLS: [(usize, u8); 7] = [(4, 5), (7, 1), (7, 2), (6, 6), (9, 3), (9, 4), (10, 0)];
     // the slot, what it ran (`N64-QAT k=4`), its model
     const VARIANT: usize = 11;
     const NAME_MIN: usize = 8;
@@ -1434,18 +1516,18 @@ fn draw_summary(f: &mut Frame, app: &App, inner: Rect, gutter: u16) {
     let mut left = w.saturating_sub(base + if shares > 0 { 2 + shares * 5 } else { 0 });
     let mut keep = [false; COLS.len()];
     let mut order: Vec<usize> = (0..COLS.len()).collect();
-    order.sort_by_key(|&i| COLS[i].2);
+    order.sort_by_key(|&i| COLS[i].1);
     for i in order {
-        if COLS[i].1 + 2 <= left {
+        if COLS[i].0 + 2 <= left {
             keep[i] = true;
-            left -= COLS[i].1 + 2;
+            left -= COLS[i].0 + 2;
         }
     }
     let nw = NAME_MIN + left.min(22);
-    let mut head = vec![sp(format!("{:<4}  {}  {}", "slot", fit("variant", VARIANT), fit("model", nw)), muted)];
-    for (i, (name, cw, _)) in COLS.iter().enumerate() {
+    let mut head = vec![sp(format!("{:<4}  {}  {}", head_of(0), fit(head_of(1), VARIANT), fit(head_of(2), nw)), muted)];
+    for (i, (cw, _)) in COLS.iter().enumerate() {
         if keep[i] {
-            head.push(sp(format!("  {name:>cw$}"), muted));
+            head.push(sp(format!("  {:>cw$}", head_of(3 + i)), muted));
         }
     }
     if shares > 0 {
@@ -1483,7 +1565,7 @@ fn draw_summary(f: &mut Frame, app: &App, inner: Rect, gutter: u16) {
         for (c, (value, style)) in cells.into_iter().enumerate() {
             if keep[c] {
                 spans.push(sp("  ", text));
-                spans.extend(num(cut(&value, COLS[c].1), COLS[c].1, style));
+                spans.extend(num(cut(&value, COLS[c].0), COLS[c].0, style));
             }
         }
         if shares > 0 {
@@ -1501,7 +1583,7 @@ fn draw_summary(f: &mut Frame, app: &App, inner: Rect, gutter: u16) {
     if inner.height >= 3 {
         let mut notes: Vec<(u8, Vec<Span<'static>>)> = vec![(0, vec![sp("% same token as the slot of the column", muted)])];
         if keep[6] {
-            notes.push((1, vec![sp(format!("differs at: first difference from {}", slot_label(0)), muted)]));
+            notes.push((1, vec![sp(format!("{}: first difference from {}", head_of(9), slot_label(0)), muted)]));
         }
         if shares < n {
             notes.push((2, vec![sp(format!("{shares} of {n} columns fit"), muted)]));
@@ -1512,31 +1594,35 @@ fn draw_summary(f: &mut Frame, app: &App, inner: Rect, gutter: u16) {
 }
 
 /// One pair of slots token by token: the token, its log-probability and the entropy of its
-/// distribution on each side, and the difference of the two log-probabilities.
+/// distribution on each side, and the difference of the two log-probabilities. The rows
+/// and the figures of the foot are the core's (`run_state`'s `compare.pair`).
 fn draw_pair(f: &mut Frame, app: &App, inner: Rect, gutter: u16, pa: usize, pb: usize) {
-    let empty = Pane::empty();
-    let pane = |i: usize| app.panes.get(i).filter(|p| p.active).unwrap_or(&empty);
-    let ta = shown_toks(pane(pa));
-    let tb = shown_toks(pane(pb));
-    let n = ta.len().max(tb.len());
-    if n == 0 {
+    let figures = app.compare(pa, pb);
+    let pair = figures.as_ref().map(|c| &c["pair"]);
+    let none = Vec::new();
+    let table = pair.and_then(|p| p["rows"].as_array()).unwrap_or(&none);
+    let n = table.len();
+    let Some(pair) = pair.filter(|_| n > 0) else {
         empty_table(f, inner, "Run the arena to compare the slots token by token.");
         return;
-    }
+    };
     let (la, lb) = (slot_label(pa), slot_label(pb));
     let w = inner.width as usize;
     let (text, muted, rule) = (fg(Role::Text), fg(Role::Muted), fg(Role::Rule));
+    // the heads are the shared table's (`describe`'s `columns.arena_pair`)
+    let heads = tachibana::ui::ARENA_PAIR_COLUMNS;
+    let head_of = |i: usize| heads.get(i).map(|c| c.label).unwrap_or_default();
     // #, then on each side the token, its log-p and H, then the difference: 7 columns.
     // Where that leaves a token fewer than 8 cells, the two H columns give way.
     let token_w = |with_h: usize| w.saturating_sub(4 + 2 + 2 * (1 + 7 + with_h) + 3 + 3 + 6) / 2;
     let with_h = token_w(2 + 6) >= 8;
     let pw = token_w(if with_h { 2 + 6 } else { 0 }).clamp(4, 24);
     let bar = || [sp(" ", text), sp(glyph::VRULE, rule), sp(" ", text)];
-    let mut head = vec![sp(format!("{:>4}  ", "#"), muted)];
+    let mut head = vec![sp(format!("{:>4}  ", head_of(0)), muted)];
     for l in [&la, &lb] {
-        head.push(sp(format!("{} {:>7}", fit(&format!("{l} token"), pw), "log-p"), muted));
+        head.push(sp(format!("{} {:>7}", fit(&format!("{l} {}", head_of(1)), pw), head_of(2)), muted));
         if with_h {
-            head.push(sp(format!("  {:>6}", "H"), muted));
+            head.push(sp(format!("  {:>6}", head_of(3)), muted));
         }
         head.extend(bar());
     }
@@ -1550,33 +1636,33 @@ fn draw_pair(f: &mut Frame, app: &App, inner: Rect, gutter: u16, pa: usize, pb: 
     let last = n.min(first + rows);
     let body = Rect { x: inner.x, y: inner.y + 1, width: inner.width, height: rows as u16 };
     app.regions.borrow_mut().scroll(body, Scroll::ArenaTable(max_back));
-    for i in first..last {
+    for (i, row) in table.iter().enumerate().take(last).skip(first) {
         let mut spans = vec![sp(format!("{i:>4}  "), muted)];
-        for t in [ta.get(i), tb.get(i)] {
+        for t in [row.get("a"), row.get("b")] {
             match t {
                 Some(t) => {
-                    spans.push(sp(piece(&t.text, pw), if t.special { fg(Role::Faint) } else { text }));
+                    let logprob = t["logprob"].as_f64().unwrap_or(0.0) as f32;
+                    spans.push(sp(piece(t["piece"].as_str().unwrap_or_default(), pw), if t["special"] == true { fg(Role::Faint) } else { text }));
                     spans.push(sp(" ", text));
-                    spans.extend(num(format!("{:.3}", t.stat.logprob), 7, fg(theme::heat(t.stat.logprob))));
+                    spans.extend(num(format!("{logprob:.3}"), 7, fg(theme::heat(logprob))));
                     if with_h {
-                        spans.push(sp(format!("  {:>6.3}", t.stat.entropy), muted));
+                        spans.push(sp(format!("  {:>6.3}", t["entropy"].as_f64().unwrap_or(0.0) as f32), muted));
                     }
                 }
                 None => spans.push(sp(" ".repeat(pw + 8 + if with_h { 8 } else { 0 }), text)),
             }
             spans.extend(bar());
         }
-        if let (Some(x), Some(y)) = (ta.get(i), tb.get(i)) {
-            spans.push(sp(format!("{:>+6.2}", y.stat.logprob - x.stat.logprob), text));
+        if let Some(delta) = row["delta"].as_f64() {
+            spans.push(sp(format!("{:>+6.2}", delta as f32), text));
         }
         put_spans(f, inner.x, body.y + (i - first) as u16, &spans, inner.right());
     }
     if inner.height >= 2 {
-        let common = ta.len().min(tb.len());
-        let agree = (0..common).filter(|&i| ta[i].stat.id == tb[i].stat.id).count();
-        let diverge = (0..common).find(|&i| ta[i].stat.id != tb[i].stat.id);
+        let common = pair["common"].as_u64().unwrap_or(0);
+        let agree = pair["same_tokens"].as_u64().unwrap_or(0);
         let mut notes: Vec<(u8, Vec<Span<'static>>)> = vec![(0, vec![sp("same token ", muted), sp(format!("{agree} of {common}"), text)])];
-        match diverge {
+        match pair["first_difference"].as_u64() {
             Some(i) => notes.push((1, vec![sp("first difference at ", muted), sp(format!("#{i}"), text)])),
             None if common > 0 => notes.push((1, vec![sp("identical so far", muted)])),
             None => {}
@@ -1589,16 +1675,15 @@ fn draw_pair(f: &mut Frame, app: &App, inner: Rect, gutter: u16, pa: usize, pb: 
     widgets::scrollbar(f, app, gutter, body.y, body.height, n, rows, first, Scroll::ArenaTable(max_back));
 }
 
-const CHOICES: [&str; 4] = ["Run anyway (this run)", "Run anyway (this session: until you leave the arena)", "Run anyway (until exit)", "Cancel"];
-
 /// The dialog's choices: the same four in the same order for every view; only what "this
-/// session" covers differs.
-fn choices(p: &MemPending) -> [&'static str; 4] {
+/// session" covers differs. They are rows of the shared table (`describe`'s `dialogs`):
+/// each has its key, its words, and what it does (`App::mem_choose`).
+fn choices(p: &MemPending) -> &'static [tachibana::ui::Choice] {
     match p {
-        MemPending::Arena => CHOICES,
-        MemPending::Lab { .. } => ["Run anyway (this run)", "Run anyway (this session: the lab tab)", "Run anyway (until exit)", "Cancel"],
-        MemPending::Rerun => ["Run anyway (this run)", "Run anyway (this session: playground, chat and eval)", "Run anyway (until exit)", "Cancel"],
-        MemPending::ChatCap(_) => ["Raise anyway (this change)", "Raise anyway (this session: playground, chat and eval)", "Raise anyway (until exit)", "Cancel"],
+        MemPending::Arena => tachibana::ui::DIALOG_ARENA,
+        MemPending::Lab { .. } => tachibana::ui::DIALOG_LAB,
+        MemPending::Rerun => tachibana::ui::DIALOG_RERUN,
+        MemPending::ChatCap(_) => tachibana::ui::DIALOG_CHAT_CAP,
     }
 }
 
@@ -1665,7 +1750,7 @@ pub fn draw_mem_warn(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from(""));
     }
     lines.extend(numbers);
-    let list: Vec<Choice> = labels.iter().enumerate().map(|(i, c)| Choice { key: if i < 3 { (i + 1).to_string() } else { "Esc".into() }, label: c.to_string(), on: i == w.sel }).collect();
+    let list: Vec<Choice> = labels.iter().enumerate().map(|(i, c)| Choice { key: c.key.to_string(), label: c.label.to_string(), on: i == w.sel }).collect();
     let rect = widgets::dialog(f, area, "Memory guard", &lines, &list);
     let mut reg = app.regions.borrow_mut();
     // it blocks: everything behind it does nothing, only its choices act
@@ -1676,14 +1761,15 @@ pub fn draw_mem_warn(f: &mut Frame, app: &App, area: Rect) {
 }
 
 impl App {
-    /// Leaving the arena ends a "this session" memory override.
+    /// Leaving the arena ends a "this session" memory override: of the scope the arena's
+    /// calls are made in.
     pub(super) fn arena_left(&mut self) {
-        self.mem_session_ok = false;
+        let held = std::mem::take(&mut self.mem_session_ok);
         self.mem_warn = None;
         self.arena_ui.popup.set(false);
-        if self.arena_scope.policy().is_some() {
-            let scope = self.arena_scope.clone();
-            self.mem_set_policy("session", &scope, None);
+        if held {
+            let _ = self.client.call(Some(SCOPE), "resources_policy", json!({"scope": "session", "policy": "clear"}));
+            self.mem_refresh();
         }
     }
 }

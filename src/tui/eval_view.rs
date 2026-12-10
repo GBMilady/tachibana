@@ -11,18 +11,248 @@
 //! The table shows as many of its nine columns as fit with the model id whole, the last
 //! ones going first: nine from 120 columns, seven at 80.
 
+use super::client::Reply;
 use super::mouse::{EvalCol, Hit, InputBox, Scroll, Tip};
 use super::playground::draw_input;
 use super::theme::{fg, on, Role};
 use super::ui::{fit, rfit, wrap_words};
-use super::{glyph, keymap, ui, widgets, App, Cols, Focus};
+use super::{glyph, keymap, ui, widgets, App, Cols, Focus, JobKind, View};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
-use tachibana::eval::VariantResult;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use tachibana::bus::{self, Event};
+use tachibana::eval::{PromptScore, VariantResult};
+use tachibana::ops::run_ops::eval_best;
+use tachibana::resources::OVERRIDE_FIELD;
+use tachibana::settings;
+use tachibana::ui::{Column, EVAL_COLUMNS};
 use unicode_width::UnicodeWidthStr;
+
+// ---- the run: the `eval` job of the core, and what the view holds of it ----
+
+/// What the view shows of the suite: filled from the events of the `eval` job
+/// (`progress`, `partial`, `state` on `job:<id>`) and, when it has ended, from its status.
+#[derive(Default)]
+pub struct EvalState {
+    pub running: bool,
+    pub total: usize,
+    pub done: usize,
+    pub label: String,
+    pub results: Vec<VariantResult>,
+    /// Where the job wrote the report: (`report.md`, `result.json`), both under
+    /// `<reports>/<job_id>/`.
+    pub report: Option<(PathBuf, PathBuf)>,
+    pub error: Option<String>,
+    pub sel: usize,
+    pub files: Vec<PathBuf>,
+    /// The job the view follows, while it does. Its events are the view's; those of a job
+    /// the view has let go of (stopped, superseded) are not.
+    job: Option<String>,
+    /// Every job this view has started.
+    started: Vec<String>,
+}
+
+impl EvalState {
+    /// Whether a job is one of this view's suites. (The lab's jobs panel lists every job
+    /// of the process but these: they are this view's runs, shown in this view.)
+    pub(super) fn is_own(&self, job_id: &str) -> bool {
+        self.started.iter().any(|id| id == job_id)
+    }
+}
+
+/// A row of the suite as the job gives it (`partial.item`, `result.report.results[]`).
+fn row_of(v: &Value) -> VariantResult {
+    let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let num = |k: &str| v[k].as_f64();
+    let count = |x: &Value| x.as_u64().unwrap_or(0);
+    VariantResult {
+        model_id: text("model_id"),
+        display_name: text("display_name"),
+        family: text("family"),
+        variant: text("variant"),
+        quant: text("quant"),
+        top_k: v["top_k"].as_u64().map(|k| k as usize),
+        n64_tps: num("n64_tps"),
+        rdram_mb: num("rdram_mb"),
+        val_ce: num("val_ce"),
+        params: count(&v["params"]),
+        tokens_scored: count(&v["tokens_scored"]) as usize,
+        ce: num("ce").unwrap_or(f64::NAN),
+        ppl: num("ppl").unwrap_or(f64::NAN),
+        relu2_active_pct: num("relu2_active_pct"),
+        relu2_active_pct_by_layer: v["relu2_active_pct_by_layer"].as_array().map(|a| a.iter().map(|x| x.as_f64()).collect()).unwrap_or_default(),
+        block_active_pct: num("block_active_pct"),
+        expert_load: v["expert_load"].as_array().map(|a| a.iter().map(count).collect()),
+        expert_load_by_layer: v["expert_load_by_layer"].as_array().map(|a| a.iter().map(|l| l.as_array().map(|l| l.iter().map(count).collect()).unwrap_or_default()).collect()),
+        expert_share_min: num("expert_share_min"),
+        expert_share_max: num("expert_share_max"),
+        mac_tps: num("mac_tps").unwrap_or(0.0),
+        seconds: num("seconds").unwrap_or(0.0),
+        prompts: v["prompts"]
+            .as_array()
+            .map(|a| a.iter().map(|p| PromptScore { id: p["id"].as_str().unwrap_or_default().to_string(), tokens_scored: count(&p["tokens_scored"]) as usize, windows: count(&p["windows"]) as usize, ce: p["ce"].as_f64().unwrap_or(f64::NAN), ppl: p["ppl"].as_f64().unwrap_or(f64::NAN) }).collect())
+            .unwrap_or_default(),
+    }
+}
+
+/// The refusal of the memory guard as the dialog takes it, from the error of a call.
+fn refusal(e: &anyhow::Error) -> Value {
+    let a = bus::error_json(e)["assessment"].clone();
+    json!({"error": "resource_refused", "message": a["message"], "assessment": a})
+}
+
+impl App {
+    /// SEAM (the shell calls it for every event of the bus, once per pass of the event
+    /// loop). The view's events are those of the job it follows (`job:<id>`): `progress`
+    /// is how far the suite is, `partial` a row that is scored, `state` that it waits,
+    /// runs or has ended. True when it changed what the view shows.
+    pub(super) fn eval_event(&mut self, ev: &Event) -> bool {
+        let Some(id) = self.eval.job.clone() else { return false };
+        if ev.is_gap() {
+            // events were lost: the job's status has everything they said
+            self.with_status_of(View::Eval, |app| app.eval_read(&id));
+            return true;
+        }
+        if ev.topic != bus::job_topic(&id) {
+            return false;
+        }
+        match ev.kind {
+            "progress" => {
+                self.eval.done = ev.data["done"].as_u64().unwrap_or(0) as usize;
+                self.eval.total = ev.data["total"].as_u64().unwrap_or(0) as usize;
+                self.eval.label = ev.data["label"].as_str().unwrap_or_default().to_string();
+            }
+            "partial" => match ev.data["index"].as_u64().map(|i| i as usize) {
+                // (a row the status of the job has shown already comes once more as its event)
+                Some(i) if i < self.eval.results.len() => return false,
+                Some(i) if i == self.eval.results.len() => self.eval.results.push(row_of(&ev.data["item"])),
+                _ => self.with_status_of(View::Eval, |app| app.eval_read(&id)),
+            },
+            "state" => match ev.data["state"].as_str() {
+                Some("queued") if ev.data["waiting_on"].is_string() => self.eval.label = format!("waiting for {}", ev.data["waiting_on"].as_str().unwrap_or("memory")),
+                Some("done" | "failed" | "cancelled") => self.with_status_of(View::Eval, |app| app.eval_read(&id)),
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    /// SEAM (the shell calls it with the answer of a call this view made with
+    /// `self.client.spawn(Some(View::Eval), ..)`): the answer of the `job_cancel` of a
+    /// suite that was stopped. The view has let go of that job already.
+    pub(super) fn eval_reply(&mut self, _reply: Reply) {}
+
+    /// SEAM (the shell calls it when this view's job is taken off before it ended: stopped
+    /// by the user or superseded): the job is cancelled on the bus. `job_cancel` waits a
+    /// moment for the job to notice, so it is not made on the event loop; the view forgets
+    /// the job now, and what the job still says is not the view's any more.
+    pub(super) fn eval_halt(&mut self) {
+        if let Some(id) = self.eval.job.take() {
+            self.client.spawn(Some(View::Eval), None, "job_cancel", json!({"job_id": id}));
+        }
+    }
+
+    /// Run eval: the `eval` job, with the files of the strip, into the reports directory.
+    /// The job answers at once with its id; what it does arrives as events.
+    pub(super) fn start_eval(&mut self) {
+        // one "run anyway" of the memory dialog covers this start, "until exit" every start
+        let force = std::mem::take(&mut self.mem_run_ok) || self.mem_exit_ok;
+        let files: Vec<String> = self.eval.files.iter().map(|p| p.display().to_string()).collect();
+        let mut args = json!({"builtin": self.with_settings(|s| s.bool(settings::key::EVAL_BUILTIN)), "files": files, "out_dir": self.report_dir.display().to_string()});
+        if force {
+            args[OVERRIDE_FIELD] = json!("off");
+        }
+        match self.client.call(None, "eval", args) {
+            Ok(status) => {
+                // (a suite still going is stopped here, before the new job is the view's)
+                self.new_job(JobKind::Eval);
+                self.eval.job = status["job_id"].as_str().map(String::from);
+                self.eval.started.extend(self.eval.job.clone());
+                self.eval.running = true;
+                self.eval.total = 0;
+                self.eval.done = 0;
+                self.eval.results.clear();
+                self.eval.report = None;
+                self.eval.error = None;
+                self.eval.sel = 0;
+                self.eval.label = "starting".into();
+            }
+            // nothing was started: the dialog of the memory guard, or what the op said
+            Err(e) if bus::error_kind(&e) == "resource_refused" => self.mem_refused(false, refusal(&e)),
+            Err(e) => self.eval.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// Reads the job's status and takes everything it says: how far it is, the rows it has
+    /// scored, and when it has ended how: the report it wrote, its error, a refusal of the
+    /// memory guard (the dialog).
+    fn eval_read(&mut self, id: &str) {
+        let status = match self.client.call(None, "job_status", json!({"job_id": id})) {
+            Ok(s) => s,
+            Err(e) => {
+                self.eval_ended();
+                self.eval.error = Some(format!("{e:#}"));
+                return;
+            }
+        };
+        let result = &status["result"];
+        let rows = result["report"]["results"].as_array().or_else(|| status["partial"].as_array());
+        if let Some(rows) = rows.filter(|r| r.len() != self.eval.results.len()) {
+            self.eval.results = rows.iter().map(row_of).collect();
+        }
+        if let Some(total) = status["progress"]["total"].as_u64().filter(|t| *t > 0) {
+            self.eval.total = total as usize;
+            self.eval.done = status["progress"]["done"].as_u64().unwrap_or(0) as usize;
+        }
+        match status["state"].as_str() {
+            Some("done") => {
+                self.eval_ended();
+                self.eval.done = self.eval.total;
+                self.eval.label = "done".into();
+                let path = |k: &str| result["artifacts"][k].as_str().map(PathBuf::from);
+                if let (Some(md), Some(numbers)) = (path("md"), path("json")) {
+                    // the strip names the report and its balloon has the whole path
+                    let dir = md.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let name = md.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.status = format!("eval report written: {dir}/{name}");
+                    self.eval.report = Some((md, numbers));
+                }
+            }
+            Some("failed") => {
+                self.eval_ended();
+                match status.get("resource_refused") {
+                    // as a load that was refused: the dialog
+                    Some(r) => self.mem_refused(false, r.clone()),
+                    None => self.eval.error = Some(status["error"].as_str().unwrap_or("the eval job failed").to_string()),
+                }
+            }
+            Some("cancelled") => {
+                self.eval_ended();
+                self.eval.label = "cancelled".into();
+            }
+            // still queued or running (read after a gap)
+            _ => {
+                if let Some(label) = status["progress"]["label"].as_str().filter(|l| !l.is_empty()) {
+                    self.eval.label = label.to_string();
+                }
+            }
+        }
+    }
+
+    /// The job the view followed has ended: the view is free again.
+    fn eval_ended(&mut self) {
+        self.eval.job = None;
+        self.eval.running = false;
+        if self.job.as_ref().map(|j| j.kind) == Some(JobKind::Eval) {
+            self.job = None;
+        }
+    }
+}
 
 /// The width of the detail column from 160 columns, its caret column and gutter included.
 const DETAIL_W: u16 = 46;
@@ -75,21 +305,17 @@ pub(super) fn draw(f: &mut Frame, app: &App, body: Rect) {
     }
 }
 
+/// The row of the shared table of eval columns (`tachibana::ui::EVAL_COLUMNS`, in table
+/// order as `EvalCol::ALL`) for a column.
+fn column(c: EvalCol) -> &'static Column {
+    &EVAL_COLUMNS[EvalCol::ALL.iter().position(|x| *x == c).unwrap_or(0)]
+}
+
 /// SEAM (`App::tip_text` calls it for `Tip::Column`). What the balloon of a column of
 /// the eval table says: (the column's full name, what it measures and on which side, in
 /// one or two sentences).
-pub fn column_tip(col: EvalCol) -> (&'static str, &'static str) {
-    match col {
-        EvalCol::Model => ("Model", "The id of the model that was scored. The suite scores every runnable model of the models root."),
-        EvalCol::Variant => ("Variant", "How the model ran: FP32 is the float reference, N64-QAT the console's quantised arithmetic. A MoE is also scored at other top-k."),
-        EvalCol::Ce => ("Cross-entropy", "Mean cross-entropy over the tokens of the suite's prompts, in nats per token. Lower is better; the lowest N64-QAT row has the mark."),
-        EvalCol::ValCe => ("Validation CE", "The training run's own validation cross-entropy, from the manifest: a different and far larger set, shown for scale. This suite does not measure it."),
-        EvalCol::Ppl => ("Perplexity", "The exponential of the cross-entropy: as many equally likely next tokens as the model is unsure between."),
-        EvalCol::Relu => ("ReLU² active", "Percent of hidden units above zero, averaged over the scored tokens and the layers. On a MoE, over the experts the router picked."),
-        EvalCol::N64 => ("N64 tokens per second", "The model's speed on the console, from the manifest of the models root. The suite does not measure it."),
-        EvalCol::Rdram => ("RDRAM", "The memory the model needs on the console, in megabytes, from the manifest of the models root."),
-        EvalCol::Mac => ("Mac tokens per second", "How fast this run scored on this machine, in tokens per second."),
-    }
+pub fn column_tip(c: EvalCol) -> (&'static str, &'static str) {
+    (column(c).title, column(c).tip)
 }
 
 impl App {
@@ -103,18 +329,8 @@ impl App {
 
 /// The header of a column: (in full, short). The first is the column's name wherever the
 /// app names it (`EvalCol::label` is the old header, in capitals).
-pub(super) fn head_of(col: EvalCol) -> (&'static str, &'static str) {
-    match col {
-        EvalCol::Model => ("model", "model"),
-        EvalCol::Variant => ("variant", "variant"),
-        EvalCol::Ce => ("CE", "CE"),
-        EvalCol::ValCe => ("val CE", "val CE"),
-        EvalCol::Ppl => ("PPL", "PPL"),
-        EvalCol::Relu => ("ReLU² %", "ReLU²%"),
-        EvalCol::N64 => ("N64 tok/s", "N64 t/s"),
-        EvalCol::Rdram => ("RDRAM MB", "RDRAM"),
-        EvalCol::Mac => ("Mac tok/s", "Mac t/s"),
-    }
+pub(super) fn head_of(c: EvalCol) -> (&'static str, &'static str) {
+    (column(c).label, column(c).short)
 }
 
 /// The seven columns of figures, in table order, and the least width each has when the
@@ -125,18 +341,20 @@ fn num(x: Option<f64>, d: usize) -> String {
     x.map(|v| format!("{v:.d$}")).unwrap_or_else(|| "-".into())
 }
 
-/// A row's figure in a column, as the table prints it.
-fn figure(r: &VariantResult, col: EvalCol) -> String {
-    match col {
-        EvalCol::Ce => format!("{:.4}", r.ce),
-        EvalCol::ValCe => num(r.val_ce, 4),
-        EvalCol::Ppl => format!("{:.1}", r.ppl),
-        EvalCol::Relu => num(r.relu2_active_pct, 2),
-        EvalCol::N64 => num(r.n64_tps, 1),
-        EvalCol::Rdram => num(r.rdram_mb, 2),
-        EvalCol::Mac => format!("{:.0}", r.mac_tps),
-        EvalCol::Model | EvalCol::Variant => String::new(),
-    }
+/// A row's figure in a column, as the table prints it: with the decimals the shared table
+/// gives the column.
+fn figure(r: &VariantResult, c: EvalCol) -> String {
+    let value = match c {
+        EvalCol::Ce => Some(r.ce),
+        EvalCol::ValCe => r.val_ce,
+        EvalCol::Ppl => Some(r.ppl),
+        EvalCol::Relu => r.relu2_active_pct,
+        EvalCol::N64 => r.n64_tps,
+        EvalCol::Rdram => r.rdram_mb,
+        EvalCol::Mac => Some(r.mac_tps),
+        EvalCol::Model | EvalCol::Variant => return String::new(),
+    };
+    num(value, column(c).digits.unwrap_or(0) as usize)
 }
 
 /// Which columns the table shows in `tw` columns of text, and how wide.
@@ -329,7 +547,9 @@ fn draw_table(f: &mut Frame, app: &App, col: Rect) {
     let shown = rows.min(order.len());
     let sel_pos = order.iter().position(|&i| i == ev.sel).unwrap_or(0);
     let first = if shown > 0 && sel_pos >= shown { sel_pos + 1 - shown } else { 0 };
-    let best = ev.results.iter().filter(|r| r.quant != "FP32").map(|r| r.ce).fold(f64::INFINITY, f64::min);
+    // the row with the mark: the one the `eval` job names as `best.n64_ce`, by the same rule
+    // while the rows are still arriving
+    let best = eval_best(&ev.results)["n64_ce"].as_u64().map(|i| i as usize);
     let area = Rect { x: col.x, y, width: col.width, height: shown as u16 };
     app.regions.borrow_mut().scroll(area, Scroll::EvalTable);
     let row_model = app.eval_row_model();
@@ -349,7 +569,7 @@ fn draw_table(f: &mut Frame, app: &App, col: Rect) {
             put(f, col.x, ry, col.right(), vec![Span::styled(" ".repeat(col.width as usize), plain(Role::Text))]);
             put(f, col.x, ry, col.right(), vec![Span::styled(glyph::CARET, on(Role::Focus, bg).add_modifier(Modifier::BOLD))]);
         }
-        let is_best = r.quant != "FP32" && r.ce == best;
+        let is_best = best == Some(i);
         let mut spans = vec![
             Span::styled(fit(&r.model_id, p.model_w), strong(Role::Text)),
             Span::styled("  ", plain(Role::Text)),

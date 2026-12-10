@@ -23,8 +23,11 @@ fn temp(tag: &str) -> PathBuf {
     d
 }
 
+/// The binary on the fixture root, with the memory guard switched off by its documented
+/// variable: what these tests prove does not depend on how much memory the machine has free
+/// (the guard itself is tested below, on a child whose governor is starved on purpose).
 fn run(args: &[&str]) -> Output {
-    Command::new(BIN).args(["--root", &root()]).args(args).output().unwrap()
+    Command::new(BIN).args(["--root", &root()]).args(args).env("TACHIBANA_MEM_GUARD", "off").output().unwrap()
 }
 
 fn ok(args: &[&str]) -> String {
@@ -168,7 +171,9 @@ fn exit_codes() {
 /// The `eval` op is a shell over `eval::eval_variant`: its numbers are the engine's, exactly.
 #[test]
 fn eval_op_equals_direct_eval_variant() {
-    let ctx = Ctx::open(PathBuf::from(root())).unwrap();
+    // (a machine with room for everything, whatever the real one has free)
+    let roomy = tachibana::resources::Governor::new(std::sync::Arc::new(tachibana::resources::FixedProbe::machine(64 << 30, 32 << 30, 8)), Default::default(), None);
+    let ctx = Ctx::open_with(PathBuf::from(root()), roomy).unwrap();
     let out = temp("inproc");
     let ctl = JobCtl::new(ops::new_job_id("eval"));
     let r = ops::run_op(&ctx, "eval", json!({"out_dir": out.display().to_string()}), &ctl).unwrap();
@@ -393,7 +398,7 @@ fn flag_ops_write_where_they_are_told_and_default_to_the_root_only_from_flags() 
     let own_root = dir.join("root");
     copy_tree(Path::new(&root()), &own_root);
     let at = |args: &[&str]| -> Value {
-        let o = Command::new(BIN).args(["--root", own_root.to_str().unwrap()]).args(args).arg("--json").output().unwrap();
+        let o = Command::new(BIN).args(["--root", own_root.to_str().unwrap()]).args(args).arg("--json").env("TACHIBANA_MEM_GUARD", "off").output().unwrap();
         assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
         serde_json::from_slice(&o.stdout).unwrap()
     };

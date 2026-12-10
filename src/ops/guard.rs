@@ -9,13 +9,38 @@
 //!
 //! and the ops `resources`, `resources_policy`, `resources_preflight`, `models_loaded`,
 //! `model_unload`.
+//!
+//! # On the event stream
+//!
+//! The topic `resources` (`bus::TOPIC_RESOURCES`) carries two kinds:
+//!
+//! - `changed {reserved_bytes, available_bytes, effective_policy, effective_scope}` when
+//!   the bytes on the books, or the policy that applies to a call without an override of
+//!   its own, are no longer what was said last (`resources::Governor::watch`; the
+//!   available number is the governor's last sample, never a new one). A policy set for
+//!   one session scope adds `session: {label, policy}`, or `chat_session`: the books did
+//!   not change, what that scope may do did. A front end re-reads `resources` on it.
+//! - `warning {message, assessment}` when a plan went ahead under `warn` although it did
+//!   not fit, or could not be checked. The result of the op still carries
+//!   `resource_warning`, and the warning sink (stderr, or the TUI's) still gets the text.
+//!
+//! # Where an op may write
+//!
+//! An output directory is never the models root itself, and a file an op is told to write
+//! is never one directly in it: the root's own files (`manifest.json`, `models/`,
+//! `tokenizers/`) are the models'. [`OUTPUTS`] names every argument of every op that says
+//! where the op writes, and [`check_outputs`] refuses such a call before the op runs
+//! (`ops::run_def` calls it for every op). A directory below the root is fine:
+//! `<root>/reports` and `<root>/flags` are the default places of the user's own front end.
 
 use super::{args, bad, Ctx, JobCtl, OpDef, OpKind};
+use crate::bus::{self, Bus};
 use crate::resources::{self, Assessment, Kind, Overrides, Plan, Policy, Reservation, SessionScope, Verdict, OVERRIDE_FIELD};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 // ---- the refusal as an error ---------------------------------------------------------------
@@ -115,8 +140,7 @@ pub fn set_warning_sink(sink: Option<Box<dyn Fn(&str) + Send + Sync>>) {
     *WARNING_SINK.write().unwrap_or_else(|p| p.into_inner()) = sink.map(Arc::from);
 }
 
-/// Writes the text of a `warn` verdict to the warning sink (`set_warning_sink`).
-pub fn emit_warning(message: &str) {
+fn to_sink(message: &str) {
     // cloned out of the lock: a sink may itself raise a warning, or replace the sink
     let sink = WARNING_SINK.read().unwrap_or_else(|p| p.into_inner()).clone();
     match sink {
@@ -125,10 +149,33 @@ pub fn emit_warning(message: &str) {
     }
 }
 
-/// Records a `warn` verdict for the result of the op running on this thread, and writes it
-/// to the warning sink.
+/// Writes the text of a `warn` verdict to the warning sink (`set_warning_sink`) and, inside
+/// a call through the bus, publishes it as `warning {message, assessment: null}` on the
+/// topic `resources`. A caller that has the assessment uses `note_warning` or `warn_on`.
+pub fn emit_warning(message: &str) {
+    to_sink(message);
+    if let Some(bus) = bus::current() {
+        bus.publish(bus::TOPIC_RESOURCES, "warning", json!({"message": message, "assessment": null}));
+    }
+}
+
+/// A `warn` verdict, to the warning sink and as `warning {message, assessment}` on the
+/// topic `resources` of `bus`: for a thread that is in no call (a job being admitted)
+/// and has the bus in hand. No lock of the governor may be held: a subscriber may ask for
+/// `resources` the moment it reads the event.
+pub fn warn_on(bus: &Arc<Bus>, a: &Assessment) {
+    to_sink(&a.message);
+    bus.publish(bus::TOPIC_RESOURCES, "warning", json!({"message": a.message, "assessment": a}));
+}
+
+/// Records a `warn` verdict for the result of the op running on this thread, writes it to
+/// the warning sink and, inside a call through the bus, publishes it as `warning {message,
+/// assessment}` on the topic `resources` (once: not also through `emit_warning`).
 pub fn note_warning(a: &Assessment) {
-    emit_warning(&a.message);
+    match bus::current() {
+        Some(bus) => warn_on(&bus, a),
+        None => to_sink(&a.message),
+    }
     if let Ok(v) = serde_json::to_value(a) {
         FRAMES.with(|f| {
             if let Some(top) = f.borrow_mut().last_mut() {
@@ -206,6 +253,8 @@ pub fn op_schema(op: &OpDef) -> Value {
 /// The overrides for one run of `op`: `mem_guard` is the invocation override of a sync op and
 /// the job override of a job op; the session scope is the control's, else the context's.
 pub fn overrides_for(ctx: &Ctx, op: &OpDef, ctl: &JobCtl, mem_guard: Option<Policy>) -> Overrides {
+    // from the first op on, a change of the books is said on the context's event stream
+    attach(ctx);
     let mut ov = ctl.overrides();
     if ov.session.is_none() {
         ov.session = Some(ctx.session.clone());
@@ -219,6 +268,150 @@ pub fn overrides_for(ctx: &Ctx, op: &OpDef, ctl: &JobCtl, mem_guard: Option<Poli
         OpKind::Sync => ov.invocation = mem_guard,
     }
     ov
+}
+
+// ---- the books on the event stream ---------------------------------------------------------------
+
+/// Makes the governor of `ctx` say on the context's event stream when its books change:
+/// `changed` on the topic `resources` (the module doc has the shape). Done once per
+/// context, from the first op it runs or job it plans, so that a context nobody calls
+/// publishes nothing; what the books are at that moment is the starting point, not an
+/// event. A governor that several contexts share tells each of them.
+pub fn attach(ctx: &Ctx) {
+    let key = Arc::as_ptr(&ctx.bus) as usize;
+    if ctx.governor.watched(key) {
+        return;
+    }
+    let bus = Arc::downgrade(&ctx.bus);
+    ctx.governor.watch(key, move |books| match bus.upgrade() {
+        Some(bus) => {
+            bus.publish(bus::TOPIC_RESOURCES, "changed", json!(books));
+            true
+        }
+        // the context is gone: stop telling it
+        None => false,
+    });
+}
+
+// ---- where an op may write -----------------------------------------------------------------------
+
+/// What an output argument names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writes {
+    /// A directory the op writes files into (or makes a directory of its own in).
+    Dir,
+    /// One file the op writes.
+    File,
+}
+
+/// One argument of one op that says where the op writes. `argument` is the argument's name,
+/// or its place inside an object argument (`spec.ledger`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Output {
+    pub op: &'static str,
+    pub argument: &'static str,
+    pub writes: Writes,
+}
+
+const fn dir(op: &'static str, argument: &'static str) -> Output {
+    Output { op, argument, writes: Writes::Dir }
+}
+
+const fn file(op: &'static str, argument: &'static str) -> Output {
+    Output { op, argument, writes: Writes::File }
+}
+
+/// Every argument of every op that names a directory the op writes into or a file it
+/// writes. An op that gains such an argument gains a row here: a test walks every schema
+/// of the registry for argument names that look like a place and fails on one that is
+/// neither here nor on its own list of arguments that are only read.
+pub const OUTPUTS: &[Output] = &[
+    dir("eval", "out_dir"),
+    dir("bench", "out_dir"),
+    dir("suite", "out_dir"),
+    dir("precision_matrix", "out_dir"),
+    dir("precision_whatif", "out_dir"),
+    dir("precision_kv", "out_dir"),
+    dir("precision_report", "out_dir"),
+    dir("prompt_matrix", "out_dir"),
+    dir("bulk_run", "out_dir"),
+    dir("distill_dump", "out_dir"),
+    dir("model_diff", "out_dir"),
+    file("watch", "spec.ledger"),
+    dir("watch", "spec.artifacts_dir"),
+    dir("scenario", "out_dir"),
+    dir("recall", "out_dir"),
+    dir("gates", "out_dir"),
+    dir("budget", "out_dir"),
+    file("chat_save", "path"),
+    dir("rl_rollout", "out_dir"),
+    dir("corpus_stage", "out_dir"),
+    dir("trace_patch", "out_dir"),
+    dir("neuron_find", "out_dir"),
+    dir("neuron_edit", "out_dir"),
+    file("steer_fit", "out_path"),
+    dir("steer_sweep", "out_dir"),
+    dir("moe_router", "out_dir"),
+    dir("latent_capture", "out_dir"),
+    file("latent_direction", "spec.write_vector"),
+    dir("chat_flag", "ledger"),
+    dir("flag_generation", "ledger"),
+    dir("flag_arena", "ledger"),
+    dir("flags_export", "out_dir"),
+    file("settings_write", "path"),
+    dir("run_flag", "ledger"),
+    file("form_save", "path"),
+];
+
+/// Why `path` may not be written by an op on a context whose models root is `root`, if it
+/// may not: a directory that is the root itself, or a file directly in it (or the root's
+/// own path). `None`: the place is the caller's to choose. Paths are compared as
+/// `settings::same_file` compares them, so another spelling, a link or another letter case
+/// of the root is still the root.
+pub fn in_models_root(root: &Path, path: &Path, writes: Writes) -> Option<String> {
+    let own = "the models' own files are there (manifest.json, models/, tokenizers/), and nothing else is written among them. Use a directory of its own";
+    let same = crate::settings::same_file;
+    if same(path, root) {
+        return Some(format!("{} is the models root itself: {own}, for example {}", path.display(), root.join(if writes == Writes::Dir { "reports" } else { "files" }).display()));
+    }
+    if writes == Writes::File {
+        // the directory the file would be written in, as given (`same_file` resolves it)
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        if same(&parent, root) {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            return Some(format!("{} would be a file in the models root itself: {own}, for example {}", path.display(), root.join("files").join(name).display()));
+        }
+    }
+    None
+}
+
+/// The one rule about where an op writes: refuses, as a usage error, a call whose output
+/// directory is the models root itself or whose output file would lie directly in it.
+/// The message says to use a directory of its own. Only the arguments [`OUTPUTS`] lists
+/// for `op` are looked at, and only when they are text: anything else about them is the
+/// op's own to refuse. `ops::run_def` calls this for every op before the op runs.
+pub fn check_outputs(ctx: &Ctx, op: &OpDef, arguments: &Value) -> Result<()> {
+    for out in OUTPUTS.iter().filter(|o| o.op == op.name) {
+        let mut at = Some(arguments);
+        for part in out.argument.split('.') {
+            at = at.and_then(|v| v.get(part));
+        }
+        let Some(text) = at.and_then(|v| v.as_str()).map(str::trim).filter(|t| !t.is_empty()) else { continue };
+        check_output(ctx, op.name, out.argument, &crate::registry::expand_home(text), out.writes)?;
+    }
+    Ok(())
+}
+
+/// The same rule for one place an op is about to write that is not an argument (the
+/// settings file a save goes to).
+pub fn check_output(ctx: &Ctx, op: &str, what: &str, path: &Path, writes: Writes) -> Result<()> {
+    match in_models_root(&ctx.root, path, writes) {
+        Some(why) => Err(bad(format!("{op}: {what}: {why}"))),
+        None => Ok(()),
+    }
 }
 
 // ---- plans -------------------------------------------------------------------------------------
@@ -360,6 +553,8 @@ fn plan_adapters(ctx: &Ctx, mut plan: Plan, paths: &[String], buffers: bool) -> 
 /// adapter ops read a model's `config.json` at most (to say whether an adapter fits), so
 /// their `model` argument adds no model and no session.
 pub fn plan_for(ctx: &Ctx, op: &OpDef, arguments: &Value) -> Plan {
+    // (a job is planned before it runs: its admission is the first change of the books)
+    attach(ctx);
     // the two ops whose libraries read exports themselves, outside `Ctx::load` and the
     // model cache: a plan keyed by model directory would add nothing for a model that is
     // already cached, although they hold copies of their own
@@ -478,6 +673,8 @@ pub fn resources_policy(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
         Some(p) => Some(Policy::parse(p).ok_or_else(|| bad(format!("policy must be \"enforce\", \"warn\", \"off\" or \"clear\", got {p:?}")))?),
     };
     let ov = current();
+    // a policy set for one session scope leaves the books alone: it is said here
+    let mut said: Option<Value> = None;
     let set_on = match a.scope.as_str() {
         "process" => {
             if a.session_id.is_some() {
@@ -489,18 +686,32 @@ pub fn resources_policy(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
         "session" => match &a.session_id {
             Some(id) => {
                 let scope = ctx.chats.scope(id)?;
+                let was = scope.policy();
                 scope.set_policy(policy);
+                if was != policy {
+                    said = Some(json!({"chat_session": id, "session": {"label": scope.label(), "policy": policy}}));
+                }
                 json!({"chat_session": id})
             }
             None => {
                 let scope = ov.session.clone().unwrap_or_else(|| ctx.session.clone());
+                let was = scope.policy();
                 scope.set_policy(policy);
+                if was != policy {
+                    said = Some(json!({"session": {"label": scope.label(), "policy": policy}}));
+                }
                 json!({"session": scope.label()})
             }
         },
         other => return Err(bad(format!("scope must be \"session\" or \"process\", got {other:?} (per call: the mem_guard argument; always: {}=warn|off)", resources::ENV_GUARD))),
     };
     ctx.jobs.wake();
+    if let Some(mut data) = said {
+        for (k, v) in json!(ctx.governor.books()).as_object().into_iter().flatten() {
+            data[k.as_str()] = v.clone();
+        }
+        ctx.bus.publish(bus::TOPIC_RESOURCES, "changed", data);
+    }
     // the policy now in force for this caller, without this call's own mem_guard
     let (effective, scope) = ctx.governor.effective_policy(&Overrides { invocation: None, job: None, session: ov.session.clone() });
     Ok(ctx.finish("resources_policy", json!({"set": set_on, "policy": policy, "effective_policy": effective, "effective_scope": scope, "policy_status": ctx.governor.status().policy}), &[]))

@@ -19,7 +19,7 @@ fn tab() -> App {
     let (_probe, mut a) = lab_app(64 * GIB);
     a.switch_view(View::Settings);
     assert_eq!((a.view, a.focus), (View::Settings, Focus::Normal));
-    assert!(a.settings.save_to.is_none() && a.settings.file().is_none(), "a test app has no settings file");
+    assert!(a.ctx.settings().save_to.is_none() && a.ctx.settings().file().is_none(), "a test app has no settings file");
     a
 }
 
@@ -30,9 +30,19 @@ fn tab_with_file(name: &str) -> (App, PathBuf) {
     let path = lab_tmp(name).join("settings.json");
     let mut a = tab();
     a.use_settings(Settings::load(&path, None).unwrap());
-    assert_eq!(a.settings.save_to.as_deref(), Some(path.as_path()));
+    assert_eq!(a.ctx.settings().save_to.as_deref(), Some(path.as_path()));
     assert!(!path.exists(), "loading writes nothing");
     (a, path)
+}
+
+/// Changes the settings of the run under the tab, as a test sets a scene up: in the
+/// context, which is what the tab reads and changes (the shell's copy with it, through
+/// `App::change_settings`), and the tab is told that the run has other settings now, as
+/// `App::use_settings` tells it.
+fn set_up<R>(a: &mut App, change: impl FnOnce(&mut Settings) -> R) -> R {
+    let r = a.change_settings(change);
+    a.settings_mirror();
+    r
 }
 
 fn idx(k: &str) -> usize {
@@ -230,8 +240,10 @@ fn every_state_of_the_tab_keeps_the_glyph_and_colour_rules() {
         }),
         ("no match", |a| type_text(a, "zzz")),
         ("outranked", |a| {
-            a.settings.capture_env(&|n| (n == "TACHIBANA_MEM_GUARD").then(|| "warn".to_string()));
-            a.settings.set(key::MEM_POLICY, json!("off")).unwrap();
+            set_up(a, |s| {
+                s.capture_env(&|n| (n == "TACHIBANA_MEM_GUARD").then(|| "warn".to_string()));
+                s.set(key::MEM_POLICY, json!("off")).unwrap();
+            });
             goto(a, key::MEM_POLICY);
         }),
         ("a value being typed", |a| {
@@ -248,7 +260,7 @@ fn every_state_of_the_tab_keeps_the_glyph_and_colour_rules() {
             type_text(a, "agent-eval");
         }),
         ("delete profile", |a| {
-            a.settings.profile_create("agent-eval", Extends::Shared).unwrap();
+            set_up(a, |s| s.profile_create("agent-eval", Extends::Shared)).unwrap();
             key(a, KeyCode::End);
             key(a, KeyCode::Delete);
         }),
@@ -282,7 +294,7 @@ fn every_state_of_the_tab_keeps_the_glyph_and_colour_rules() {
     // a popup holds the keyboard: its cursor row shows without colour, and so does a moved cursor
     let mut a = tab();
     a.depth = Depth::None;
-    a.settings.profile_create("agent-eval", Extends::Shared).unwrap();
+    set_up(&mut a, |s| s.profile_create("agent-eval", Extends::Shared)).unwrap();
     key(&mut a, KeyCode::End);
     key(&mut a, KeyCode::Delete);
     let cancel = screen(&mut a, 120, 36);
@@ -302,8 +314,8 @@ fn a_change_in_the_tab_replaces_what_a_view_control_set_for_the_session() {
     key(&mut a, KeyCode::Char('t'));
     key(&mut a, KeyCode::Char('t'));
     key(&mut a, KeyCode::Char('q'));
-    a.act(Act::Theme(ThemeId::Nord));
-    assert!((a.temperature - 0.9).abs() < 1e-6 && !a.qat && a.theme == ThemeId::Nord && !path.exists(), "a control saves nothing");
+    a.act(Act::Theme(ThemeId::of("nord")));
+    assert!((a.temperature - 0.9).abs() < 1e-6 && !a.qat && a.theme == ThemeId::of("nord") && !path.exists(), "a control saves nothing");
     a.switch_view(View::Settings);
     for (k, value) in [(key::TEMPERATURE, "0.9"), (key::PRECISION, "FP32"), (key::THEME, "Nord")] {
         let i = goto(&mut a, k);
@@ -318,28 +330,28 @@ fn a_change_in_the_tab_replaces_what_a_view_control_set_for_the_session() {
         assert!(a.status.starts_with("saved: "), "{k}: {}", a.status);
         key(&mut a, KeyCode::Down);
         key(&mut a, KeyCode::Up);
-        assert_eq!((a.settings.source(k), a.settings.session_values().contains_key(k)), (Source::BuiltIn, false), "{k}: it does not come back as a session value");
+        assert_eq!((a.ctx.settings().source(k), a.ctx.settings().session_values().contains_key(k)), (Source::BuiltIn, false), "{k}: it does not come back as a session value");
     }
-    assert!((a.temperature - 0.7).abs() < 1e-6 && a.qat && a.theme == ThemeId::Copland);
+    assert!((a.temperature - 0.7).abs() < 1e-6 && a.qat && a.theme == ThemeId::of("copland"));
     assert!(reload(&path).is_plain());
     // the same for a whole group
     a.switch_view(View::Playground);
     key(&mut a, KeyCode::Char('t'));
     key(&mut a, KeyCode::Char('q'));
     a.switch_view(View::Settings);
-    assert_eq!(a.settings.source(key::PRECISION), Source::Session);
+    assert_eq!(a.ctx.settings().source(key::PRECISION), Source::Session);
     goto(&mut a, key::SEED);
     a.act(Act::Settings(SettingsCmd::ResetGroup));
     assert_eq!(a.status, "saved: Sampling is back to the built-in defaults (2 settings changed)");
     key(&mut a, KeyCode::Down);
-    assert!((a.temperature - 0.7).abs() < 1e-6 && a.qat && a.settings.session_values().is_empty(), "{}", a.status);
+    assert!((a.temperature - 0.7).abs() < 1e-6 && a.qat && a.ctx.settings().session_values().is_empty(), "{}", a.status);
     // and an arrow on a session value steps from it
     a.switch_view(View::Playground);
     key(&mut a, KeyCode::Char('t'));
     a.switch_view(View::Settings);
     goto(&mut a, key::TEMPERATURE);
     key(&mut a, KeyCode::Right);
-    assert_eq!((a.status.as_str(), a.settings.source(key::TEMPERATURE), reload(&path).get(key::TEMPERATURE)), ("saved: Temperature = 0.9", Source::Saved, json!(0.9)));
+    assert_eq!((a.status.as_str(), a.ctx.settings().source(key::TEMPERATURE), reload(&path).get(key::TEMPERATURE)), ("saved: Temperature = 0.9", Source::Saved, json!(0.9)));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -371,18 +383,18 @@ fn every_setting_is_edited_in_place_applied_and_saved_at_once() {
     let (mut a, path) = tab_with_file("settings-every");
     let dir = path.parent().unwrap().to_path_buf();
     let data = lab_tmp("settings-every-data");
-    a.settings.profile_create("lab", Extends::Shared).unwrap();
+    set_up(&mut a, |s| s.profile_create("lab", Extends::Shared)).unwrap();
     let _ = screen(&mut a, 120, 36);
     for (i, d) in DEFS.iter().enumerate() {
         assert_eq!(goto(&mut a, d.key), i);
-        let before = a.settings.get(d.key);
-        assert_eq!((&before, a.settings.source(d.key)), (&d.default_value(), Source::BuiltIn), "{}", d.key);
+        let before = a.ctx.settings().get(d.key);
+        assert_eq!((&before, a.ctx.settings().source(d.key)), (&d.default_value(), Source::BuiltIn), "{}", d.key);
         let stepped = !matches!(d.kind, Kind::Text | Kind::Dir { .. } | Kind::Paths | Kind::Sort);
         if stepped {
             key(&mut a, KeyCode::Right);
         } else {
             key(&mut a, KeyCode::Right);
-            assert!(a.status.contains("has no steps") && a.settings.get(d.key) == before, "{}: {}", d.key, a.status);
+            assert!(a.status.contains("has no steps") && a.ctx.settings().get(d.key) == before, "{}: {}", d.key, a.status);
             key(&mut a, KeyCode::Enter);
             assert_eq!((a.focus, a.settings_ui.edit.text.clone()), (Focus::SettingsEdit, settings_view::raw_text(d, &before)), "{}: the box starts with what is stored", d.key);
             ctrl(&mut a, 'u');
@@ -390,12 +402,12 @@ fn every_setting_is_edited_in_place_applied_and_saved_at_once() {
             assert!(screen(&mut a, 120, 36).contains(&format!("{}▌", typed_for(d, &data).chars().rev().take(8).collect::<String>().chars().rev().collect::<String>())), "{}: the text is typed in the row", d.key);
             key(&mut a, KeyCode::Enter);
         }
-        let now = a.settings.get(d.key);
+        let now = a.ctx.settings().get(d.key);
         assert_eq!(a.focus, Focus::Settings, "{}", d.key);
         assert!(now != before, "{}: {now} is still the default ({})", d.key, a.status);
         assert!(a.status.starts_with(&format!("saved: {} = ", d.name)), "{}: {}", d.key, a.status);
-        assert_eq!(a.settings.source(d.key), Source::Saved, "{}: a change in the tab is saved, not a session value", d.key);
-        assert!(!a.settings.session_values().contains_key(d.key), "{}", d.key);
+        assert_eq!(a.ctx.settings().source(d.key), Source::Saved, "{}: a change in the tab is saved, not a session value", d.key);
+        assert!(!a.ctx.settings().session_values().contains_key(d.key), "{}", d.key);
         assert_eq!(a.ctx.read_settings(|s| s.get(d.key)), now, "{}: the operations context has its copy", d.key);
         let on_disk = reload(&path);
         assert_eq!((on_disk.get(d.key), on_disk.source(d.key)), (now.clone(), Source::Saved), "{}: saved at once", d.key);
@@ -408,28 +420,28 @@ fn every_setting_is_edited_in_place_applied_and_saved_at_once() {
     }
     assert_eq!(a.settings_ui.changed, DEFS.len(), "the tab's info line counts each setting once");
     // applied at once: what the app itself reads, and what the operations layer reads
-    assert_eq!((a.theme, a.density, a.hints_on, a.mouse_capture, a.mem_limit, a.qat, a.max_tokens), (ThemeId::Night, Density::Compact, false, false, 1 << 20, false, 256));
+    assert_eq!((a.theme, a.density, a.hints_on, a.mouse_capture, a.mem_limit, a.qat, a.max_tokens), (ThemeId::of("night"), Density::Compact, false, false, 1 << 20, false, 256));
     assert!((a.temperature - 0.8).abs() < 1e-6 && (a.top_p - 0.95).abs() < 1e-6 && a.seed == 43 && a.heat && a.n64_pace);
     assert_eq!(a.report_dir, data.join("paths-reports"));
     assert_eq!(a.flag.dir, data.join("paths-flags"));
     assert_eq!(a.eval.files, vec![data.join("extra.json")]);
     assert_eq!(a.ctx.read_settings(|s| s.threads_default()), settings::Threads::All);
     assert_eq!(a.lab.res.as_ref().and_then(|r| r["effective_policy"].as_str()), Some("warn"), "the memory guard follows the saved policy");
-    assert_eq!((a.settings.profile_name(), a.settings_ui.profile_name.as_str()), (Some("lab"), "lab"));
+    assert_eq!((a.ctx.settings().profile_name(), a.settings_ui.profile_name.as_str()), (Some("lab"), "lab"));
     assert!(std::fs::read_dir(&data).unwrap().count() >= 4 && !data.join("settings.json").exists(), "nothing was written where the paths point");
 
     // Del: back to the built-in default, and out of the file
     for d in DEFS.iter() {
         goto(&mut a, d.key);
         key(&mut a, KeyCode::Delete);
-        assert_eq!((a.settings.get(d.key), a.settings.source(d.key)), (d.default_value(), Source::BuiltIn), "{}: {}", d.key, a.status);
+        assert_eq!((a.ctx.settings().get(d.key), a.ctx.settings().source(d.key)), (d.default_value(), Source::BuiltIn), "{}: {}", d.key, a.status);
         assert!(a.status.starts_with(&format!("saved: {} = ", d.name)), "{}: {}", d.key, a.status);
         key(&mut a, KeyCode::Delete);
         assert!(a.status.contains("is unchanged"), "{}: {}", d.key, a.status);
     }
     let on_disk = reload(&path);
     assert!(DEFS.iter().all(|d| on_disk.saved_value(d.key).is_none()) && on_disk.profile_name().is_none() && on_disk.profile_names() == vec!["lab".to_string()]);
-    assert_eq!((a.theme, a.density, a.hints_on, a.mouse_capture, a.qat), (ThemeId::Copland, Density::Auto, true, true, true));
+    assert_eq!((a.theme, a.density, a.hints_on, a.mouse_capture, a.qat), (ThemeId::of("copland"), Density::Auto, true, true, true));
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(data);
 }
@@ -448,13 +460,13 @@ fn an_untouched_edit_box_stores_nothing_and_a_bad_value_is_refused() {
         assert_eq!(a.focus, Focus::SettingsEdit, "{}", d.key);
         key(&mut a, KeyCode::Enter);
         assert!(a.focus == Focus::Settings && a.status.contains("is unchanged"), "{}: {}", d.key, a.status);
-        assert!(a.settings.is_plain() && !path.exists(), "{}: nothing is stored and no file is made", d.key);
+        assert!(a.ctx.settings().is_plain() && !path.exists(), "{}: nothing is stored and no file is made", d.key);
     }
     // the same with values in the file: its bytes stay
     for (k, v) in [(key::MEM_SAFETY, json!(1.123456)), (key::CHAT_SYSTEM, json!("two\nlines")), (key::REPORTS, json!("~/reports of mine")), (key::EVAL_FILES, json!(["a.json", "b c.json"])), (key::EVAL_SORT, json!("ppl desc")), (key::CHAT_CTX_CAP, json!(512)), (key::THREADS, json!("all"))] {
-        a.settings.set(k, v).unwrap();
+        set_up(&mut a, |s| s.set(k, v)).unwrap();
     }
-    a.settings.save().unwrap();
+    set_up(&mut a, |s| s.save().map(|_| ())).unwrap();
     a.apply_settings();
     let bytes = std::fs::read(&path).unwrap();
     for d in typed {
@@ -474,7 +486,7 @@ fn an_untouched_edit_box_stores_nothing_and_a_bad_value_is_refused() {
     assert!(a.focus == Focus::SettingsEdit && a.status.starts_with("settings: sampling.top_p must be a number, 0.05 to 1"), "{}", a.status);
     assert!(screen(&mut a, 120, 36).contains("! settings: sampling.top_p must be"));
     key(&mut a, KeyCode::Esc);
-    assert_eq!((a.focus, a.settings.get(key::TOP_P)), (Focus::Settings, json!(0.9)));
+    assert_eq!((a.focus, a.ctx.settings().get(key::TOP_P)), (Focus::Settings, json!(0.9)));
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     // a number the app's control holds more coarsely is stored as the app holds it, so
     // that it does not come back as a session value
@@ -490,14 +502,14 @@ fn an_untouched_edit_box_stores_nothing_and_a_bad_value_is_refused() {
     assert_eq!(a.status, "saved: Temperature = 0.8");
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Up);
-    assert_eq!((a.settings.get(key::TEMPERATURE), a.settings.source(key::TEMPERATURE), reload(&path).get(key::TEMPERATURE)), (json!(0.8), Source::Saved, json!(0.8)));
+    assert_eq!((a.ctx.settings().get(key::TEMPERATURE), a.ctx.settings().source(key::TEMPERATURE), reload(&path).get(key::TEMPERATURE)), (json!(0.8), Source::Saved, json!(0.8)));
     // a click elsewhere takes what was typed, as leaving a field does
     goto(&mut a, key::SEED);
     key(&mut a, KeyCode::Enter);
     ctrl(&mut a, 'u');
     type_text(&mut a, "7");
     click(&mut a, &Hit::Setting(idx(key::TOP_P)));
-    assert_eq!((a.focus, a.settings_ui.sel, a.settings.get(key::SEED), a.seed), (Focus::Settings, idx(key::TOP_P), json!(7), 7));
+    assert_eq!((a.focus, a.settings_ui.sel, a.ctx.settings().get(key::SEED), a.seed), (Focus::Settings, idx(key::TOP_P), json!(7), 7));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -510,8 +522,8 @@ fn without_a_save_target_nothing_is_written_and_the_status_says_so() {
     goto(&mut a, key::TEMPERATURE);
     key(&mut a, KeyCode::Right);
     assert_eq!(a.status, format!("{}; Temperature = 0.8 holds until the app exits", settings::NOT_SAVED));
-    assert!((a.temperature - 0.8).abs() < 1e-6 && a.settings.get(key::TEMPERATURE) == json!(0.8) && a.settings.source(key::TEMPERATURE) == Source::Saved);
-    assert!(a.settings.save_to.is_none() && a.settings.file().is_none() && a.settings_ui.save_to.is_none() && a.settings_ui.changed == 0);
+    assert!((a.temperature - 0.8).abs() < 1e-6 && a.ctx.settings().get(key::TEMPERATURE) == json!(0.8) && a.ctx.settings().source(key::TEMPERATURE) == Source::Saved);
+    assert!(a.ctx.settings().save_to.is_none() && a.ctx.settings().file().is_none() && a.settings_ui.save_to.is_none() && a.settings_ui.changed == 0);
     let s = screen(&mut a, 120, 36);
     assert!(s.contains("! not saved: this run has no settings file; Temperature = 0.8") && s.lines().rev().nth(1).unwrap().contains(settings::NOT_SAVED), "{s}");
     a.act(Act::Settings(SettingsCmd::ShowFile));
@@ -523,7 +535,7 @@ fn without_a_save_target_nothing_is_written_and_the_status_says_so() {
     std::fs::write(&path, "{ this is not JSON").unwrap();
     let mut a = tab();
     a.use_settings(Settings::load_or_refuse(&path, None));
-    assert!(a.settings.save_to.is_none() && a.status.starts_with("settings: "), "{}", a.status);
+    assert!(a.ctx.settings().save_to.is_none() && a.status.starts_with("settings: "), "{}", a.status);
     goto(&mut a, key::HEAT);
     key(&mut a, KeyCode::Enter);
     assert!(a.heat && a.status.starts_with(settings::NOT_SAVED), "{}", a.status);
@@ -590,11 +602,11 @@ fn comes_from_names_what_outranks_the_saved_value() {
     // the environment outranks: the arrow moves the saved value, the value in force stays
     key(&mut a, KeyCode::Right);
     assert_eq!(a.status, "saved: Policy = off", "the saved value is now what the environment holds: nothing to add");
-    assert_eq!(a.settings.source(key::MEM_POLICY), Source::Environment);
+    assert_eq!(a.ctx.settings().source(key::MEM_POLICY), Source::Environment);
     key(&mut a, KeyCode::Left);
     key(&mut a, KeyCode::Left);
     assert_eq!(a.status, "saved: Policy = enforce; environment keeps off in force");
-    assert_eq!((a.settings.get(key::MEM_POLICY), a.settings.source(key::MEM_POLICY), a.settings.saved_value(key::MEM_POLICY)), (json!("off"), Source::Environment, None));
+    assert_eq!((a.ctx.settings().get(key::MEM_POLICY), a.ctx.settings().source(key::MEM_POLICY), a.ctx.settings().saved_value(key::MEM_POLICY)), (json!("off"), Source::Environment, None));
     assert!(reload(&path).saved_value(key::MEM_POLICY).is_none());
     assert!(row_text(&mut a, 120, 36, idx(key::MEM_POLICY)).contains("◂ off ▸ "), "a value at its default has nothing faint after it");
     // a profile outranks: the same
@@ -607,22 +619,22 @@ fn comes_from_names_what_outranks_the_saved_value() {
     goto(&mut a, key::TEMPERATURE);
     key(&mut a, KeyCode::Right);
     assert_eq!(a.status, "saved: Temperature = 1.3");
-    assert_eq!((a.settings.source(key::TEMPERATURE), a.settings.session_values().contains_key(key::TEMPERATURE), reload(&path).get(key::TEMPERATURE)), (Source::Saved, false, json!(1.3)));
+    assert_eq!((a.ctx.settings().source(key::TEMPERATURE), a.ctx.settings().session_values().contains_key(key::TEMPERATURE), reload(&path).get(key::TEMPERATURE)), (Source::Saved, false, json!(1.3)));
     // the profile named on the command line: choosing another in the tab stores the choice
     goto(&mut a, key::PROFILE);
     key(&mut a, KeyCode::Right);
     assert_eq!(a.status, "saved: Profile this app uses = none");
-    assert_eq!((a.settings.profile_name(), a.settings.source(key::TOP_P), reload(&path).profile_name()), (None, Source::Saved, None));
+    assert_eq!((a.ctx.settings().profile_name(), a.ctx.settings().source(key::TOP_P), reload(&path).profile_name()), (None, Source::Saved, None));
     assert!((a.top_p - 0.55).abs() < 1e-6, "the saved value is in force once no profile is");
 
     // a profile that extends the built-in defaults does not read the saved shared values:
     // the built-in is in force, the row and the status say so, and the app's own settings
     // are not the profile's to replace
-    a.settings.profile_create("bare", Extends::Builtin).unwrap();
-    a.settings.profile_set("bare", key::SEED, json!(42)).unwrap();
+    set_up(&mut a, |s| s.profile_create("bare", Extends::Builtin)).unwrap();
+    set_up(&mut a, |s| s.profile_set("bare", key::SEED, json!(42))).unwrap();
     goto(&mut a, key::PROFILE);
     key(&mut a, KeyCode::Left);
-    assert_eq!((a.settings.profile_name(), a.settings.source(key::TOP_P), a.settings.get(key::TOP_P)), (Some("bare"), Source::BuiltIn, json!(0.9)));
+    assert_eq!((a.ctx.settings().profile_name(), a.ctx.settings().source(key::TOP_P), a.ctx.settings().get(key::TOP_P)), (Some("bare"), Source::BuiltIn, json!(0.9)));
     let i = goto(&mut a, key::TOP_P);
     assert!((a.top_p - 0.9).abs() < 1e-6);
     let line = row_text(&mut a, 120, 36, i);
@@ -633,10 +645,10 @@ fn comes_from_names_what_outranks_the_saved_value() {
     assert_eq!(a.status, "saved: Top-p = 0.6; the profile in use (it extends the built-in defaults) keeps 0.9 in force");
     assert!((a.top_p - 0.9).abs() < 1e-6 && reload(&path).saved_value(key::TOP_P) == Some(&json!(0.6)));
     key(&mut a, KeyCode::Down);
-    assert_eq!((a.settings.source(key::TOP_P), a.settings.session_values().contains_key(key::TOP_P)), (Source::BuiltIn, false));
+    assert_eq!((a.ctx.settings().source(key::TOP_P), a.ctx.settings().session_values().contains_key(key::TOP_P)), (Source::BuiltIn, false));
     goto(&mut a, key::HEAT);
     key(&mut a, KeyCode::Enter);
-    assert!(a.heat && a.status == "saved: Colour tokens by log-prob = on" && a.settings.source(key::HEAT) == Source::Saved, "{}", a.status);
+    assert!(a.heat && a.status == "saved: Colour tokens by log-prob = on" && a.ctx.settings().source(key::HEAT) == Source::Saved, "{}", a.status);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -646,13 +658,13 @@ fn comes_from_names_what_outranks_the_saved_value() {
 fn the_theme_row_walks_every_theme_and_applies_each_at_once() {
     let (mut a, path) = tab_with_file("settings-theme");
     let i = goto(&mut a, key::THEME);
-    assert_eq!((a.theme, DEFS[i].choices().len()), (ThemeId::Copland, ThemeId::ALL.len()));
+    assert_eq!((a.theme, DEFS[i].choices().len()), (ThemeId::of("copland"), ThemeId::ALL.len()));
     for (w, h) in [(80, 24), (120, 36), (160, 40)] {
         let mut seen = vec![a.theme];
         for _ in 0..ThemeId::ALL.len() {
             key(&mut a, KeyCode::Right);
             let now = a.theme;
-            assert_eq!(a.settings.text(key::THEME).as_deref(), Some(now.name()));
+            assert_eq!(a.ctx.settings().text(key::THEME).as_deref(), Some(now.name()));
             assert_eq!(reload(&path).text(key::THEME).as_deref(), Some(now.name()), "saved at once");
             let s = screen(&mut a, w, h);
             // the row has the name (cut where the value column is narrow: the panel then has it whole)
@@ -666,7 +678,7 @@ fn the_theme_row_walks_every_theme_and_applies_each_at_once() {
             assert!(panel.split("choices").nth(1).unwrap().contains(now.label()), "{w}x{h}: {} is not among the choices shown\n{s}", now.label());
             seen.push(now);
         }
-        assert_eq!(a.theme, ThemeId::Copland, "the choice goes round");
+        assert_eq!(a.theme, ThemeId::of("copland"), "the choice goes round");
         assert_eq!(seen.len(), ThemeId::ALL.len() + 1);
         assert!(ThemeId::ALL.iter().all(|t| seen.contains(t)));
     }
@@ -693,11 +705,11 @@ fn the_mouse_selects_steps_and_edits() {
     click(&mut a, &Hit::Setting(P_FWD + temp));
     click(&mut a, &Hit::Setting(P_FWD + temp));
     click(&mut a, &Hit::Setting(P_BACK + temp));
-    assert_eq!((a.status.as_str(), a.settings.get(key::TEMPERATURE)), ("saved: Temperature = 0.8", json!(0.8)));
+    assert_eq!((a.status.as_str(), a.ctx.settings().get(key::TEMPERATURE)), ("saved: Temperature = 0.8", json!(0.8)));
     click(&mut a, &Hit::Setting(P_VALUE + temp));
     right_click(&mut a, &Hit::Setting(P_VALUE + temp));
     right_click(&mut a, &Hit::Setting(P_VALUE + temp));
-    assert_eq!(a.settings.get(key::TEMPERATURE), json!(0.7));
+    assert_eq!(a.ctx.settings().get(key::TEMPERATURE), json!(0.7));
     assert!(!has(&mut a, &Hit::Setting(P_FWD + heat)), "only the cursor row has arrows");
     // a text: a click on its value, or a second click on its row, opens the box
     click(&mut a, &Hit::Setting(P_VALUE + system));
@@ -779,9 +791,9 @@ fn profiles_are_listed_made_selected_renamed_and_deleted() {
     // a control of a view: a session value, as soon as the shell has seen a key
     a.max_tokens = 64;
     key(&mut a, KeyCode::Up);
-    assert_eq!(a.settings.source(key::MAX_TOKENS), Source::Session);
-    a.settings.outrank(key::MODELS_ROOT, json!("/flag/root"), Source::CommandLine);
-    assert_eq!(a.settings_snapshot(), vec![(key::TEMPERATURE, json!(0.6)), (key::MAX_TOKENS, json!(64))], "shared values that are set; not the theme, not what a flag holds");
+    assert_eq!(a.ctx.settings().source(key::MAX_TOKENS), Source::Session);
+    set_up(&mut a, |s| s.outrank(key::MODELS_ROOT, json!("/flag/root"), Source::CommandLine));
+    assert_eq!(a.ctx.read_settings(|s| s.snapshot()), vec![(key::TEMPERATURE, json!(0.6)), (key::MAX_TOKENS, json!(64))], "shared values that are set; not the theme, not what a flag holds");
     let s = screen(&mut a, 120, 36);
     assert!(s.contains("─ Profiles ─") && s.contains("● default      in use") && s.contains("a profile is a named"), "{s}");
 
@@ -801,7 +813,7 @@ fn profiles_are_listed_made_selected_renamed_and_deleted() {
     type_text(&mut a, "agent-eval 2");
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.status, "saved: profile agent-eval 2, made from 2 values set now");
-    assert_eq!((a.focus, a.settings_ui.group, a.settings.profile_name()), (Focus::Normal, N + 2, None), "the cursor is on the new profile; it is not in use yet");
+    assert_eq!((a.focus, a.settings_ui.group, a.ctx.settings().profile_name()), (Focus::Normal, N + 2, None), "the cursor is on the new profile; it is not in use yet");
     let made = reload(&path);
     let p = made.profile("agent-eval 2").unwrap();
     assert_eq!((p.extends, p.values.len(), p.values.get(key::TEMPERATURE), p.values.get(key::MAX_TOKENS)), (Extends::Shared, 2, Some(&json!(0.6)), Some(&json!(64))));
@@ -813,8 +825,8 @@ fn profiles_are_listed_made_selected_renamed_and_deleted() {
     // Enter on it: this app uses it from now on
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.status, "saved: Profile this app uses = agent-eval 2");
-    assert_eq!((a.settings.profile_name(), reload(&path).profile_name(), a.settings_ui.profile_name.as_str()), (Some("agent-eval 2"), Some("agent-eval 2"), "agent-eval 2"));
-    assert_eq!((a.max_tokens, a.settings.source(key::MAX_TOKENS)), (64, Source::Session));
+    assert_eq!((a.ctx.settings().profile_name(), reload(&path).profile_name(), a.settings_ui.profile_name.as_str()), (Some("agent-eval 2"), Some("agent-eval 2"), "agent-eval 2"));
+    assert_eq!((a.max_tokens, a.ctx.settings().source(key::MAX_TOKENS)), (64, Source::Session));
     let s = screen(&mut a, 120, 36);
     assert!(s.contains("○ default") && s.contains("● agent-eval 2") && s.contains("profile agent-eval 2 ") && s.contains("in use      yes"), "{s}");
     goto(&mut a, key::TEMPERATURE);
@@ -823,9 +835,9 @@ fn profiles_are_listed_made_selected_renamed_and_deleted() {
     goto(&mut a, key::PROFILE);
     assert!(row_text(&mut a, 120, 36, idx(key::PROFILE)).contains("◂ agent-eval 2 ▸"));
     key(&mut a, KeyCode::Right);
-    assert_eq!(a.settings.profile_name(), None);
+    assert_eq!(a.ctx.settings().profile_name(), None);
     key(&mut a, KeyCode::Left);
-    assert_eq!(a.settings.profile_name(), Some("agent-eval 2"));
+    assert_eq!(a.ctx.settings().profile_name(), Some("agent-eval 2"));
     key(&mut a, KeyCode::Enter);
     ctrl(&mut a, 'u');
     type_text(&mut a, "nobody");
@@ -866,19 +878,19 @@ fn profiles_are_listed_made_selected_renamed_and_deleted() {
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.status, "saved: profile agent-eval strict is deleted");
     let now = reload(&path);
-    assert!(now.profile_names().is_empty() && now.profile_name().is_none() && a.settings.profile_name().is_none() && a.settings_ui.profile_name.is_empty());
+    assert!(now.profile_names().is_empty() && now.profile_name().is_none() && a.ctx.settings().profile_name().is_none() && a.settings_ui.profile_name.is_empty());
     assert_eq!(now.saved_value(key::TEMPERATURE), Some(&json!(0.6)), "the saved settings stay as they are");
     // with no profile the commands say so
     a.act(Act::Settings(SettingsCmd::RenameProfile));
     assert!(a.settings_ui.modal.is_none() && a.status.starts_with("no profile is selected"), "{}", a.status);
     // a second click on a profile row uses it; `default` is no profile
-    a.settings.profile_create("b", Extends::Builtin).unwrap();
+    set_up(&mut a, |s| s.profile_create("b", Extends::Builtin)).unwrap();
     click(&mut a, &Hit::Profile(1));
     click(&mut a, &Hit::Profile(1));
-    assert_eq!(a.settings.profile_name(), Some("b"));
+    assert_eq!(a.ctx.settings().profile_name(), Some("b"));
     click(&mut a, &Hit::Profile(0));
     click(&mut a, &Hit::Profile(0));
-    assert_eq!((a.settings.profile_name(), a.status.as_str()), (None, "saved: Profile this app uses = none"));
+    assert_eq!((a.ctx.settings().profile_name(), a.status.as_str()), (None, "saved: Profile this app uses = none"));
     // changing views closes a popup
     a.act(Act::Settings(SettingsCmd::NewProfile));
     key(&mut a, KeyCode::F(1));
@@ -907,13 +919,13 @@ fn reset_this_group_and_show_the_settings_file() {
     // the group of the list's cursor row is Chat
     a.act(Act::Settings(SettingsCmd::ResetGroup));
     assert_eq!(a.status, "saved: Chat is back to the built-in defaults (1 setting changed)");
-    assert!(a.settings.saved_value(key::CHAT_REPLY_CAP).is_none() && a.settings.saved_value(key::TOP_P).is_some());
+    assert!(a.ctx.settings().saved_value(key::CHAT_REPLY_CAP).is_none() && a.ctx.settings().saved_value(key::TOP_P).is_some());
     // from the groups column: the group under the cursor
     key(&mut a, KeyCode::BackTab);
     key(&mut a, KeyCode::Home);
     a.act(Act::Settings(SettingsCmd::ResetGroup));
     assert_eq!(a.status, "saved: Sampling is back to the built-in defaults (3 settings changed)");
-    assert!(reload(&path).is_plain() && a.settings.is_plain() && a.qat && a.seed == 42 && (a.top_p - 0.9).abs() < 1e-6);
+    assert!(reload(&path).is_plain() && a.ctx.settings().is_plain() && a.qat && a.seed == 42 && (a.top_p - 0.9).abs() < 1e-6);
     a.act(Act::Settings(SettingsCmd::ResetGroup));
     assert_eq!(a.status, "Sampling: every setting is at its built-in default already");
     // the strip's two buttons are these commands, and it names the file
@@ -945,7 +957,7 @@ fn a_path_setting_is_picked_in_the_directory_browser() {
         v
     };
     let before = (listing(&tree), listing(&tree.join("beta")));
-    a.settings.set(key::BROWSE, json!(tree.display().to_string())).unwrap();
+    set_up(&mut a, |s| s.set(key::BROWSE, json!(tree.display().to_string()))).unwrap();
     let browser = |a: &App| match &a.settings_ui.modal {
         Some(Modal::Browse(b)) => (b.dir.clone(), b.sel, b.entries.iter().map(|e| e.0.clone()).collect::<Vec<_>>()),
         _ => panic!("the browser is not open"),
@@ -970,7 +982,7 @@ fn a_path_setting_is_picked_in_the_directory_browser() {
     key(&mut a, KeyCode::Left);
     assert_eq!(browser(&a), (tree.clone(), 3, vec!["alpha".to_string(), "beta".to_string()]), "back up, on the directory that was left");
     key(&mut a, KeyCode::Esc);
-    assert!(a.focus == Focus::Settings && a.settings.saved_value(key::REPORTS).is_none(), "Esc changes nothing");
+    assert!(a.focus == Focus::Settings && a.ctx.settings().saved_value(key::REPORTS).is_none(), "Esc changes nothing");
     key(&mut a, KeyCode::Char('b'));
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Down);
@@ -1021,6 +1033,189 @@ fn a_path_setting_is_picked_in_the_directory_browser() {
     let _ = std::fs::remove_dir_all(tree);
 }
 
+/// The shell is a client of the settings as well, and keeps no copy of them: the settings
+/// file has one writer, the core. A control of a view is one `settings_set {scope:
+/// "session"}` made with the key; "Save these as my defaults" is `settings_set {scope:
+/// "saved", from: "session"}`; a change another client of the same context makes (a page
+/// saves a theme, sets a value for the session) is applied when its event arrives, with no
+/// key; and the event of a call the app made itself is not applied a second time.
+#[test]
+fn the_shell_changes_the_settings_through_the_bus_and_follows_other_clients() {
+    use tachibana::bus::Caller;
+    let (mut a, path) = tab_with_file("shell-bus");
+    key(&mut a, KeyCode::Char('1'));
+    pump(&mut a);
+    a.test_events.clear();
+    let sets = |a: &App| a.test_events.iter().filter(|e| e.kind == "started" && e.data["op"] == "settings_set" && e.data["client"] == "tui").count();
+
+    // a control: one call, the session's value is the context's at once, nothing is written
+    key(&mut a, KeyCode::Char('t'));
+    pump(&mut a);
+    assert_eq!((sets(&a), a.ctx.read_settings(|s| s.session_values().get(key::TEMPERATURE).cloned()), path.exists()), (1, Some(json!(0.8)), false));
+    // a key that changes no control makes no call
+    key(&mut a, KeyCode::Down);
+    pump(&mut a);
+    assert_eq!(sets(&a), 1);
+    // the app's own call comes back as an event and is not applied again: "random seed
+    // every run" is per view, and applying the setting would give it to every view
+    key(&mut a, KeyCode::Char('z'));
+    pump(&mut a);
+    assert_eq!((a.seed_random[0], a.seed_random[1], a.ctx.read_settings(|s| s.get(key::SEED_RANDOM))), (true, false, json!(true)));
+
+    // another client saves a theme: the app draws in it after the next pass, with no key
+    let page = Caller::web("page");
+    let before = a.theme;
+    a.ctx.call(&page, &a.ctx.bus.new_call_id(&page.client), "settings_set", json!({"values": {key::THEME: "night"}, "scope": "saved"})).unwrap();
+    assert!(a.theme == before && before != ThemeId::of("night"));
+    pump(&mut a);
+    assert!(a.theme == ThemeId::of("night") && a.needs_draw(), "the theme another client saved is applied");
+    // and a value it sets for the session reaches the control
+    a.ctx.call(&page, &a.ctx.bus.new_call_id(&page.client), "settings_set", json!({"values": {key::TEMPERATURE: 1.5}, "scope": "session"})).unwrap();
+    pump(&mut a);
+    assert!((a.temperature - 1.5).abs() < 1e-6, "{}", a.temperature);
+    // the app sends nothing back for what it was told
+    a.test_events.clear();
+    key(&mut a, KeyCode::Down);
+    pump(&mut a);
+    assert_eq!(sets(&a), 0);
+
+    // a settings op run from the lab's form is a call of the app that nobody has acted
+    // on (it is spawned, and answers later): its change is followed like anybody's
+    let call = a.client.spawn(Some(View::Lab), Some("lab"), "settings_set", json!({"values": {key::THEME: "silver"}, "scope": "saved"}));
+    let t0 = Instant::now();
+    while a.theme != ThemeId::of("silver") {
+        pump(&mut a);
+        assert!(t0.elapsed() < Duration::from_secs(30), "the theme a spawned settings_set ({call}) saved was not applied");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    key(&mut a, KeyCode::Char('6'));
+    let i = goto(&mut a, key::THEME);
+    let line = row_text(&mut a, 120, 36, i);
+    assert!(line.to_lowercase().contains("silver") && line.contains("saved"), "{line}");
+    key(&mut a, KeyCode::Char('1'));
+    assert_eq!(a.ctx.read_settings(|s| (s.get(key::THEME), s.session_values().contains_key(key::THEME))), (json!("silver"), false), "no control wrote its old value back");
+
+    // "Save these as my defaults": the core stores the session's sampling values and
+    // writes the file, beside what the other client saved
+    a.act(Act::SamplingSave);
+    assert!(a.status.starts_with("saved: ") && a.status.contains(" sampling settings to "), "{}", a.status);
+    let on_disk = reload(&path);
+    assert_eq!((on_disk.saved_value(key::TEMPERATURE), on_disk.saved_value(key::THEME), on_disk.saved_value(key::SEED_RANDOM)), (Some(&json!(1.5)), Some(&json!("silver")), Some(&json!(true))));
+    assert!(a.ctx.read_settings(|s| s.session_values().get(key::TEMPERATURE).is_none()), "what was saved is no session value any more");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// The tab is a client of the bus: a change is a call of `settings_set` or
+/// `settings_profile` made as the TUI, announced on the topic `settings`, and stored and
+/// saved by the context; what the tab shows is what `settings_get` answers, so a change
+/// another client makes on the same context appears without a key, and a later change of
+/// the tab does not undo it; what a control of a view set for the session is the
+/// context's too. The view's source saves nothing itself and writes no file.
+#[test]
+fn the_tab_is_a_client_of_the_bus() {
+    use tachibana::bus::{self, Caller};
+    let (mut a, path) = tab_with_file("settings-bus");
+    let dir = path.parent().unwrap().to_path_buf();
+    let _ = screen(&mut a, 120, 36);
+    pump(&mut a);
+    a.test_events.clear();
+    // the calls a pass of the event loop saw begin, by op, and what was said on `settings`
+    let calls = |a: &App| -> Vec<(String, String)> { a.test_events.iter().filter(|e| e.kind == "started" && e.topic.starts_with("call:")).map(|e| (e.data["op"].as_str().unwrap_or_default().to_string(), e.data["client"].as_str().unwrap_or_default().to_string())).collect() };
+    let said = |a: &App| -> Vec<(Vec<String>, String)> { a.test_events.iter().filter(|e| e.topic == bus::TOPIC_SETTINGS && e.kind == "changed").map(|e| (e.data["keys"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string()).collect(), e.data["scope"].as_str().unwrap().to_string())).collect() };
+    let tui = |op: &str| (op.to_string(), "tui".to_string());
+
+    // a value: one settings_set with scope saved, the context stores and writes it
+    goto(&mut a, key::TEMPERATURE);
+    a.test_events.clear();
+    key(&mut a, KeyCode::Right);
+    pump(&mut a);
+    assert_eq!(a.status, "saved: Temperature = 0.8");
+    assert!(calls(&a).iter().filter(|c| **c == tui("settings_set")).count() == 1 && calls(&a).contains(&tui("settings_get")), "{:?}", calls(&a));
+    assert_eq!(said(&a), [(vec![key::TEMPERATURE.to_string()], "saved".to_string())]);
+    assert_eq!((a.ctx.read_settings(|s| s.get(key::TEMPERATURE)), reload(&path).get(key::TEMPERATURE)), (json!(0.8), json!(0.8)));
+    // a value that is what the file holds: no call at all
+    a.test_events.clear();
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Enter);
+    pump(&mut a);
+    assert!(a.status.contains("is unchanged") && calls(&a).is_empty() && said(&a).is_empty(), "{}: {:?}", a.status, calls(&a));
+
+    // the profiles: settings_profile, by op
+    a.test_events.clear();
+    a.act(Act::Settings(SettingsCmd::NewProfile));
+    type_text(&mut a, "p");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Enter);
+    pump(&mut a);
+    assert_eq!(a.status, "saved: Profile this app uses = p");
+    assert_eq!(calls(&a).iter().filter(|c| c.0 == "settings_profile").count(), 2, "create, then use: {:?}", calls(&a));
+    assert!(calls(&a).iter().all(|c| c.1 == "tui" && c.0 != "settings_set" && c.0 != "settings_write"), "{:?}", calls(&a));
+    assert_eq!(said(&a), [(vec!["profiles.p".to_string()], "saved".to_string()), (vec!["profiles.p".to_string(), key::PROFILE.to_string()], "saved".to_string())]);
+    let made = reload(&path);
+    assert_eq!((made.profile_name(), made.profile("p").map(|p| (p.extends, p.values.get(key::TEMPERATURE).cloned()))), (Some("p"), Some((Extends::Shared, Some(json!(0.8))))));
+
+    // another client of the same context saves a value: the tab shows it after the next
+    // pass of the event loop, with no key
+    let page = Caller::web("page");
+    a.ctx.call(&page, &a.ctx.bus.new_call_id(&page.client), "settings_set", json!({"values": {key::CHAT_REPLY_CAP: 64}, "scope": "saved"})).unwrap();
+    pump(&mut a);
+    let i = idx(key::CHAT_REPLY_CAP);
+    a.settings_scroll_set(1, 9, 40);
+    let line = row_text(&mut a, 120, 36, i);
+    assert!(line.contains("64") && line.contains("saved"), "{line}");
+    // and the tab's next change leaves it in the context and in the file
+    goto(&mut a, key::SEED);
+    key(&mut a, KeyCode::Right);
+    let on_disk = reload(&path);
+    assert_eq!((a.status.as_str(), on_disk.saved_value(key::SEED), on_disk.saved_value(key::CHAT_REPLY_CAP), a.ctx.read_settings(|s| s.get(key::CHAT_REPLY_CAP))), ("saved: Seed = 43", Some(&json!(43)), Some(&json!(64)), json!(64)));
+
+    // a control of a view: the shell sends the session's value with the key (one
+    // `settings_set {scope: "session"}`), and the tab shows it when it is next drawn
+    key(&mut a, KeyCode::Char('1'));
+    pump(&mut a);
+    a.test_events.clear();
+    key(&mut a, KeyCode::Char('q'));
+    assert!(!a.qat);
+    assert_eq!(a.ctx.read_settings(|s| s.session_values().get(key::PRECISION).cloned()), Some(json!("fp32")));
+    key(&mut a, KeyCode::Char('6'));
+    pump(&mut a);
+    let line = row_text(&mut a, 120, 36, idx(key::PRECISION));
+    pump(&mut a);
+    assert!(line.contains("FP32") && line.contains("session"), "{line}");
+    assert_eq!(said(&a), [(vec![key::PRECISION.to_string()], "session".to_string())]);
+    // "Back to my defaults" is the shell's: the context drops the value with the call
+    a.act(Act::SamplingReset);
+    let line = row_text(&mut a, 120, 36, idx(key::PRECISION));
+    assert!(a.qat && line.contains("N64-QAT") && !line.contains("session"), "{line}");
+    assert!(a.ctx.read_settings(|s| s.session_values().is_empty()));
+
+    // "Save these as my defaults" is the shell's as well (`settings_set {scope: "saved",
+    // from: "session"}`), made on a value the tab was never shown as the session's: the
+    // tab reads again
+    key(&mut a, KeyCode::Char('1'));
+    key(&mut a, KeyCode::Char('m'));
+    a.act(Act::SamplingSave);
+    assert!(a.max_tokens == 256 && a.status.starts_with("saved: 1 sampling setting to "), "{}", a.status);
+    key(&mut a, KeyCode::Char('6'));
+    a.settings_scroll_set(1, 0, 40);
+    let line = row_text(&mut a, 120, 36, idx(key::MAX_TOKENS));
+    assert!(line.contains("256") && line.contains("saved"), "{line}");
+    goto(&mut a, key::MAX_TOKENS);
+    key(&mut a, KeyCode::Right);
+    assert_eq!((a.status.as_str(), reload(&path).get(key::MAX_TOKENS)), ("saved: Max new tokens = 512", json!(512)), "the step starts from the value that was saved");
+
+    // one file, in the save target's directory
+    let names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec!["settings.json".to_string()]);
+    // the view itself saves nothing, writes no file and hands the context no settings
+    // (what it still reads of the context and of the shell's copy is named in its module doc)
+    let source = include_str!("../settings_view.rs");
+    for gone in ["std::fs", "read_dir", ".save(", "save_as", "save_into", "set_settings", "update_settings", "Settings::", "std::thread"] {
+        assert!(!source.contains(gone), "settings_view.rs has {gone:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn show(title: &str, a: &mut App, w: u16, h: u16) {
     println!("--- {title} {w}x{h}\n{}", screen(a, w, h));
 }
@@ -1048,9 +1243,11 @@ fn settings_frames_dump() {
     show("about", &mut a, 120, 36);
     show("about", &mut a, 80, 24);
     let mut a = tab();
-    a.settings.capture_env(&|n| (n == "TACHIBANA_MEM_GUARD").then(|| "warn".to_string()));
-    a.settings.set(key::MEM_POLICY, json!("off")).unwrap();
-    a.settings.set_session(key::TEMPERATURE, json!(1.2)).unwrap();
+    set_up(&mut a, |s| {
+        s.capture_env(&|n| (n == "TACHIBANA_MEM_GUARD").then(|| "warn".to_string()));
+        s.set(key::MEM_POLICY, json!("off")).unwrap();
+        s.set_session(key::TEMPERATURE, json!(1.2)).unwrap();
+    });
     key(&mut a, KeyCode::Tab);
     let at = DEFS.iter().position(|d| d.key == key::MEM_POLICY).unwrap();
     while a.settings_ui.sel != at {

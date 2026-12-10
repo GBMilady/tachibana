@@ -1,0 +1,34 @@
+{
+  "files": [],
+  "prompts": [
+    {
+      "category": "Prose",
+      "id": "wired",
+      "mode": "complete",
+      "source": "eval_prompts.json",
+      "text": "The Wired is not merely a network of computers; it is a second layer of reality where",
+      "tokens": 33
+    },
+    {
+      "category": "Technical",
+      "id": "memory",
+      "mode": "complete",
+      "source": "eval_prompts.json",
+      "text": "In computer architecture, a cache is a small amount of fast memory that holds",
+      "tokens": 28
+    },
+    {
+      "category": "Chat",
+      "id": "navi_chat",
+      "mode": "chat",
+      "source": "eval_prompts.json",
+      "text": "<|sys|>You are Lain.<|end|>\n<|user|>are you still awake?<|end|>\n<|lain|>",
+      "tokens": 23
+    }
+  ],
+  "schema": "lain-eval/prompts/v1",
+  "tool": {
+    "name": "tachibana",
+    "version": "0.2.0"
+  }
+}

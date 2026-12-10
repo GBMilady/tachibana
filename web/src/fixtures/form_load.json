@@ -1,0 +1,80 @@
+{
+  "lines": {
+    "numbers": {
+      "field": "spec.scales",
+      "kind": "numbers",
+      "text": "-4.0, -2.0, 0.0, 2.0, 4.0, 0.5",
+      "value": [
+        -4.0,
+        -2.0,
+        0.0,
+        2.0,
+        4.0,
+        0.5
+      ]
+    },
+    "sum": {
+      "field": "spec.terms",
+      "kind": "sum",
+      "text": "row:1 - mean + 2*token:5",
+      "value": [
+        {
+          "row": 1,
+          "term": "row",
+          "weight": 1.0
+        },
+        {
+          "term": "mean",
+          "weight": -1.0
+        },
+        {
+          "term": "token",
+          "token": 5,
+          "weight": 2.0
+        }
+      ]
+    },
+    "unread": {
+      "kind": "bad_args",
+      "message": "scales: \"one\" is not a number"
+    },
+    "written": {
+      "field": "spec.terms",
+      "kind": "sum",
+      "text": "row:1 - mean",
+      "value": [
+        {
+          "row": 1,
+          "term": "row"
+        },
+        {
+          "term": "mean",
+          "weight": -1.0
+        }
+      ]
+    }
+  },
+  "loaded": {
+    "arguments": {
+      "max_tokens": 16,
+      "model": "tiny-dense",
+      "prompt": "The Wired is"
+    },
+    "op": "generate",
+    "path": "<dir>/forms/generate.json",
+    "schema": "lain-eval/form_load/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "saved": {
+    "bytes": 160,
+    "path": "<dir>/forms/generate.json",
+    "schema": "lain-eval/form_save/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  }
+}

@@ -7,6 +7,7 @@
 //! SKIP(tool): <file>::<test>: <what is missing>             an optional tool of the machine
 //! SKIP(fixture): <file>::<test>: <what is missing>          a fixture that a script generates
 //! SKIP(optional-input): <file>::<test>: <what is missing>   an input named by an environment variable
+//! SKIP(pending): <file>::<test>: <which operation>           an op whose body is not written yet
 //! ```
 //!
 //! so `cargo test -- --nocapture | grep 'SKIP('` counts them. With `TACHIBANA_REQUIRE_ROOT=1`
@@ -15,6 +16,16 @@
 //!
 //! Each test file uses a part of this module, so unused items are not warnings here.
 #![allow(dead_code)]
+
+// The bus: the doors every behaviour test runs through, and the known-good argument rows
+// (one file per package for the operations that came with the bus).
+pub mod door_web;
+pub mod doors;
+pub mod rows;
+pub mod rows_b1;
+pub mod rows_b2;
+pub mod rows_b3;
+pub mod rows_b4;
 
 use tachibana::registry::resolve_root;
 use std::fmt::Display;
@@ -81,6 +92,13 @@ pub fn skip_tool(what: impl Display) {
 /// A fixture that only a script generates is missing. Never a failure.
 pub fn skip_fixture(what: impl Display) {
     println!("{}", line("fixture", what));
+}
+
+/// An operation is registered and its body is not written yet (`ops::pending`): the part
+/// of a table-driven test that would call it is skipped, by name. Never a failure here:
+/// `no_op_is_pending` in `tests/bus.rs` is the test that fails while any op is pending.
+pub fn skip_pending(what: impl Display) {
+    println!("{}", line("pending", what));
 }
 
 /// An optional input that an environment variable names was not given. Never a failure.

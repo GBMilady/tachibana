@@ -124,6 +124,8 @@ pub struct Point {
     pub row: usize,
     pub x: f64,
     pub y: f64,
+    #[serde(default)]
+    pub z: f64,
     pub token: u32,
     pub class: String,
     pub doc: u32,
@@ -170,6 +172,7 @@ pub fn run(store: &Store, spec: &ProjectSpec, cancel: &AtomicBool, progress: &mu
     let mut buf = vec![0f32; d];
     let mut points = Vec::with_capacity(sample.len());
     let second = if k > 1 { 1 } else { 0 };
+    let third = if k > 2 { 2 } else { 0 };
     for (n, &r) in sample.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Ok(None);
@@ -180,7 +183,16 @@ pub fn run(store: &Store, spec: &ProjectSpec, cancel: &AtomicBool, progress: &mu
         reader.read_into(&mut buf)?;
         let proj = |c: &[f64]| buf.iter().zip(&stats.mean).zip(c).map(|((x, m), c)| (*x as f64 - m) * c).sum::<f64>();
         let ix = index[r];
-        points.push(Point { row: r, x: proj(&vectors[0]), y: if k > 1 { proj(&vectors[second]) } else { 0.0 }, token: ix.token, class: TOKEN_CLASSES[token_class(ix.token)].to_string(), doc: ix.doc, pos: ix.pos });
+        points.push(Point {
+            row: r,
+            x: proj(&vectors[0]),
+            y: if k > 1 { proj(&vectors[second]) } else { 0.0 },
+            z: if k > 2 { proj(&vectors[third]) } else { 0.0 },
+            token: ix.token,
+            class: TOKEN_CLASSES[token_class(ix.token)].to_string(),
+            doc: ix.doc,
+            pos: ix.pos,
+        });
         if n % 256 == 255 {
             progress(n + 1, sample.len());
         }

@@ -359,6 +359,9 @@ pub enum Act {
     Explain,
     /// Help, "About tachibana".
     About,
+    /// Tools, "Open in a browser": the web page of this app, on its own context
+    /// (`App::browser_open`, `web_bridge.rs`).
+    Browser,
     /// Gives a pane of the view the keyboard (`App::set_focus`). Below 100 columns that is
     /// also what opens a side column that is a popup there: the model list of the arena,
     /// the State panel of the chat, the op browser of the lab.
@@ -376,22 +379,15 @@ pub(super) fn adjust(v: &mut usize, max: usize, delta: isize) {
 impl App {
     /// The words of the run / stop button for the current state (the button adds its
     /// glyph: `▸ Run`, `■ Stop`). The view's own menu repeats them.
-    pub fn run_label(&self) -> &'static str {
+    pub(super) fn run_label(&self) -> &'static str {
         if self.busy() {
-            return "Stop";
+            return tachibana::ui::STOP_LABEL;
         }
-        match self.view {
-            View::Playground | View::Settings => "Run",
-            View::Arena => {
-                if self.arena.len() == 2 {
-                    "Run both"
-                } else {
-                    "Run all"
-                }
-            }
-            View::Chat => "Send",
-            View::Eval => "Run eval",
-            View::Lab => "Run op",
+        // the view's words in the table; its other words where it runs exactly two things
+        let view = &tachibana::ui::VIEWS[self.view.index()];
+        match view.run_label_two {
+            Some(two) if self.view == View::Arena && self.arena.len() == 2 => two,
+            _ => view.run_label,
         }
     }
 
@@ -547,6 +543,7 @@ impl App {
             Act::LabFormRaw => self.lab_form_raw_all(),
             Act::Explain => self.explain(),
             Act::About => self.about_open(),
+            Act::Browser => self.browser_open(),
             Act::Model(i) => {
                 self.eval_follow();
                 self.open_ctx_menu(self.sel, 0, 0);

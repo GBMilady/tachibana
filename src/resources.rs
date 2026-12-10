@@ -29,6 +29,12 @@
 //!
 //! The governor only counts bytes. CPU oversubscription (more worker threads than cores) is
 //! reported as advice and never changes a verdict.
+//!
+//! Whoever wants to be told when the books change registers a watcher
+//! ([`Governor::watch`]): it is called, with no lock of the books held, whenever the bytes
+//! reserved or the policy that applies to a call without an override of its own are no
+//! longer what the watcher was told last ([`Books`]). The ops layer publishes that on the
+//! event stream as `changed` on the topic `resources`.
 
 use crate::config::{ModelConfig, ModelMeta};
 use crate::model::{expected_tensors, read_header};
@@ -892,6 +898,30 @@ impl State {
     }
 }
 
+/// The books in brief, as a watcher is told them ([`Governor::watch`]) and as the event
+/// `changed` on the topic `resources` carries them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Books {
+    /// Everything reserved, allocated or not.
+    pub reserved_bytes: u64,
+    /// The OS "available" number as the governor sampled it last (`None`: not sampled
+    /// yet, or the OS does not say). Telling a watcher never takes a new sample.
+    pub available_bytes: Option<u64>,
+    /// What applies to a call that brings no override of its own (a session's own policy
+    /// is that session's: `resources` answers for the caller).
+    pub effective_policy: Policy,
+    pub effective_scope: Scope,
+}
+
+type Tell = Box<dyn Fn(&Books) -> bool + Send + Sync>;
+
+struct Watcher {
+    key: usize,
+    /// What it was told last, or what the books were when it began to watch.
+    last: (u64, Policy, Scope),
+    tell: Tell,
+}
+
 struct Inner {
     probe: Arc<dyn Probe>,
     cfg: Mutex<GovernorConfig>,
@@ -906,25 +936,76 @@ struct Inner {
     scopes: Mutex<Vec<Weak<ScopeInner>>>,
     next_id: AtomicU64,
     sample: Mutex<Option<(Instant, SystemInfo)>>,
+    watchers: Mutex<Vec<Watcher>>,
 }
 
 impl Inner {
     fn release(&self, id: u64) {
-        let mut st = self.state.lock().unwrap();
-        let gone = match st.entries.get_mut(&id) {
-            Some(e) => {
-                e.info.holders = e.info.holders.saturating_sub(1);
-                e.info.holders == 0
-            }
-            None => false,
-        };
-        if gone {
-            if let Some(e) = st.entries.remove(&id) {
-                if let Some(k) = e.info.key {
-                    st.by_key.remove(&(e.info.kind, k));
+        let gone = {
+            let mut st = self.state.lock().unwrap();
+            let gone = match st.entries.get_mut(&id) {
+                Some(e) => {
+                    e.info.holders = e.info.holders.saturating_sub(1);
+                    e.info.holders == 0
+                }
+                None => false,
+            };
+            if gone {
+                if let Some(e) = st.entries.remove(&id) {
+                    if let Some(k) = e.info.key {
+                        st.by_key.remove(&(e.info.kind, k));
+                    }
                 }
             }
+            gone
+        };
+        if gone {
+            self.changed();
         }
+    }
+
+    /// The policy for a call without an override of its own, and where it comes from.
+    fn base_policy(&self) -> (Policy, Scope) {
+        if let Some(p) = *self.process_policy.lock().unwrap() {
+            return (p, Scope::Process);
+        }
+        if let Some(p) = self.env_policy {
+            return (p, Scope::Environment);
+        }
+        if let Some((p, scope)) = self.settings.lock().unwrap().policy {
+            return (p, scope);
+        }
+        (Policy::Enforce, Scope::Default)
+    }
+
+    /// The books in brief. No probe is run: the available number is the last sample's.
+    fn books(&self) -> Books {
+        let reserved_bytes = {
+            let st = self.state.lock().unwrap();
+            st.pending() + st.resident()
+        };
+        let available_bytes = self.sample.lock().unwrap().as_ref().and_then(|(_, info)| info.available_bytes);
+        let (effective_policy, effective_scope) = self.base_policy();
+        Books { reserved_bytes, available_bytes, effective_policy, effective_scope }
+    }
+
+    /// Tells every watcher whose last word is no longer true. Called after a change, with
+    /// no lock of the books held. Watchers are told one change at a time, in the order the
+    /// books were read, so the last thing a watcher hears is how the books are.
+    fn changed(&self) {
+        let mut watchers = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
+        if watchers.is_empty() {
+            return;
+        }
+        let now = self.books();
+        let key = (now.reserved_bytes, now.effective_policy, now.effective_scope);
+        watchers.retain_mut(|w| {
+            if w.last == key {
+                return true;
+            }
+            w.last = key;
+            (w.tell)(&now)
+        });
     }
 }
 
@@ -976,6 +1057,7 @@ impl Reservation {
         if let Some(e) = self.inner.state.lock().unwrap().entries.get_mut(&self.id) {
             e.info.bytes = bytes;
         }
+        self.inner.changed();
     }
 }
 
@@ -1127,6 +1209,7 @@ impl Governor {
                 scopes: Mutex::new(Vec::new()),
                 next_id: AtomicU64::new(1),
                 sample: Mutex::new(None),
+                watchers: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -1152,6 +1235,7 @@ impl Governor {
     /// `TACHIBANA_MEM_HEADROOM_MB` / `TACHIBANA_MEM_SAFETY` fixed them.
     pub fn apply_settings(&self, layer: SettingsLayer) {
         *self.inner.settings.lock().unwrap() = layer;
+        self.inner.changed();
     }
 
     /// The settings layer as last applied.
@@ -1172,6 +1256,33 @@ impl Governor {
     /// The policy from now until the process exits (`None` clears it).
     pub fn set_process_policy(&self, policy: Option<Policy>) {
         *self.inner.process_policy.lock().unwrap() = policy;
+        self.inner.changed();
+    }
+
+    /// Registers a watcher of the books under `key` (one per key: a second call with the
+    /// same key changes nothing). `tell` is called whenever the bytes reserved, or the
+    /// policy that applies to a call without an override of its own, differ from what this
+    /// watcher was told last; what the books are when it begins to watch is taken as
+    /// told. It is called on the thread that changed the books, with no lock of the books
+    /// held, one change at a time; it must not call back into the governor in a way that
+    /// changes the books. A watcher that returns `false` is removed.
+    pub fn watch(&self, key: usize, tell: impl Fn(&Books) -> bool + Send + Sync + 'static) {
+        let mut watchers = self.inner.watchers.lock().unwrap_or_else(|p| p.into_inner());
+        if watchers.iter().any(|w| w.key == key) {
+            return;
+        }
+        let now = self.inner.books();
+        watchers.push(Watcher { key, last: (now.reserved_bytes, now.effective_policy, now.effective_scope), tell: Box::new(tell) });
+    }
+
+    /// Whether a watcher is registered under `key`.
+    pub fn watched(&self, key: usize) -> bool {
+        self.inner.watchers.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|w| w.key == key)
+    }
+
+    /// The books in brief, as a watcher is told them. Takes no new sample of the machine.
+    pub fn books(&self) -> Books {
+        self.inner.books()
     }
 
     pub fn process_policy(&self) -> Option<Policy> {
@@ -1232,14 +1343,22 @@ impl Governor {
 
     /// Books bytes without asking. For memory that is already in use, or to hold a place.
     pub fn reserve(&self, kind: Kind, label: impl Into<String>, bytes: u64) -> Reservation {
-        let mut st = self.inner.state.lock().unwrap();
-        self.insert(&mut st, kind, label.into(), bytes, None, 0, false)
+        let r = {
+            let mut st = self.inner.state.lock().unwrap();
+            self.insert(&mut st, kind, label.into(), bytes, None, 0, false)
+        };
+        self.inner.changed();
+        r
     }
 
     /// As `reserve`, sharing the entry with every other holder of the same kind and key.
     pub fn reserve_keyed(&self, kind: Kind, label: impl Into<String>, bytes: u64, key: impl Into<String>) -> Reservation {
-        let mut st = self.inner.state.lock().unwrap();
-        self.insert(&mut st, kind, label.into(), bytes, Some(key.into()), 0, false)
+        let r = {
+            let mut st = self.inner.state.lock().unwrap();
+            self.insert(&mut st, kind, label.into(), bytes, Some(key.into()), 0, false)
+        };
+        self.inner.changed();
+        r
     }
 
     fn insert(&self, st: &mut State, kind: Kind, label: String, bytes: u64, key: Option<String>, threads: usize, fitted: bool) -> Reservation {
@@ -1388,6 +1507,10 @@ impl Governor {
             if plan.threads > 0 {
                 reservations.push(self.insert(&mut st, Kind::Worker, format!("{} workers", plan.label), plan.threads as u64 * cfg.worker_overhead_bytes, None, plan.threads, fitted));
             }
+        }
+        drop(st);
+        if !reservations.is_empty() {
+            self.inner.changed();
         }
         Admission { verdict, reservations }
     }
@@ -1622,5 +1745,77 @@ mod tests {
         assert_eq!(human(0), "0 B");
         assert_eq!(human(640 * MIB), "640 MiB");
         assert_eq!(human(3 * GIB + GIB / 2), "3.5 GiB");
+    }
+
+    /// A watcher hears of every change of the bytes reserved and of the policy for a call
+    /// without an override, once each, and of nothing else; what the books are when it
+    /// begins to watch is not news.
+    #[test]
+    fn a_watcher_is_told_each_change_of_the_books_once() {
+        let gov = Governor::new(Arc::new(FixedProbe::machine(64 * GIB, 32 * GIB, 8)), GovernorConfig::default(), None);
+        let early = gov.reserve(Kind::Other, "early", 10);
+        let told: Arc<Mutex<Vec<Books>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = told.clone();
+        gov.watch(1, move |b| {
+            seen.lock().unwrap().push(b.clone());
+            true
+        });
+        gov.watch(1, |_| panic!("one watcher per key: the second is not registered"));
+        assert!(gov.watched(1) && !gov.watched(2));
+        let take = || std::mem::take(&mut *told.lock().unwrap());
+        let brief = |b: &Books| (b.reserved_bytes, b.effective_policy, b.effective_scope);
+        assert!(take().is_empty(), "what was on the books before is where it starts");
+        // one reservation, one word; no sample of the machine is taken to say it
+        let a = gov.reserve(Kind::Other, "a", 100);
+        let first = take();
+        assert_eq!(first.iter().map(brief).collect::<Vec<_>>(), [(110, Policy::Enforce, Scope::Default)]);
+        assert_eq!(first[0].available_bytes, None, "telling a watcher never samples the machine");
+        // a plan admitted is one change, however many items it has
+        let adm = gov.admit(&Plan::new("p").item(Kind::Session, "s", 50).item(Kind::Session, "t", 50).threads(1), &Overrides::none());
+        let said = take();
+        assert_eq!(said.iter().map(brief).collect::<Vec<_>>(), [(210 + 4 * MIB, Policy::Enforce, Scope::Default)]);
+        assert_eq!(said[0].available_bytes, Some(32 * GIB), "the admission sampled it; the word carries that sample");
+        // a refusal reserves nothing and says nothing
+        assert!(!gov.admit(&Plan::new("too much").item(Kind::Other, "x", 64 * GIB), &Overrides::none()).admitted());
+        assert!(take().is_empty());
+        // the policy for everybody: said when it changes, not when it is set to what it is
+        gov.set_process_policy(Some(Policy::Warn));
+        gov.set_process_policy(Some(Policy::Warn));
+        assert_eq!(take().iter().map(brief).collect::<Vec<_>>(), [(210 + 4 * MIB, Policy::Warn, Scope::Process)]);
+        // a settings layer below the process policy changes nothing that holds; cleared, it shows
+        gov.apply_settings(SettingsLayer { policy: Some((Policy::Off, Scope::Profile)), ..Default::default() });
+        assert!(take().is_empty());
+        gov.set_process_policy(None);
+        assert_eq!(take().iter().map(brief).collect::<Vec<_>>(), [(210 + 4 * MIB, Policy::Off, Scope::Profile)]);
+        gov.apply_settings(SettingsLayer::default());
+        take();
+        // a session's own policy is that session's: the books say nothing
+        let scope = gov.session("someone");
+        scope.set_policy(Some(Policy::Off));
+        assert!(take().is_empty());
+        // sizes: only a real change; residency moves bytes between two columns, not the sum
+        a.set_bytes(100);
+        a.mark_resident();
+        assert!(take().is_empty());
+        a.set_bytes(40);
+        assert_eq!(take().iter().map(|b| b.reserved_bytes).collect::<Vec<_>>(), [150 + 4 * MIB]);
+        // giving back: one word per entry that leaves the books; a shared entry leaves once
+        let (k1, k2) = (gov.reserve_keyed(Kind::Model, "m", 1000, "key"), gov.reserve_keyed(Kind::Model, "m", 1000, "key"));
+        assert_eq!(take().len(), 1, "the second holder shares the entry");
+        drop(k1);
+        assert!(take().is_empty());
+        drop(k2);
+        drop(a);
+        drop(adm);
+        drop(early);
+        let down: Vec<u64> = take().iter().map(|b| b.reserved_bytes).collect();
+        assert_eq!(down.last(), Some(&0));
+        assert!(down.windows(2).all(|w| w[0] > w[1]), "{down:?}");
+        assert_eq!(gov.books(), Books { reserved_bytes: 0, available_bytes: Some(32 * GIB), effective_policy: Policy::Enforce, effective_scope: Scope::Default });
+        // a watcher that says it is gone is not told again
+        gov.watch(2, |_| false);
+        let _again = gov.reserve(Kind::Other, "again", 1);
+        assert!(gov.watched(1) && !gov.watched(2));
+        assert_eq!(take().len(), 1);
     }
 }

@@ -1,0 +1,5021 @@
+{
+  "get": {
+    "file": "<dir>/settings.json",
+    "groups": [
+      {
+        "about": "what a new session starts with",
+        "name": "Sampling"
+      },
+      {
+        "about": "what a new conversation starts with",
+        "name": "Chat"
+      },
+      {
+        "about": "the side-by-side view",
+        "name": "Arena"
+      },
+      {
+        "about": "the eval suite",
+        "name": "Eval"
+      },
+      {
+        "about": "where models, reports and flags are",
+        "name": "Paths"
+      },
+      {
+        "about": "what a load that does not fit meets",
+        "name": "Memory guard"
+      },
+      {
+        "about": "worker threads of jobs",
+        "name": "Threads"
+      },
+      {
+        "about": "theme, colour and layout",
+        "name": "Display"
+      },
+      {
+        "about": "the pointer and balloon help",
+        "name": "Mouse and keys"
+      },
+      {
+        "about": "named sets of overrides",
+        "name": "MCP and profiles"
+      }
+    ],
+    "interactive": true,
+    "mode": "profile",
+    "problems": [
+      {
+        "invalid": true,
+        "key": "sampling.max_tokens",
+        "message": "sampling.max_tokens must be a whole number, 1 to 4096, got \"many\""
+      }
+    ],
+    "profile": "lean",
+    "profile_seed": {
+      "count": 2,
+      "keys": [
+        "sampling.temperature",
+        "sampling.top_p"
+      ]
+    },
+    "profiles": [
+      {
+        "extends": "shared",
+        "name": "lean",
+        "values": {
+          "sampling.top_p": 0.8
+        }
+      }
+    ],
+    "save_target": "<dir>/settings.json",
+    "schema": "lain-eval/settings_get/v1",
+    "session": {},
+    "settings": [
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": 0.3,
+        "default": 0.7,
+        "fills": [
+          "temperature"
+        ],
+        "from": "saved",
+        "group": "Sampling",
+        "key": "sampling.temperature",
+        "maximum": 2.0,
+        "minimum": 0.0,
+        "name": "Temperature",
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a number, 0 to 2",
+        "read": true,
+        "scope": "shared",
+        "set": true,
+        "settable": true,
+        "shown": "0.3",
+        "source": "saved",
+        "step": 0.1,
+        "tip": "Sampling temperature; 0 is greedy.",
+        "type": "number",
+        "value": 0.3
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": 0.9,
+        "default": 0.9,
+        "fills": [
+          "top_p"
+        ],
+        "from": "profile lean",
+        "group": "Sampling",
+        "key": "sampling.top_p",
+        "maximum": 1.0,
+        "minimum": 0.05,
+        "name": "Top-p",
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a number, 0.05 to 1",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "0.8",
+        "source": "profile",
+        "step": 0.05,
+        "tip": "Nucleus mass: sample from the smallest set of tokens whose probability adds up to this.",
+        "type": "number",
+        "value": 0.8
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": 128,
+        "default": 128,
+        "fills": [
+          "max_tokens"
+        ],
+        "from": "built in",
+        "group": "Sampling",
+        "key": "sampling.max_tokens",
+        "maximum": 4096,
+        "minimum": 1,
+        "name": "Max new tokens",
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a whole number, 1 to 4096",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "128",
+        "source": "builtin",
+        "step": "double",
+        "tip": "New tokens at most for one generation.",
+        "type": "integer",
+        "value": 128
+      },
+      {
+        "applies": "this app; a headless run only from a profile that sets it",
+        "base": 42,
+        "default": 42,
+        "fills": [
+          "seed"
+        ],
+        "from": "built in",
+        "group": "Sampling",
+        "key": "sampling.seed",
+        "maximum": 999999999,
+        "minimum": 0,
+        "name": "Seed",
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a whole number, 0 to 999999999",
+        "read": true,
+        "scope": "profile",
+        "set": false,
+        "settable": true,
+        "shown": "42",
+        "source": "builtin",
+        "step": 1,
+        "tip": "The sampling seed of a run that does not draw one at random.",
+        "type": "integer",
+        "value": 42
+      },
+      {
+        "applies": "this app; a headless run only from a profile that sets it",
+        "base": false,
+        "default": false,
+        "from": "built in",
+        "group": "Sampling",
+        "key": "sampling.seed_random",
+        "name": "Random seed every run",
+        "order": [
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "profile",
+        "set": false,
+        "settable": true,
+        "shown": "off",
+        "source": "builtin",
+        "tip": "Draw a new seed for every run. A headless run draws one unless a profile sets this to off.",
+        "type": "boolean",
+        "value": false
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "n64-qat",
+        "choices": [
+          "fp32",
+          "n64-qat"
+        ],
+        "default": "n64-qat",
+        "fills": [
+          "variant.quant"
+        ],
+        "from": "built in",
+        "group": "Sampling",
+        "key": "sampling.precision",
+        "labels": [
+          "FP32",
+          "N64-QAT"
+        ],
+        "name": "Precision",
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of fp32, n64-qat",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "N64-QAT",
+        "source": "builtin",
+        "tip": "FP32 runs the float weights; N64-QAT the fake-quantized weights, as the cartridge does.",
+        "type": "choice",
+        "value": "n64-qat"
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "native",
+        "default": "native",
+        "fills": [
+          "variant.top_k"
+        ],
+        "from": "built in",
+        "group": "Sampling",
+        "key": "sampling.top_k",
+        "maximum": 4,
+        "minimum": 2,
+        "name": "MoE top-k",
+        "only": [
+          2,
+          4
+        ],
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "native, or one of 2, 4",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "native",
+        "source": "builtin",
+        "step": 2,
+        "tip": "Experts active per token of a MoE model; native is the model's own.",
+        "type": "word_or_integer",
+        "value": "native",
+        "words": [
+          "native"
+        ]
+      },
+      {
+        "applies": "this app only",
+        "base": false,
+        "default": false,
+        "from": "built in",
+        "group": "Sampling",
+        "key": "tui.pace",
+        "name": "Pace output at N64 speed",
+        "order": [
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "off",
+        "source": "builtin",
+        "tip": "Reveal generated tokens at the speed the model runs on the console.",
+        "type": "boolean",
+        "value": false
+      },
+      {
+        "applies": "this app only",
+        "base": false,
+        "default": false,
+        "from": "built in",
+        "group": "Sampling",
+        "key": "tui.heat",
+        "name": "Colour tokens by log-prob",
+        "order": [
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "off",
+        "source": "builtin",
+        "tip": "Tint each generated token by how likely the model found it.",
+        "type": "boolean",
+        "value": false
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "model",
+        "default": "model",
+        "fills": [
+          "config.ctx_cap"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.ctx_cap",
+        "maximum": 65536,
+        "minimum": 64,
+        "name": "Context cap",
+        "only": [],
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "model, or a whole number 64 to 65536",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "the model's own",
+        "source": "builtin",
+        "step": 64,
+        "tip": "Context cap of a new conversation, in tokens; the model's own is its sequence length.",
+        "type": "word_or_integer",
+        "value": "model",
+        "words": [
+          "model"
+        ]
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": 128,
+        "default": 128,
+        "fills": [
+          "config.reply_cap"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.reply_cap",
+        "maximum": 4096,
+        "minimum": 1,
+        "name": "Reply cap",
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a whole number, 1 to 4096",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "128",
+        "source": "builtin",
+        "step": 8,
+        "tip": "New tokens at most per reply.",
+        "type": "integer",
+        "value": 128
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "stream",
+        "choices": [
+          "reset",
+          "prefix",
+          "stream"
+        ],
+        "default": "stream",
+        "fills": [
+          "config.kv_mode"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.kv_mode",
+        "labels": [
+          "reset",
+          "prefix",
+          "stream"
+        ],
+        "name": "KV mode",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of reset, prefix, stream",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "stream",
+        "source": "builtin",
+        "tip": "How the KV cache is kept between turns: refilled, reused up to the common prefix, or fed on and folded when full.",
+        "type": "choice",
+        "value": "stream"
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "fit",
+        "default": "fit",
+        "fills": [
+          "config.history"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.history",
+        "maximum": 4096,
+        "minimum": 0,
+        "name": "History",
+        "only": [],
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "fit, all, or a whole number 0 to 4096",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "fit",
+        "source": "builtin",
+        "step": 1,
+        "tip": "Past turns placed in the prompt: as many as fit, all of them, or a number.",
+        "type": "word_or_integer",
+        "value": "fit",
+        "words": [
+          "fit",
+          "all"
+        ]
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "eos+end",
+        "choices": [
+          "eos",
+          "eos+end",
+          "eos+end+roles"
+        ],
+        "default": "eos+end",
+        "fills": [
+          "config.stop"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.stop",
+        "labels": [
+          "eos",
+          "eos+end",
+          "eos+end+roles"
+        ],
+        "name": "Stop on",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of eos, eos+end, eos+end+roles",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "eos+end",
+        "source": "builtin",
+        "tip": "The tokens that end a reply.",
+        "type": "choice",
+        "value": "eos+end"
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "verbose",
+        "choices": [
+          "verbose",
+          "compact",
+          "off"
+        ],
+        "default": "verbose",
+        "fills": [
+          "config.card"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.card",
+        "labels": [
+          "verbose",
+          "compact",
+          "off"
+        ],
+        "name": "Memory card",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of verbose, compact, off",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "verbose",
+        "source": "builtin",
+        "tip": "The memory card placed in the system turn.",
+        "type": "choice",
+        "value": "verbose"
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": true,
+        "default": true,
+        "fills": [
+          "config.episodes"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.episodes",
+        "name": "Recall episodes",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Include episode recall in the memory card.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": true,
+        "default": true,
+        "fills": [
+          "config.heuristics"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.heuristics",
+        "name": "Learn from what the user says (path A)",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Extract the user's name, likes and notes from user turns.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": true,
+        "default": true,
+        "fills": [
+          "config.exec_tags"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.exec_tags",
+        "name": "Run tags the model writes (path B)",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Execute and strip the memory, bond, mood and episode tags in replies.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": true,
+        "default": true,
+        "fills": [
+          "config.sim_tools"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.sim_tools",
+        "name": "Simulate tools",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Record tool tags as tool state.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": true,
+        "default": true,
+        "fills": [
+          "config.auto_episode"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.auto_episode",
+        "name": "Close episodes automatically",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Add the extractive episode at the end of a turn that wrote none.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app; a headless run only from a profile that sets it",
+        "base": true,
+        "default": true,
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.seed_random",
+        "name": "Random seed every turn",
+        "order": [
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "profile",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Draw a new seed for every chat turn. Off: a conversation uses the sampling seed for every turn.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app; a headless run only from a profile that sets it",
+        "base": "",
+        "default": "",
+        "fills": [
+          "config.system"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.system",
+        "name": "System prompt",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "text",
+        "read": true,
+        "scope": "profile",
+        "set": false,
+        "settable": true,
+        "shown": "empty",
+        "source": "builtin",
+        "tip": "Free text placed before the memory card in the system turn.",
+        "type": "text",
+        "value": ""
+      },
+      {
+        "applies": "this app only",
+        "base": "first-two",
+        "choices": [
+          "first-two",
+          "last-used"
+        ],
+        "default": "first-two",
+        "from": "built in",
+        "group": "Arena",
+        "key": "arena.start_slots",
+        "labels": [
+          "first two runnable models",
+          "the last ones used"
+        ],
+        "name": "Slots when the arena opens",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of first-two, last-used",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "first two runnable models",
+        "source": "builtin",
+        "tip": "Which models the arena starts with.",
+        "type": "choice",
+        "value": "first-two"
+      },
+      {
+        "applies": "this app only",
+        "base": "auto",
+        "choices": [
+          "auto",
+          "pair",
+          "all"
+        ],
+        "default": "auto",
+        "from": "built in",
+        "group": "Arena",
+        "key": "arena.table",
+        "labels": [
+          "auto",
+          "pair",
+          "all slots"
+        ],
+        "name": "Token table",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of auto, pair, all",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "auto",
+        "source": "builtin",
+        "tip": "What the token table compares: a pair for two slots and all slots for more, always a pair, or always all slots.",
+        "type": "choice",
+        "value": "auto"
+      },
+      {
+        "applies": "this app only",
+        "base": "auto",
+        "default": "auto",
+        "from": "built in",
+        "group": "Arena",
+        "key": "arena.table_rows",
+        "maximum": 40,
+        "minimum": 4,
+        "name": "Token table height",
+        "only": [],
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "auto, or a whole number 4 to 40",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "auto",
+        "source": "builtin",
+        "step": 1,
+        "tip": "Rows of the token table; auto is a third of the body.",
+        "type": "word_or_integer",
+        "value": "auto",
+        "words": [
+          "auto"
+        ]
+      },
+      {
+        "applies": "this app only",
+        "base": 2048,
+        "default": "off",
+        "env": [
+          "TACHIBANA_MEM_LIMIT_MB"
+        ],
+        "from": "environment",
+        "group": "Arena",
+        "key": "memory.arena_limit_mb",
+        "maximum": 1048576,
+        "minimum": 1,
+        "name": "Ask before loading more than",
+        "only": [],
+        "order": [
+          "the environment (TACHIBANA_MEM_LIMIT_MB)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "off, or a whole number 1 to 1048576",
+        "read": true,
+        "saved": 2048,
+        "scope": "app",
+        "set": true,
+        "settable": true,
+        "shown": "512",
+        "source": "environment",
+        "step": 256,
+        "tip": "Ask first when an arena run would load more than this many MiB; off leaves it to the memory guard.",
+        "type": "word_or_integer",
+        "value": 512,
+        "words": [
+          "off"
+        ]
+      },
+      {
+        "applies": "this app only",
+        "base": true,
+        "default": true,
+        "from": "built in",
+        "group": "Eval",
+        "key": "eval.builtin",
+        "name": "Include the built-in prompts",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Score the built-in eval prompts of the models root.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app only",
+        "base": [],
+        "default": [],
+        "from": "built in",
+        "group": "Eval",
+        "key": "eval.files",
+        "name": "Extra eval files",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a list of paths",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "none",
+        "source": "builtin",
+        "tip": "Prompt files scored beside the built-in prompts.",
+        "type": "paths",
+        "value": []
+      },
+      {
+        "applies": "this app only",
+        "base": "run",
+        "default": "run",
+        "from": "built in",
+        "group": "Eval",
+        "key": "eval.sort",
+        "name": "Sort results by",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "\"run\", or a column and a direction such as \"ce asc\"",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "run order",
+        "source": "builtin",
+        "tip": "Run order, or a column and a direction.",
+        "type": "sort",
+        "value": "run"
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": null,
+        "default": null,
+        "default_place": "found beside the binary (library/)",
+        "env": [
+          "LAIN_MODELS_ROOT"
+        ],
+        "flag": "--root",
+        "from": "command line",
+        "group": "Paths",
+        "key": "paths.models_root",
+        "name": "Models root",
+        "order": [
+          "--root on the command line",
+          "the environment (LAIN_MODELS_ROOT)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a directory, or null for the default place",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": false,
+        "setting": {
+          "from": "command line",
+          "shown": "tests/fixtures/root_tiny",
+          "source": "command_line",
+          "value": "tests/fixtures/root_tiny"
+        },
+        "shown": "tests/fixtures/root_tiny",
+        "source": "command_line",
+        "tip": "The directory that holds manifest.json, models/ and tokenizers/.",
+        "type": "directory",
+        "value": "tests/fixtures/root_tiny",
+        "words": []
+      },
+      {
+        "applies": "this app only",
+        "base": null,
+        "default": null,
+        "default_place": "<root>/reports",
+        "effective": "tests/fixtures/root_tiny/reports",
+        "from": "built in",
+        "group": "Paths",
+        "key": "paths.reports",
+        "name": "Reports directory",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a directory, or null for the default place",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "<root>/reports",
+        "source": "builtin",
+        "tip": "Where the eval view writes its reports.",
+        "type": "directory",
+        "value": null,
+        "words": []
+      },
+      {
+        "applies": "this app only",
+        "base": null,
+        "default": null,
+        "default_place": "<root>/flags",
+        "effective": "tests/fixtures/root_tiny/flags",
+        "from": "built in",
+        "group": "Paths",
+        "key": "paths.flags",
+        "name": "Flag ledger directory",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a directory, or null for the default place",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "<root>/flags",
+        "source": "builtin",
+        "tip": "Where flags made in the TUI are appended.",
+        "type": "directory",
+        "value": null,
+        "words": []
+      },
+      {
+        "applies": "this app only",
+        "base": null,
+        "default": null,
+        "default_place": "the models root",
+        "from": "built in",
+        "group": "Paths",
+        "key": "paths.browse",
+        "name": "Where file browsers open",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a directory, last, or null for the default place",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "the models root",
+        "source": "builtin",
+        "tip": "The directory a file browser starts in.",
+        "type": "directory",
+        "value": null,
+        "words": [
+          "last"
+        ]
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "enforce",
+        "choices": [
+          "enforce",
+          "warn",
+          "off"
+        ],
+        "default": "enforce",
+        "env": [
+          "TACHIBANA_MEM_GUARD"
+        ],
+        "flag": "--mem-guard",
+        "from": "built in",
+        "group": "Memory guard",
+        "key": "memory.policy",
+        "labels": [
+          "enforce",
+          "warn",
+          "off"
+        ],
+        "name": "Policy",
+        "order": [
+          "--mem-guard on the command line",
+          "the session",
+          "the environment (TACHIBANA_MEM_GUARD)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of enforce, warn, off",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": false,
+        "setting": {
+          "from": "built in",
+          "shown": "enforce",
+          "source": "builtin",
+          "value": "enforce"
+        },
+        "shown": "enforce",
+        "source": "builtin",
+        "tip": "What happens to a load, session or job that does not fit in free memory: refused, let through with a warning, or not checked.",
+        "type": "choice",
+        "value": "enforce"
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "auto",
+        "default": "auto",
+        "env": [
+          "TACHIBANA_MEM_HEADROOM_MB"
+        ],
+        "from": "environment",
+        "group": "Memory guard",
+        "key": "memory.headroom_mb",
+        "maximum": 1048576,
+        "minimum": 0,
+        "name": "Headroom kept free",
+        "only": [],
+        "order": [
+          "the environment (TACHIBANA_MEM_HEADROOM_MB)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "auto, or a whole number 0 to 1048576",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": false,
+        "setting": {
+          "from": "environment",
+          "shown": "0",
+          "source": "environment",
+          "value": 0
+        },
+        "shown": "0",
+        "source": "environment",
+        "step": 256,
+        "tip": "Memory the guard keeps free, in MiB; auto is the larger of 2 GiB and 10 % of RAM.",
+        "type": "word_or_integer",
+        "value": 0,
+        "words": [
+          "auto"
+        ]
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": 1.1,
+        "default": 1.1,
+        "env": [
+          "TACHIBANA_MEM_SAFETY"
+        ],
+        "from": "built in",
+        "group": "Memory guard",
+        "key": "memory.safety",
+        "maximum": 2.0,
+        "minimum": 1.0,
+        "name": "Safety factor",
+        "order": [
+          "the environment (TACHIBANA_MEM_SAFETY)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a number, 1 to 2",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": false,
+        "setting": {
+          "from": "built in",
+          "shown": "1.1",
+          "source": "builtin",
+          "value": 1.1
+        },
+        "shown": "1.1",
+        "source": "builtin",
+        "step": 0.05,
+        "tip": "Multiplier on every memory estimate before it is compared with what is free.",
+        "type": "number",
+        "value": 1.1
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "auto",
+        "default": "auto",
+        "fills": [
+          "threads",
+          "workers"
+        ],
+        "from": "built in",
+        "group": "Threads",
+        "key": "threads.default",
+        "maximum": 1024,
+        "minimum": 1,
+        "name": "Threads for a job that does not say",
+        "only": [],
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "auto, all, or a whole number 1 to 1024",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "auto",
+        "source": "builtin",
+        "step": 1,
+        "tip": "Worker threads of a job that gives no count; auto is the cores divided among the jobs running.",
+        "type": "word_or_integer",
+        "value": "auto",
+        "words": [
+          "auto",
+          "all"
+        ]
+      },
+      {
+        "applies": "this app only",
+        "base": "copland",
+        "choices": [
+          "copland",
+          "night",
+          "silver",
+          "classic",
+          "dracula",
+          "catppuccin-mocha",
+          "catppuccin-latte",
+          "solarized-dark",
+          "solarized-light",
+          "nord",
+          "gruvbox-dark",
+          "gruvbox-light",
+          "tokyo-night",
+          "rose-pine",
+          "minimal",
+          "cyberpunk",
+          "ocean",
+          "retro"
+        ],
+        "default": "copland",
+        "from": "built in",
+        "group": "Display",
+        "key": "display.theme",
+        "labels": [
+          "Copland",
+          "Night",
+          "Silver",
+          "Classic",
+          "Dracula",
+          "Catppuccin Mocha",
+          "Catppuccin Latte",
+          "Solarized Dark",
+          "Solarized Light",
+          "Nord",
+          "Gruvbox Dark",
+          "Gruvbox Light",
+          "Tokyo Night",
+          "Rose Pine",
+          "Minimal",
+          "Cyberpunk",
+          "Ocean",
+          "Retro"
+        ],
+        "name": "Theme",
+        "order": [
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of copland, night, silver, classic, dracula, catppuccin-mocha, catppuccin-latte, solarized-dark, solarized-light, nord, gruvbox-dark, gruvbox-light, tokyo-night, rose-pine, minimal, cyberpunk, ocean, retro",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "Copland",
+        "source": "builtin",
+        "tip": "The colour theme.",
+        "type": "choice",
+        "value": "copland"
+      },
+      {
+        "applies": "this app only",
+        "base": "auto",
+        "choices": [
+          "auto",
+          "24-bit",
+          "256",
+          "none"
+        ],
+        "default": "auto",
+        "env": [
+          "NO_COLOR",
+          "COLORTERM"
+        ],
+        "from": "built in",
+        "group": "Display",
+        "key": "display.depth",
+        "labels": [
+          "auto",
+          "24-bit",
+          "256",
+          "none"
+        ],
+        "name": "Colour depth",
+        "order": [
+          "the environment (NO_COLOR, COLORTERM)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of auto, 24-bit, 256, none",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "auto",
+        "source": "builtin",
+        "tip": "How many colours are drawn; auto asks the terminal.",
+        "type": "choice",
+        "value": "auto"
+      },
+      {
+        "applies": "this app only",
+        "base": "auto",
+        "choices": [
+          "auto",
+          "compact",
+          "roomy"
+        ],
+        "default": "auto",
+        "from": "built in",
+        "group": "Display",
+        "key": "display.density",
+        "labels": [
+          "auto",
+          "compact",
+          "roomy"
+        ],
+        "name": "Density",
+        "order": [
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of auto, compact, roomy",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "auto",
+        "source": "builtin",
+        "tip": "How much space rows and panels take; auto follows the terminal's size.",
+        "type": "choice",
+        "value": "auto"
+      },
+      {
+        "applies": "this app only",
+        "base": "full",
+        "choices": [
+          "full",
+          "ascii"
+        ],
+        "default": "full",
+        "from": "built in",
+        "group": "Display",
+        "key": "display.glyphs",
+        "labels": [
+          "full",
+          "ASCII"
+        ],
+        "name": "Glyphs",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of full, ascii",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "full",
+        "source": "builtin",
+        "tip": "Box-drawing and symbol characters, or plain ASCII for a font without them.",
+        "type": "choice",
+        "value": "full"
+      },
+      {
+        "applies": "this app only",
+        "base": 100,
+        "default": 100,
+        "from": "built in",
+        "group": "Display",
+        "key": "display.measure",
+        "maximum": 200,
+        "minimum": 60,
+        "name": "Longest output line",
+        "only": [],
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "pane, or a whole number 60 to 200",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "100",
+        "source": "builtin",
+        "step": 10,
+        "tip": "Columns at which generated text wraps.",
+        "type": "word_or_integer",
+        "value": 100,
+        "words": [
+          "pane"
+        ]
+      },
+      {
+        "applies": "this app only",
+        "base": "playground",
+        "choices": [
+          "playground",
+          "last"
+        ],
+        "default": "playground",
+        "from": "built in",
+        "group": "Display",
+        "key": "display.start_view",
+        "labels": [
+          "Playground",
+          "the last view used"
+        ],
+        "name": "Open on",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of playground, last",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "Playground",
+        "source": "builtin",
+        "tip": "The view shown when the app starts.",
+        "type": "choice",
+        "value": "playground"
+      },
+      {
+        "applies": "this app only",
+        "base": true,
+        "default": true,
+        "from": "built in",
+        "group": "Display",
+        "key": "display.hints",
+        "name": "Keys in the status line",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Show the keys of the focused pane at the right end of the status line.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app only",
+        "base": true,
+        "default": true,
+        "env": [
+          "TACHIBANA_MOUSE"
+        ],
+        "from": "built in",
+        "group": "Mouse and keys",
+        "key": "mouse.capture",
+        "name": "Mouse",
+        "order": [
+          "the session",
+          "the environment (TACHIBANA_MOUSE)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Capture the mouse; off leaves the terminal's own text selection working.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app only",
+        "base": "hover",
+        "choices": [
+          "hover",
+          "key",
+          "off"
+        ],
+        "default": "hover",
+        "from": "built in",
+        "group": "Mouse and keys",
+        "key": "mouse.balloons",
+        "labels": [
+          "on hover and on ?",
+          "on ? only",
+          "off"
+        ],
+        "name": "Balloon help",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of hover, key, off",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "on hover and on ?",
+        "source": "builtin",
+        "tip": "When balloon help is shown.",
+        "type": "choice",
+        "value": "hover"
+      },
+      {
+        "applies": "this app only",
+        "base": 400,
+        "default": 400,
+        "from": "built in",
+        "group": "Mouse and keys",
+        "key": "mouse.dwell_ms",
+        "maximum": 2000,
+        "minimum": 150,
+        "name": "Balloon delay",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a whole number, 150 to 2000",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "400",
+        "source": "builtin",
+        "step": 50,
+        "tip": "Milliseconds the pointer rests before a balloon opens.",
+        "type": "integer",
+        "value": 400
+      },
+      {
+        "applies": "this app only",
+        "base": 400,
+        "default": 400,
+        "from": "built in",
+        "group": "Mouse and keys",
+        "key": "mouse.double_ms",
+        "maximum": 800,
+        "minimum": 200,
+        "name": "Double-click time",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a whole number, 200 to 800",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "400",
+        "source": "builtin",
+        "step": 50,
+        "tip": "Milliseconds within which two clicks are a double click.",
+        "type": "integer",
+        "value": 400
+      },
+      {
+        "applies": "this app only",
+        "base": "lean",
+        "default": null,
+        "flag": "--profile",
+        "from": "saved",
+        "group": "MCP and profiles",
+        "key": "tui.profile",
+        "name": "Profile this app uses",
+        "order": [
+          "--profile on the command line",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "null, or the name of a profile",
+        "read": true,
+        "scope": "app",
+        "set": true,
+        "settable": false,
+        "shown": "lean",
+        "source": "saved",
+        "tip": "A named set of overrides laid over the saved settings; none uses the saved settings as they are.",
+        "type": "profile_name",
+        "value": "lean"
+      }
+    ],
+    "sha256": "602fe06084d519ecef9da90fe52091715f117ec5a773a73fcef2daba35dc8815",
+    "state": {
+      "last_view": "chat"
+    },
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    },
+    "write_allowed": false
+  },
+  "profile": {
+    "change": {
+      "name": "draft",
+      "op": "create"
+    },
+    "file": "<dir>/settings.json",
+    "groups": [
+      {
+        "about": "what a new session starts with",
+        "name": "Sampling"
+      },
+      {
+        "about": "what a new conversation starts with",
+        "name": "Chat"
+      },
+      {
+        "about": "the side-by-side view",
+        "name": "Arena"
+      },
+      {
+        "about": "the eval suite",
+        "name": "Eval"
+      },
+      {
+        "about": "where models, reports and flags are",
+        "name": "Paths"
+      },
+      {
+        "about": "what a load that does not fit meets",
+        "name": "Memory guard"
+      },
+      {
+        "about": "worker threads of jobs",
+        "name": "Threads"
+      },
+      {
+        "about": "theme, colour and layout",
+        "name": "Display"
+      },
+      {
+        "about": "the pointer and balloon help",
+        "name": "Mouse and keys"
+      },
+      {
+        "about": "named sets of overrides",
+        "name": "MCP and profiles"
+      }
+    ],
+    "interactive": true,
+    "mode": "profile",
+    "problems": [
+      {
+        "invalid": true,
+        "key": "sampling.max_tokens",
+        "message": "sampling.max_tokens must be a whole number, 1 to 4096, got \"many\""
+      }
+    ],
+    "profile": "lean",
+    "profile_seed": {
+      "count": 2,
+      "keys": [
+        "sampling.temperature",
+        "sampling.top_p"
+      ]
+    },
+    "profiles": [
+      {
+        "extends": "builtin",
+        "name": "draft",
+        "values": {
+          "sampling.temperature": 0.3,
+          "sampling.top_p": 0.8
+        }
+      },
+      {
+        "extends": "shared",
+        "name": "lean",
+        "values": {
+          "sampling.top_p": 0.8
+        }
+      }
+    ],
+    "save_target": "<dir>/settings.json",
+    "saved": {
+      "path": "<dir>/settings.json",
+      "sha256": "c1dbc9f8dcb65ff75d9a3d0e989abbf7d00463511b400f4366124507cb6e453d",
+      "written": true
+    },
+    "schema": "lain-eval/settings_profile/v1",
+    "session": {},
+    "settings": [
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": 0.3,
+        "default": 0.7,
+        "fills": [
+          "temperature"
+        ],
+        "from": "saved",
+        "group": "Sampling",
+        "key": "sampling.temperature",
+        "maximum": 2.0,
+        "minimum": 0.0,
+        "name": "Temperature",
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a number, 0 to 2",
+        "read": true,
+        "scope": "shared",
+        "set": true,
+        "settable": true,
+        "shown": "0.3",
+        "source": "saved",
+        "step": 0.1,
+        "tip": "Sampling temperature; 0 is greedy.",
+        "type": "number",
+        "value": 0.3
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": 0.9,
+        "default": 0.9,
+        "fills": [
+          "top_p"
+        ],
+        "from": "profile lean",
+        "group": "Sampling",
+        "key": "sampling.top_p",
+        "maximum": 1.0,
+        "minimum": 0.05,
+        "name": "Top-p",
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a number, 0.05 to 1",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "0.8",
+        "source": "profile",
+        "step": 0.05,
+        "tip": "Nucleus mass: sample from the smallest set of tokens whose probability adds up to this.",
+        "type": "number",
+        "value": 0.8
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": 128,
+        "default": 128,
+        "fills": [
+          "max_tokens"
+        ],
+        "from": "built in",
+        "group": "Sampling",
+        "key": "sampling.max_tokens",
+        "maximum": 4096,
+        "minimum": 1,
+        "name": "Max new tokens",
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a whole number, 1 to 4096",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "128",
+        "source": "builtin",
+        "step": "double",
+        "tip": "New tokens at most for one generation.",
+        "type": "integer",
+        "value": 128
+      },
+      {
+        "applies": "this app; a headless run only from a profile that sets it",
+        "base": 42,
+        "default": 42,
+        "fills": [
+          "seed"
+        ],
+        "from": "built in",
+        "group": "Sampling",
+        "key": "sampling.seed",
+        "maximum": 999999999,
+        "minimum": 0,
+        "name": "Seed",
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a whole number, 0 to 999999999",
+        "read": true,
+        "scope": "profile",
+        "set": false,
+        "settable": true,
+        "shown": "42",
+        "source": "builtin",
+        "step": 1,
+        "tip": "The sampling seed of a run that does not draw one at random.",
+        "type": "integer",
+        "value": 42
+      },
+      {
+        "applies": "this app; a headless run only from a profile that sets it",
+        "base": false,
+        "default": false,
+        "from": "built in",
+        "group": "Sampling",
+        "key": "sampling.seed_random",
+        "name": "Random seed every run",
+        "order": [
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "profile",
+        "set": false,
+        "settable": true,
+        "shown": "off",
+        "source": "builtin",
+        "tip": "Draw a new seed for every run. A headless run draws one unless a profile sets this to off.",
+        "type": "boolean",
+        "value": false
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "n64-qat",
+        "choices": [
+          "fp32",
+          "n64-qat"
+        ],
+        "default": "n64-qat",
+        "fills": [
+          "variant.quant"
+        ],
+        "from": "built in",
+        "group": "Sampling",
+        "key": "sampling.precision",
+        "labels": [
+          "FP32",
+          "N64-QAT"
+        ],
+        "name": "Precision",
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of fp32, n64-qat",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "N64-QAT",
+        "source": "builtin",
+        "tip": "FP32 runs the float weights; N64-QAT the fake-quantized weights, as the cartridge does.",
+        "type": "choice",
+        "value": "n64-qat"
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "native",
+        "default": "native",
+        "fills": [
+          "variant.top_k"
+        ],
+        "from": "built in",
+        "group": "Sampling",
+        "key": "sampling.top_k",
+        "maximum": 4,
+        "minimum": 2,
+        "name": "MoE top-k",
+        "only": [
+          2,
+          4
+        ],
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "native, or one of 2, 4",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "native",
+        "source": "builtin",
+        "step": 2,
+        "tip": "Experts active per token of a MoE model; native is the model's own.",
+        "type": "word_or_integer",
+        "value": "native",
+        "words": [
+          "native"
+        ]
+      },
+      {
+        "applies": "this app only",
+        "base": false,
+        "default": false,
+        "from": "built in",
+        "group": "Sampling",
+        "key": "tui.pace",
+        "name": "Pace output at N64 speed",
+        "order": [
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "off",
+        "source": "builtin",
+        "tip": "Reveal generated tokens at the speed the model runs on the console.",
+        "type": "boolean",
+        "value": false
+      },
+      {
+        "applies": "this app only",
+        "base": false,
+        "default": false,
+        "from": "built in",
+        "group": "Sampling",
+        "key": "tui.heat",
+        "name": "Colour tokens by log-prob",
+        "order": [
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "off",
+        "source": "builtin",
+        "tip": "Tint each generated token by how likely the model found it.",
+        "type": "boolean",
+        "value": false
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "model",
+        "default": "model",
+        "fills": [
+          "config.ctx_cap"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.ctx_cap",
+        "maximum": 65536,
+        "minimum": 64,
+        "name": "Context cap",
+        "only": [],
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "model, or a whole number 64 to 65536",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "the model's own",
+        "source": "builtin",
+        "step": 64,
+        "tip": "Context cap of a new conversation, in tokens; the model's own is its sequence length.",
+        "type": "word_or_integer",
+        "value": "model",
+        "words": [
+          "model"
+        ]
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": 128,
+        "default": 128,
+        "fills": [
+          "config.reply_cap"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.reply_cap",
+        "maximum": 4096,
+        "minimum": 1,
+        "name": "Reply cap",
+        "order": [
+          "the call's argument",
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a whole number, 1 to 4096",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "128",
+        "source": "builtin",
+        "step": 8,
+        "tip": "New tokens at most per reply.",
+        "type": "integer",
+        "value": 128
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "stream",
+        "choices": [
+          "reset",
+          "prefix",
+          "stream"
+        ],
+        "default": "stream",
+        "fills": [
+          "config.kv_mode"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.kv_mode",
+        "labels": [
+          "reset",
+          "prefix",
+          "stream"
+        ],
+        "name": "KV mode",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of reset, prefix, stream",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "stream",
+        "source": "builtin",
+        "tip": "How the KV cache is kept between turns: refilled, reused up to the common prefix, or fed on and folded when full.",
+        "type": "choice",
+        "value": "stream"
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "fit",
+        "default": "fit",
+        "fills": [
+          "config.history"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.history",
+        "maximum": 4096,
+        "minimum": 0,
+        "name": "History",
+        "only": [],
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "fit, all, or a whole number 0 to 4096",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "fit",
+        "source": "builtin",
+        "step": 1,
+        "tip": "Past turns placed in the prompt: as many as fit, all of them, or a number.",
+        "type": "word_or_integer",
+        "value": "fit",
+        "words": [
+          "fit",
+          "all"
+        ]
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "eos+end",
+        "choices": [
+          "eos",
+          "eos+end",
+          "eos+end+roles"
+        ],
+        "default": "eos+end",
+        "fills": [
+          "config.stop"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.stop",
+        "labels": [
+          "eos",
+          "eos+end",
+          "eos+end+roles"
+        ],
+        "name": "Stop on",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of eos, eos+end, eos+end+roles",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "eos+end",
+        "source": "builtin",
+        "tip": "The tokens that end a reply.",
+        "type": "choice",
+        "value": "eos+end"
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "verbose",
+        "choices": [
+          "verbose",
+          "compact",
+          "off"
+        ],
+        "default": "verbose",
+        "fills": [
+          "config.card"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.card",
+        "labels": [
+          "verbose",
+          "compact",
+          "off"
+        ],
+        "name": "Memory card",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of verbose, compact, off",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "verbose",
+        "source": "builtin",
+        "tip": "The memory card placed in the system turn.",
+        "type": "choice",
+        "value": "verbose"
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": true,
+        "default": true,
+        "fills": [
+          "config.episodes"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.episodes",
+        "name": "Recall episodes",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Include episode recall in the memory card.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": true,
+        "default": true,
+        "fills": [
+          "config.heuristics"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.heuristics",
+        "name": "Learn from what the user says (path A)",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Extract the user's name, likes and notes from user turns.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": true,
+        "default": true,
+        "fills": [
+          "config.exec_tags"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.exec_tags",
+        "name": "Run tags the model writes (path B)",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Execute and strip the memory, bond, mood and episode tags in replies.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": true,
+        "default": true,
+        "fills": [
+          "config.sim_tools"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.sim_tools",
+        "name": "Simulate tools",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Record tool tags as tool state.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": true,
+        "default": true,
+        "fills": [
+          "config.auto_episode"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.auto_episode",
+        "name": "Close episodes automatically",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Add the extractive episode at the end of a turn that wrote none.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app; a headless run only from a profile that sets it",
+        "base": true,
+        "default": true,
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.seed_random",
+        "name": "Random seed every turn",
+        "order": [
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "profile",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Draw a new seed for every chat turn. Off: a conversation uses the sampling seed for every turn.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app; a headless run only from a profile that sets it",
+        "base": "",
+        "default": "",
+        "fills": [
+          "config.system"
+        ],
+        "from": "built in",
+        "group": "Chat",
+        "key": "chat.system",
+        "name": "System prompt",
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "text",
+        "read": true,
+        "scope": "profile",
+        "set": false,
+        "settable": true,
+        "shown": "empty",
+        "source": "builtin",
+        "tip": "Free text placed before the memory card in the system turn.",
+        "type": "text",
+        "value": ""
+      },
+      {
+        "applies": "this app only",
+        "base": "first-two",
+        "choices": [
+          "first-two",
+          "last-used"
+        ],
+        "default": "first-two",
+        "from": "built in",
+        "group": "Arena",
+        "key": "arena.start_slots",
+        "labels": [
+          "first two runnable models",
+          "the last ones used"
+        ],
+        "name": "Slots when the arena opens",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of first-two, last-used",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "first two runnable models",
+        "source": "builtin",
+        "tip": "Which models the arena starts with.",
+        "type": "choice",
+        "value": "first-two"
+      },
+      {
+        "applies": "this app only",
+        "base": "auto",
+        "choices": [
+          "auto",
+          "pair",
+          "all"
+        ],
+        "default": "auto",
+        "from": "built in",
+        "group": "Arena",
+        "key": "arena.table",
+        "labels": [
+          "auto",
+          "pair",
+          "all slots"
+        ],
+        "name": "Token table",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of auto, pair, all",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "auto",
+        "source": "builtin",
+        "tip": "What the token table compares: a pair for two slots and all slots for more, always a pair, or always all slots.",
+        "type": "choice",
+        "value": "auto"
+      },
+      {
+        "applies": "this app only",
+        "base": "auto",
+        "default": "auto",
+        "from": "built in",
+        "group": "Arena",
+        "key": "arena.table_rows",
+        "maximum": 40,
+        "minimum": 4,
+        "name": "Token table height",
+        "only": [],
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "auto, or a whole number 4 to 40",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "auto",
+        "source": "builtin",
+        "step": 1,
+        "tip": "Rows of the token table; auto is a third of the body.",
+        "type": "word_or_integer",
+        "value": "auto",
+        "words": [
+          "auto"
+        ]
+      },
+      {
+        "applies": "this app only",
+        "base": 2048,
+        "default": "off",
+        "env": [
+          "TACHIBANA_MEM_LIMIT_MB"
+        ],
+        "from": "environment",
+        "group": "Arena",
+        "key": "memory.arena_limit_mb",
+        "maximum": 1048576,
+        "minimum": 1,
+        "name": "Ask before loading more than",
+        "only": [],
+        "order": [
+          "the environment (TACHIBANA_MEM_LIMIT_MB)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "off, or a whole number 1 to 1048576",
+        "read": true,
+        "saved": 2048,
+        "scope": "app",
+        "set": true,
+        "settable": true,
+        "shown": "512",
+        "source": "environment",
+        "step": 256,
+        "tip": "Ask first when an arena run would load more than this many MiB; off leaves it to the memory guard.",
+        "type": "word_or_integer",
+        "value": 512,
+        "words": [
+          "off"
+        ]
+      },
+      {
+        "applies": "this app only",
+        "base": true,
+        "default": true,
+        "from": "built in",
+        "group": "Eval",
+        "key": "eval.builtin",
+        "name": "Include the built-in prompts",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Score the built-in eval prompts of the models root.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app only",
+        "base": [],
+        "default": [],
+        "from": "built in",
+        "group": "Eval",
+        "key": "eval.files",
+        "name": "Extra eval files",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a list of paths",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "none",
+        "source": "builtin",
+        "tip": "Prompt files scored beside the built-in prompts.",
+        "type": "paths",
+        "value": []
+      },
+      {
+        "applies": "this app only",
+        "base": "run",
+        "default": "run",
+        "from": "built in",
+        "group": "Eval",
+        "key": "eval.sort",
+        "name": "Sort results by",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "\"run\", or a column and a direction such as \"ce asc\"",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "run order",
+        "source": "builtin",
+        "tip": "Run order, or a column and a direction.",
+        "type": "sort",
+        "value": "run"
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": null,
+        "default": null,
+        "default_place": "found beside the binary (library/)",
+        "env": [
+          "LAIN_MODELS_ROOT"
+        ],
+        "flag": "--root",
+        "from": "command line",
+        "group": "Paths",
+        "key": "paths.models_root",
+        "name": "Models root",
+        "order": [
+          "--root on the command line",
+          "the environment (LAIN_MODELS_ROOT)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a directory, or null for the default place",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": false,
+        "setting": {
+          "from": "command line",
+          "shown": "tests/fixtures/root_tiny",
+          "source": "command_line",
+          "value": "tests/fixtures/root_tiny"
+        },
+        "shown": "tests/fixtures/root_tiny",
+        "source": "command_line",
+        "tip": "The directory that holds manifest.json, models/ and tokenizers/.",
+        "type": "directory",
+        "value": "tests/fixtures/root_tiny",
+        "words": []
+      },
+      {
+        "applies": "this app only",
+        "base": null,
+        "default": null,
+        "default_place": "<root>/reports",
+        "effective": "tests/fixtures/root_tiny/reports",
+        "from": "built in",
+        "group": "Paths",
+        "key": "paths.reports",
+        "name": "Reports directory",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a directory, or null for the default place",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "<root>/reports",
+        "source": "builtin",
+        "tip": "Where the eval view writes its reports.",
+        "type": "directory",
+        "value": null,
+        "words": []
+      },
+      {
+        "applies": "this app only",
+        "base": null,
+        "default": null,
+        "default_place": "<root>/flags",
+        "effective": "tests/fixtures/root_tiny/flags",
+        "from": "built in",
+        "group": "Paths",
+        "key": "paths.flags",
+        "name": "Flag ledger directory",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a directory, or null for the default place",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "<root>/flags",
+        "source": "builtin",
+        "tip": "Where flags made in the TUI are appended.",
+        "type": "directory",
+        "value": null,
+        "words": []
+      },
+      {
+        "applies": "this app only",
+        "base": null,
+        "default": null,
+        "default_place": "the models root",
+        "from": "built in",
+        "group": "Paths",
+        "key": "paths.browse",
+        "name": "Where file browsers open",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a directory, last, or null for the default place",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "the models root",
+        "source": "builtin",
+        "tip": "The directory a file browser starts in.",
+        "type": "directory",
+        "value": null,
+        "words": [
+          "last"
+        ]
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "enforce",
+        "choices": [
+          "enforce",
+          "warn",
+          "off"
+        ],
+        "default": "enforce",
+        "env": [
+          "TACHIBANA_MEM_GUARD"
+        ],
+        "flag": "--mem-guard",
+        "from": "built in",
+        "group": "Memory guard",
+        "key": "memory.policy",
+        "labels": [
+          "enforce",
+          "warn",
+          "off"
+        ],
+        "name": "Policy",
+        "order": [
+          "--mem-guard on the command line",
+          "the session",
+          "the environment (TACHIBANA_MEM_GUARD)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of enforce, warn, off",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": false,
+        "setting": {
+          "from": "built in",
+          "shown": "enforce",
+          "source": "builtin",
+          "value": "enforce"
+        },
+        "shown": "enforce",
+        "source": "builtin",
+        "tip": "What happens to a load, session or job that does not fit in free memory: refused, let through with a warning, or not checked.",
+        "type": "choice",
+        "value": "enforce"
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "auto",
+        "default": "auto",
+        "env": [
+          "TACHIBANA_MEM_HEADROOM_MB"
+        ],
+        "from": "environment",
+        "group": "Memory guard",
+        "key": "memory.headroom_mb",
+        "maximum": 1048576,
+        "minimum": 0,
+        "name": "Headroom kept free",
+        "only": [],
+        "order": [
+          "the environment (TACHIBANA_MEM_HEADROOM_MB)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "auto, or a whole number 0 to 1048576",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": false,
+        "setting": {
+          "from": "environment",
+          "shown": "0",
+          "source": "environment",
+          "value": 0
+        },
+        "shown": "0",
+        "source": "environment",
+        "step": 256,
+        "tip": "Memory the guard keeps free, in MiB; auto is the larger of 2 GiB and 10 % of RAM.",
+        "type": "word_or_integer",
+        "value": 0,
+        "words": [
+          "auto"
+        ]
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": 1.1,
+        "default": 1.1,
+        "env": [
+          "TACHIBANA_MEM_SAFETY"
+        ],
+        "from": "built in",
+        "group": "Memory guard",
+        "key": "memory.safety",
+        "maximum": 2.0,
+        "minimum": 1.0,
+        "name": "Safety factor",
+        "order": [
+          "the environment (TACHIBANA_MEM_SAFETY)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a number, 1 to 2",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": false,
+        "setting": {
+          "from": "built in",
+          "shown": "1.1",
+          "source": "builtin",
+          "value": 1.1
+        },
+        "shown": "1.1",
+        "source": "builtin",
+        "step": 0.05,
+        "tip": "Multiplier on every memory estimate before it is compared with what is free.",
+        "type": "number",
+        "value": 1.1
+      },
+      {
+        "applies": "this app; a headless run started with --settings shared, or with a profile",
+        "base": "auto",
+        "default": "auto",
+        "fills": [
+          "threads",
+          "workers"
+        ],
+        "from": "built in",
+        "group": "Threads",
+        "key": "threads.default",
+        "maximum": 1024,
+        "minimum": 1,
+        "name": "Threads for a job that does not say",
+        "only": [],
+        "order": [
+          "the call's argument",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "auto, all, or a whole number 1 to 1024",
+        "read": true,
+        "scope": "shared",
+        "set": false,
+        "settable": true,
+        "shown": "auto",
+        "source": "builtin",
+        "step": 1,
+        "tip": "Worker threads of a job that gives no count; auto is the cores divided among the jobs running.",
+        "type": "word_or_integer",
+        "value": "auto",
+        "words": [
+          "auto",
+          "all"
+        ]
+      },
+      {
+        "applies": "this app only",
+        "base": "copland",
+        "choices": [
+          "copland",
+          "night",
+          "silver",
+          "classic",
+          "dracula",
+          "catppuccin-mocha",
+          "catppuccin-latte",
+          "solarized-dark",
+          "solarized-light",
+          "nord",
+          "gruvbox-dark",
+          "gruvbox-light",
+          "tokyo-night",
+          "rose-pine",
+          "minimal",
+          "cyberpunk",
+          "ocean",
+          "retro"
+        ],
+        "default": "copland",
+        "from": "built in",
+        "group": "Display",
+        "key": "display.theme",
+        "labels": [
+          "Copland",
+          "Night",
+          "Silver",
+          "Classic",
+          "Dracula",
+          "Catppuccin Mocha",
+          "Catppuccin Latte",
+          "Solarized Dark",
+          "Solarized Light",
+          "Nord",
+          "Gruvbox Dark",
+          "Gruvbox Light",
+          "Tokyo Night",
+          "Rose Pine",
+          "Minimal",
+          "Cyberpunk",
+          "Ocean",
+          "Retro"
+        ],
+        "name": "Theme",
+        "order": [
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of copland, night, silver, classic, dracula, catppuccin-mocha, catppuccin-latte, solarized-dark, solarized-light, nord, gruvbox-dark, gruvbox-light, tokyo-night, rose-pine, minimal, cyberpunk, ocean, retro",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "Copland",
+        "source": "builtin",
+        "tip": "The colour theme.",
+        "type": "choice",
+        "value": "copland"
+      },
+      {
+        "applies": "this app only",
+        "base": "auto",
+        "choices": [
+          "auto",
+          "24-bit",
+          "256",
+          "none"
+        ],
+        "default": "auto",
+        "env": [
+          "NO_COLOR",
+          "COLORTERM"
+        ],
+        "from": "built in",
+        "group": "Display",
+        "key": "display.depth",
+        "labels": [
+          "auto",
+          "24-bit",
+          "256",
+          "none"
+        ],
+        "name": "Colour depth",
+        "order": [
+          "the environment (NO_COLOR, COLORTERM)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of auto, 24-bit, 256, none",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "auto",
+        "source": "builtin",
+        "tip": "How many colours are drawn; auto asks the terminal.",
+        "type": "choice",
+        "value": "auto"
+      },
+      {
+        "applies": "this app only",
+        "base": "roomy",
+        "choices": [
+          "auto",
+          "compact",
+          "roomy"
+        ],
+        "default": "auto",
+        "from": "saved",
+        "group": "Display",
+        "key": "display.density",
+        "labels": [
+          "auto",
+          "compact",
+          "roomy"
+        ],
+        "name": "Density",
+        "order": [
+          "the session",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of auto, compact, roomy",
+        "read": true,
+        "scope": "app",
+        "set": true,
+        "settable": true,
+        "shown": "roomy",
+        "source": "saved",
+        "tip": "How much space rows and panels take; auto follows the terminal's size.",
+        "type": "choice",
+        "value": "roomy"
+      },
+      {
+        "applies": "this app only",
+        "base": "full",
+        "choices": [
+          "full",
+          "ascii"
+        ],
+        "default": "full",
+        "from": "built in",
+        "group": "Display",
+        "key": "display.glyphs",
+        "labels": [
+          "full",
+          "ASCII"
+        ],
+        "name": "Glyphs",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of full, ascii",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "full",
+        "source": "builtin",
+        "tip": "Box-drawing and symbol characters, or plain ASCII for a font without them.",
+        "type": "choice",
+        "value": "full"
+      },
+      {
+        "applies": "this app only",
+        "base": 100,
+        "default": 100,
+        "from": "built in",
+        "group": "Display",
+        "key": "display.measure",
+        "maximum": 200,
+        "minimum": 60,
+        "name": "Longest output line",
+        "only": [],
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "pane, or a whole number 60 to 200",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "100",
+        "source": "builtin",
+        "step": 10,
+        "tip": "Columns at which generated text wraps.",
+        "type": "word_or_integer",
+        "value": 100,
+        "words": [
+          "pane"
+        ]
+      },
+      {
+        "applies": "this app only",
+        "base": "playground",
+        "choices": [
+          "playground",
+          "last"
+        ],
+        "default": "playground",
+        "from": "built in",
+        "group": "Display",
+        "key": "display.start_view",
+        "labels": [
+          "Playground",
+          "the last view used"
+        ],
+        "name": "Open on",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of playground, last",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "Playground",
+        "source": "builtin",
+        "tip": "The view shown when the app starts.",
+        "type": "choice",
+        "value": "playground"
+      },
+      {
+        "applies": "this app only",
+        "base": true,
+        "default": true,
+        "from": "built in",
+        "group": "Display",
+        "key": "display.hints",
+        "name": "Keys in the status line",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Show the keys of the focused pane at the right end of the status line.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app only",
+        "base": true,
+        "default": true,
+        "env": [
+          "TACHIBANA_MOUSE"
+        ],
+        "from": "built in",
+        "group": "Mouse and keys",
+        "key": "mouse.capture",
+        "name": "Mouse",
+        "order": [
+          "the session",
+          "the environment (TACHIBANA_MOUSE)",
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "true or false",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "on",
+        "source": "builtin",
+        "tip": "Capture the mouse; off leaves the terminal's own text selection working.",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "applies": "this app only",
+        "base": "hover",
+        "choices": [
+          "hover",
+          "key",
+          "off"
+        ],
+        "default": "hover",
+        "from": "built in",
+        "group": "Mouse and keys",
+        "key": "mouse.balloons",
+        "labels": [
+          "on hover and on ?",
+          "on ? only",
+          "off"
+        ],
+        "name": "Balloon help",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "one of hover, key, off",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "on hover and on ?",
+        "source": "builtin",
+        "tip": "When balloon help is shown.",
+        "type": "choice",
+        "value": "hover"
+      },
+      {
+        "applies": "this app only",
+        "base": 400,
+        "default": 400,
+        "from": "built in",
+        "group": "Mouse and keys",
+        "key": "mouse.dwell_ms",
+        "maximum": 2000,
+        "minimum": 150,
+        "name": "Balloon delay",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a whole number, 150 to 2000",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "400",
+        "source": "builtin",
+        "step": 50,
+        "tip": "Milliseconds the pointer rests before a balloon opens.",
+        "type": "integer",
+        "value": 400
+      },
+      {
+        "applies": "this app only",
+        "base": 400,
+        "default": 400,
+        "from": "built in",
+        "group": "Mouse and keys",
+        "key": "mouse.double_ms",
+        "maximum": 800,
+        "minimum": 200,
+        "name": "Double-click time",
+        "order": [
+          "a profile",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "a whole number, 200 to 800",
+        "read": true,
+        "scope": "app",
+        "set": false,
+        "settable": true,
+        "shown": "400",
+        "source": "builtin",
+        "step": 50,
+        "tip": "Milliseconds within which two clicks are a double click.",
+        "type": "integer",
+        "value": 400
+      },
+      {
+        "applies": "this app only",
+        "base": "lean",
+        "default": null,
+        "flag": "--profile",
+        "from": "saved",
+        "group": "MCP and profiles",
+        "key": "tui.profile",
+        "name": "Profile this app uses",
+        "order": [
+          "--profile on the command line",
+          "this saved value",
+          "the built-in"
+        ],
+        "range": "null, or the name of a profile",
+        "read": true,
+        "scope": "app",
+        "set": true,
+        "settable": false,
+        "shown": "lean",
+        "source": "saved",
+        "tip": "A named set of overrides laid over the saved settings; none uses the saved settings as they are.",
+        "type": "profile_name",
+        "value": "lean"
+      }
+    ],
+    "sha256": "c1dbc9f8dcb65ff75d9a3d0e989abbf7d00463511b400f4366124507cb6e453d",
+    "state": {
+      "last_view": "chat"
+    },
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    },
+    "write_allowed": false
+  },
+  "set": {
+    "cleared": [],
+    "get": {
+      "file": "<dir>/settings.json",
+      "groups": [
+        {
+          "about": "what a new session starts with",
+          "name": "Sampling"
+        },
+        {
+          "about": "what a new conversation starts with",
+          "name": "Chat"
+        },
+        {
+          "about": "the side-by-side view",
+          "name": "Arena"
+        },
+        {
+          "about": "the eval suite",
+          "name": "Eval"
+        },
+        {
+          "about": "where models, reports and flags are",
+          "name": "Paths"
+        },
+        {
+          "about": "what a load that does not fit meets",
+          "name": "Memory guard"
+        },
+        {
+          "about": "worker threads of jobs",
+          "name": "Threads"
+        },
+        {
+          "about": "theme, colour and layout",
+          "name": "Display"
+        },
+        {
+          "about": "the pointer and balloon help",
+          "name": "Mouse and keys"
+        },
+        {
+          "about": "named sets of overrides",
+          "name": "MCP and profiles"
+        }
+      ],
+      "interactive": true,
+      "mode": "profile",
+      "problems": [
+        {
+          "invalid": true,
+          "key": "sampling.max_tokens",
+          "message": "sampling.max_tokens must be a whole number, 1 to 4096, got \"many\""
+        }
+      ],
+      "profile": "lean",
+      "profile_seed": {
+        "count": 2,
+        "keys": [
+          "sampling.temperature",
+          "sampling.top_p"
+        ]
+      },
+      "profiles": [
+        {
+          "extends": "shared",
+          "name": "lean",
+          "values": {
+            "sampling.top_p": 0.8
+          }
+        }
+      ],
+      "save_target": "<dir>/settings.json",
+      "session": {},
+      "settings": [
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": 0.3,
+          "default": 0.7,
+          "fills": [
+            "temperature"
+          ],
+          "from": "saved",
+          "group": "Sampling",
+          "key": "sampling.temperature",
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "name": "Temperature",
+          "order": [
+            "the call's argument",
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a number, 0 to 2",
+          "read": true,
+          "scope": "shared",
+          "set": true,
+          "settable": true,
+          "shown": "0.3",
+          "source": "saved",
+          "step": 0.1,
+          "tip": "Sampling temperature; 0 is greedy.",
+          "type": "number",
+          "value": 0.3
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": 0.9,
+          "default": 0.9,
+          "fills": [
+            "top_p"
+          ],
+          "from": "profile lean",
+          "group": "Sampling",
+          "key": "sampling.top_p",
+          "maximum": 1.0,
+          "minimum": 0.05,
+          "name": "Top-p",
+          "order": [
+            "the call's argument",
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a number, 0.05 to 1",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "0.8",
+          "source": "profile",
+          "step": 0.05,
+          "tip": "Nucleus mass: sample from the smallest set of tokens whose probability adds up to this.",
+          "type": "number",
+          "value": 0.8
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": 128,
+          "default": 128,
+          "fills": [
+            "max_tokens"
+          ],
+          "from": "built in",
+          "group": "Sampling",
+          "key": "sampling.max_tokens",
+          "maximum": 4096,
+          "minimum": 1,
+          "name": "Max new tokens",
+          "order": [
+            "the call's argument",
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a whole number, 1 to 4096",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "128",
+          "source": "builtin",
+          "step": "double",
+          "tip": "New tokens at most for one generation.",
+          "type": "integer",
+          "value": 128
+        },
+        {
+          "applies": "this app; a headless run only from a profile that sets it",
+          "base": 42,
+          "default": 42,
+          "fills": [
+            "seed"
+          ],
+          "from": "built in",
+          "group": "Sampling",
+          "key": "sampling.seed",
+          "maximum": 999999999,
+          "minimum": 0,
+          "name": "Seed",
+          "order": [
+            "the call's argument",
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a whole number, 0 to 999999999",
+          "read": true,
+          "scope": "profile",
+          "set": false,
+          "settable": true,
+          "shown": "42",
+          "source": "builtin",
+          "step": 1,
+          "tip": "The sampling seed of a run that does not draw one at random.",
+          "type": "integer",
+          "value": 42
+        },
+        {
+          "applies": "this app; a headless run only from a profile that sets it",
+          "base": false,
+          "default": false,
+          "from": "built in",
+          "group": "Sampling",
+          "key": "sampling.seed_random",
+          "name": "Random seed every run",
+          "order": [
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "true or false",
+          "read": true,
+          "scope": "profile",
+          "set": false,
+          "settable": true,
+          "shown": "off",
+          "source": "builtin",
+          "tip": "Draw a new seed for every run. A headless run draws one unless a profile sets this to off.",
+          "type": "boolean",
+          "value": false
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": "n64-qat",
+          "choices": [
+            "fp32",
+            "n64-qat"
+          ],
+          "default": "n64-qat",
+          "fills": [
+            "variant.quant"
+          ],
+          "from": "built in",
+          "group": "Sampling",
+          "key": "sampling.precision",
+          "labels": [
+            "FP32",
+            "N64-QAT"
+          ],
+          "name": "Precision",
+          "order": [
+            "the call's argument",
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of fp32, n64-qat",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "N64-QAT",
+          "source": "builtin",
+          "tip": "FP32 runs the float weights; N64-QAT the fake-quantized weights, as the cartridge does.",
+          "type": "choice",
+          "value": "n64-qat"
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": "native",
+          "default": "native",
+          "fills": [
+            "variant.top_k"
+          ],
+          "from": "built in",
+          "group": "Sampling",
+          "key": "sampling.top_k",
+          "maximum": 4,
+          "minimum": 2,
+          "name": "MoE top-k",
+          "only": [
+            2,
+            4
+          ],
+          "order": [
+            "the call's argument",
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "native, or one of 2, 4",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "native",
+          "source": "builtin",
+          "step": 2,
+          "tip": "Experts active per token of a MoE model; native is the model's own.",
+          "type": "word_or_integer",
+          "value": "native",
+          "words": [
+            "native"
+          ]
+        },
+        {
+          "applies": "this app only",
+          "base": false,
+          "default": false,
+          "from": "built in",
+          "group": "Sampling",
+          "key": "tui.pace",
+          "name": "Pace output at N64 speed",
+          "order": [
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "true or false",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "off",
+          "source": "builtin",
+          "tip": "Reveal generated tokens at the speed the model runs on the console.",
+          "type": "boolean",
+          "value": false
+        },
+        {
+          "applies": "this app only",
+          "base": false,
+          "default": false,
+          "from": "built in",
+          "group": "Sampling",
+          "key": "tui.heat",
+          "name": "Colour tokens by log-prob",
+          "order": [
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "true or false",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "off",
+          "source": "builtin",
+          "tip": "Tint each generated token by how likely the model found it.",
+          "type": "boolean",
+          "value": false
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": "model",
+          "default": "model",
+          "fills": [
+            "config.ctx_cap"
+          ],
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.ctx_cap",
+          "maximum": 65536,
+          "minimum": 64,
+          "name": "Context cap",
+          "only": [],
+          "order": [
+            "the call's argument",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "model, or a whole number 64 to 65536",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "the model's own",
+          "source": "builtin",
+          "step": 64,
+          "tip": "Context cap of a new conversation, in tokens; the model's own is its sequence length.",
+          "type": "word_or_integer",
+          "value": "model",
+          "words": [
+            "model"
+          ]
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": 128,
+          "default": 128,
+          "fills": [
+            "config.reply_cap"
+          ],
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.reply_cap",
+          "maximum": 4096,
+          "minimum": 1,
+          "name": "Reply cap",
+          "order": [
+            "the call's argument",
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a whole number, 1 to 4096",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "128",
+          "source": "builtin",
+          "step": 8,
+          "tip": "New tokens at most per reply.",
+          "type": "integer",
+          "value": 128
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": "stream",
+          "choices": [
+            "reset",
+            "prefix",
+            "stream"
+          ],
+          "default": "stream",
+          "fills": [
+            "config.kv_mode"
+          ],
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.kv_mode",
+          "labels": [
+            "reset",
+            "prefix",
+            "stream"
+          ],
+          "name": "KV mode",
+          "order": [
+            "the call's argument",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of reset, prefix, stream",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "stream",
+          "source": "builtin",
+          "tip": "How the KV cache is kept between turns: refilled, reused up to the common prefix, or fed on and folded when full.",
+          "type": "choice",
+          "value": "stream"
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": "fit",
+          "default": "fit",
+          "fills": [
+            "config.history"
+          ],
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.history",
+          "maximum": 4096,
+          "minimum": 0,
+          "name": "History",
+          "only": [],
+          "order": [
+            "the call's argument",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "fit, all, or a whole number 0 to 4096",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "fit",
+          "source": "builtin",
+          "step": 1,
+          "tip": "Past turns placed in the prompt: as many as fit, all of them, or a number.",
+          "type": "word_or_integer",
+          "value": "fit",
+          "words": [
+            "fit",
+            "all"
+          ]
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": "eos+end",
+          "choices": [
+            "eos",
+            "eos+end",
+            "eos+end+roles"
+          ],
+          "default": "eos+end",
+          "fills": [
+            "config.stop"
+          ],
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.stop",
+          "labels": [
+            "eos",
+            "eos+end",
+            "eos+end+roles"
+          ],
+          "name": "Stop on",
+          "order": [
+            "the call's argument",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of eos, eos+end, eos+end+roles",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "eos+end",
+          "source": "builtin",
+          "tip": "The tokens that end a reply.",
+          "type": "choice",
+          "value": "eos+end"
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": "verbose",
+          "choices": [
+            "verbose",
+            "compact",
+            "off"
+          ],
+          "default": "verbose",
+          "fills": [
+            "config.card"
+          ],
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.card",
+          "labels": [
+            "verbose",
+            "compact",
+            "off"
+          ],
+          "name": "Memory card",
+          "order": [
+            "the call's argument",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of verbose, compact, off",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "verbose",
+          "source": "builtin",
+          "tip": "The memory card placed in the system turn.",
+          "type": "choice",
+          "value": "verbose"
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": true,
+          "default": true,
+          "fills": [
+            "config.episodes"
+          ],
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.episodes",
+          "name": "Recall episodes",
+          "order": [
+            "the call's argument",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "true or false",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "on",
+          "source": "builtin",
+          "tip": "Include episode recall in the memory card.",
+          "type": "boolean",
+          "value": true
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": true,
+          "default": true,
+          "fills": [
+            "config.heuristics"
+          ],
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.heuristics",
+          "name": "Learn from what the user says (path A)",
+          "order": [
+            "the call's argument",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "true or false",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "on",
+          "source": "builtin",
+          "tip": "Extract the user's name, likes and notes from user turns.",
+          "type": "boolean",
+          "value": true
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": true,
+          "default": true,
+          "fills": [
+            "config.exec_tags"
+          ],
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.exec_tags",
+          "name": "Run tags the model writes (path B)",
+          "order": [
+            "the call's argument",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "true or false",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "on",
+          "source": "builtin",
+          "tip": "Execute and strip the memory, bond, mood and episode tags in replies.",
+          "type": "boolean",
+          "value": true
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": true,
+          "default": true,
+          "fills": [
+            "config.sim_tools"
+          ],
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.sim_tools",
+          "name": "Simulate tools",
+          "order": [
+            "the call's argument",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "true or false",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "on",
+          "source": "builtin",
+          "tip": "Record tool tags as tool state.",
+          "type": "boolean",
+          "value": true
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": true,
+          "default": true,
+          "fills": [
+            "config.auto_episode"
+          ],
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.auto_episode",
+          "name": "Close episodes automatically",
+          "order": [
+            "the call's argument",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "true or false",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "on",
+          "source": "builtin",
+          "tip": "Add the extractive episode at the end of a turn that wrote none.",
+          "type": "boolean",
+          "value": true
+        },
+        {
+          "applies": "this app; a headless run only from a profile that sets it",
+          "base": true,
+          "default": true,
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.seed_random",
+          "name": "Random seed every turn",
+          "order": [
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "true or false",
+          "read": true,
+          "scope": "profile",
+          "set": false,
+          "settable": true,
+          "shown": "on",
+          "source": "builtin",
+          "tip": "Draw a new seed for every chat turn. Off: a conversation uses the sampling seed for every turn.",
+          "type": "boolean",
+          "value": true
+        },
+        {
+          "applies": "this app; a headless run only from a profile that sets it",
+          "base": "",
+          "default": "",
+          "fills": [
+            "config.system"
+          ],
+          "from": "built in",
+          "group": "Chat",
+          "key": "chat.system",
+          "name": "System prompt",
+          "order": [
+            "the call's argument",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "text",
+          "read": true,
+          "scope": "profile",
+          "set": false,
+          "settable": true,
+          "shown": "empty",
+          "source": "builtin",
+          "tip": "Free text placed before the memory card in the system turn.",
+          "type": "text",
+          "value": ""
+        },
+        {
+          "applies": "this app only",
+          "base": "first-two",
+          "choices": [
+            "first-two",
+            "last-used"
+          ],
+          "default": "first-two",
+          "from": "built in",
+          "group": "Arena",
+          "key": "arena.start_slots",
+          "labels": [
+            "first two runnable models",
+            "the last ones used"
+          ],
+          "name": "Slots when the arena opens",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of first-two, last-used",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "first two runnable models",
+          "source": "builtin",
+          "tip": "Which models the arena starts with.",
+          "type": "choice",
+          "value": "first-two"
+        },
+        {
+          "applies": "this app only",
+          "base": "auto",
+          "choices": [
+            "auto",
+            "pair",
+            "all"
+          ],
+          "default": "auto",
+          "from": "built in",
+          "group": "Arena",
+          "key": "arena.table",
+          "labels": [
+            "auto",
+            "pair",
+            "all slots"
+          ],
+          "name": "Token table",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of auto, pair, all",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "auto",
+          "source": "builtin",
+          "tip": "What the token table compares: a pair for two slots and all slots for more, always a pair, or always all slots.",
+          "type": "choice",
+          "value": "auto"
+        },
+        {
+          "applies": "this app only",
+          "base": "auto",
+          "default": "auto",
+          "from": "built in",
+          "group": "Arena",
+          "key": "arena.table_rows",
+          "maximum": 40,
+          "minimum": 4,
+          "name": "Token table height",
+          "only": [],
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "auto, or a whole number 4 to 40",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "auto",
+          "source": "builtin",
+          "step": 1,
+          "tip": "Rows of the token table; auto is a third of the body.",
+          "type": "word_or_integer",
+          "value": "auto",
+          "words": [
+            "auto"
+          ]
+        },
+        {
+          "applies": "this app only",
+          "base": 2048,
+          "default": "off",
+          "env": [
+            "TACHIBANA_MEM_LIMIT_MB"
+          ],
+          "from": "environment",
+          "group": "Arena",
+          "key": "memory.arena_limit_mb",
+          "maximum": 1048576,
+          "minimum": 1,
+          "name": "Ask before loading more than",
+          "only": [],
+          "order": [
+            "the environment (TACHIBANA_MEM_LIMIT_MB)",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "off, or a whole number 1 to 1048576",
+          "read": true,
+          "saved": 2048,
+          "scope": "app",
+          "set": true,
+          "settable": true,
+          "shown": "512",
+          "source": "environment",
+          "step": 256,
+          "tip": "Ask first when an arena run would load more than this many MiB; off leaves it to the memory guard.",
+          "type": "word_or_integer",
+          "value": 512,
+          "words": [
+            "off"
+          ]
+        },
+        {
+          "applies": "this app only",
+          "base": true,
+          "default": true,
+          "from": "built in",
+          "group": "Eval",
+          "key": "eval.builtin",
+          "name": "Include the built-in prompts",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "true or false",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "on",
+          "source": "builtin",
+          "tip": "Score the built-in eval prompts of the models root.",
+          "type": "boolean",
+          "value": true
+        },
+        {
+          "applies": "this app only",
+          "base": [],
+          "default": [],
+          "from": "built in",
+          "group": "Eval",
+          "key": "eval.files",
+          "name": "Extra eval files",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a list of paths",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "none",
+          "source": "builtin",
+          "tip": "Prompt files scored beside the built-in prompts.",
+          "type": "paths",
+          "value": []
+        },
+        {
+          "applies": "this app only",
+          "base": "run",
+          "default": "run",
+          "from": "built in",
+          "group": "Eval",
+          "key": "eval.sort",
+          "name": "Sort results by",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "\"run\", or a column and a direction such as \"ce asc\"",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "run order",
+          "source": "builtin",
+          "tip": "Run order, or a column and a direction.",
+          "type": "sort",
+          "value": "run"
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": null,
+          "default": null,
+          "default_place": "found beside the binary (library/)",
+          "env": [
+            "LAIN_MODELS_ROOT"
+          ],
+          "flag": "--root",
+          "from": "command line",
+          "group": "Paths",
+          "key": "paths.models_root",
+          "name": "Models root",
+          "order": [
+            "--root on the command line",
+            "the environment (LAIN_MODELS_ROOT)",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a directory, or null for the default place",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": false,
+          "setting": {
+            "from": "command line",
+            "shown": "tests/fixtures/root_tiny",
+            "source": "command_line",
+            "value": "tests/fixtures/root_tiny"
+          },
+          "shown": "tests/fixtures/root_tiny",
+          "source": "command_line",
+          "tip": "The directory that holds manifest.json, models/ and tokenizers/.",
+          "type": "directory",
+          "value": "tests/fixtures/root_tiny",
+          "words": []
+        },
+        {
+          "applies": "this app only",
+          "base": null,
+          "default": null,
+          "default_place": "<root>/reports",
+          "effective": "tests/fixtures/root_tiny/reports",
+          "from": "built in",
+          "group": "Paths",
+          "key": "paths.reports",
+          "name": "Reports directory",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a directory, or null for the default place",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "<root>/reports",
+          "source": "builtin",
+          "tip": "Where the eval view writes its reports.",
+          "type": "directory",
+          "value": null,
+          "words": []
+        },
+        {
+          "applies": "this app only",
+          "base": null,
+          "default": null,
+          "default_place": "<root>/flags",
+          "effective": "tests/fixtures/root_tiny/flags",
+          "from": "built in",
+          "group": "Paths",
+          "key": "paths.flags",
+          "name": "Flag ledger directory",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a directory, or null for the default place",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "<root>/flags",
+          "source": "builtin",
+          "tip": "Where flags made in the TUI are appended.",
+          "type": "directory",
+          "value": null,
+          "words": []
+        },
+        {
+          "applies": "this app only",
+          "base": null,
+          "default": null,
+          "default_place": "the models root",
+          "from": "built in",
+          "group": "Paths",
+          "key": "paths.browse",
+          "name": "Where file browsers open",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a directory, last, or null for the default place",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "the models root",
+          "source": "builtin",
+          "tip": "The directory a file browser starts in.",
+          "type": "directory",
+          "value": null,
+          "words": [
+            "last"
+          ]
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": "enforce",
+          "choices": [
+            "enforce",
+            "warn",
+            "off"
+          ],
+          "default": "enforce",
+          "env": [
+            "TACHIBANA_MEM_GUARD"
+          ],
+          "flag": "--mem-guard",
+          "from": "built in",
+          "group": "Memory guard",
+          "key": "memory.policy",
+          "labels": [
+            "enforce",
+            "warn",
+            "off"
+          ],
+          "name": "Policy",
+          "order": [
+            "--mem-guard on the command line",
+            "the session",
+            "the environment (TACHIBANA_MEM_GUARD)",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of enforce, warn, off",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": false,
+          "setting": {
+            "from": "built in",
+            "shown": "enforce",
+            "source": "builtin",
+            "value": "enforce"
+          },
+          "shown": "enforce",
+          "source": "builtin",
+          "tip": "What happens to a load, session or job that does not fit in free memory: refused, let through with a warning, or not checked.",
+          "type": "choice",
+          "value": "enforce"
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": "auto",
+          "default": "auto",
+          "env": [
+            "TACHIBANA_MEM_HEADROOM_MB"
+          ],
+          "from": "environment",
+          "group": "Memory guard",
+          "key": "memory.headroom_mb",
+          "maximum": 1048576,
+          "minimum": 0,
+          "name": "Headroom kept free",
+          "only": [],
+          "order": [
+            "the environment (TACHIBANA_MEM_HEADROOM_MB)",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "auto, or a whole number 0 to 1048576",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": false,
+          "setting": {
+            "from": "environment",
+            "shown": "0",
+            "source": "environment",
+            "value": 0
+          },
+          "shown": "0",
+          "source": "environment",
+          "step": 256,
+          "tip": "Memory the guard keeps free, in MiB; auto is the larger of 2 GiB and 10 % of RAM.",
+          "type": "word_or_integer",
+          "value": 0,
+          "words": [
+            "auto"
+          ]
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": 1.1,
+          "default": 1.1,
+          "env": [
+            "TACHIBANA_MEM_SAFETY"
+          ],
+          "from": "built in",
+          "group": "Memory guard",
+          "key": "memory.safety",
+          "maximum": 2.0,
+          "minimum": 1.0,
+          "name": "Safety factor",
+          "order": [
+            "the environment (TACHIBANA_MEM_SAFETY)",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a number, 1 to 2",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": false,
+          "setting": {
+            "from": "built in",
+            "shown": "1.1",
+            "source": "builtin",
+            "value": 1.1
+          },
+          "shown": "1.1",
+          "source": "builtin",
+          "step": 0.05,
+          "tip": "Multiplier on every memory estimate before it is compared with what is free.",
+          "type": "number",
+          "value": 1.1
+        },
+        {
+          "applies": "this app; a headless run started with --settings shared, or with a profile",
+          "base": "auto",
+          "default": "auto",
+          "fills": [
+            "threads",
+            "workers"
+          ],
+          "from": "built in",
+          "group": "Threads",
+          "key": "threads.default",
+          "maximum": 1024,
+          "minimum": 1,
+          "name": "Threads for a job that does not say",
+          "only": [],
+          "order": [
+            "the call's argument",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "auto, all, or a whole number 1 to 1024",
+          "read": true,
+          "scope": "shared",
+          "set": false,
+          "settable": true,
+          "shown": "auto",
+          "source": "builtin",
+          "step": 1,
+          "tip": "Worker threads of a job that gives no count; auto is the cores divided among the jobs running.",
+          "type": "word_or_integer",
+          "value": "auto",
+          "words": [
+            "auto",
+            "all"
+          ]
+        },
+        {
+          "applies": "this app only",
+          "base": "copland",
+          "choices": [
+            "copland",
+            "night",
+            "silver",
+            "classic",
+            "dracula",
+            "catppuccin-mocha",
+            "catppuccin-latte",
+            "solarized-dark",
+            "solarized-light",
+            "nord",
+            "gruvbox-dark",
+            "gruvbox-light",
+            "tokyo-night",
+            "rose-pine",
+            "minimal",
+            "cyberpunk",
+            "ocean",
+            "retro"
+          ],
+          "default": "copland",
+          "from": "built in",
+          "group": "Display",
+          "key": "display.theme",
+          "labels": [
+            "Copland",
+            "Night",
+            "Silver",
+            "Classic",
+            "Dracula",
+            "Catppuccin Mocha",
+            "Catppuccin Latte",
+            "Solarized Dark",
+            "Solarized Light",
+            "Nord",
+            "Gruvbox Dark",
+            "Gruvbox Light",
+            "Tokyo Night",
+            "Rose Pine",
+            "Minimal",
+            "Cyberpunk",
+            "Ocean",
+            "Retro"
+          ],
+          "name": "Theme",
+          "order": [
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of copland, night, silver, classic, dracula, catppuccin-mocha, catppuccin-latte, solarized-dark, solarized-light, nord, gruvbox-dark, gruvbox-light, tokyo-night, rose-pine, minimal, cyberpunk, ocean, retro",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "Copland",
+          "source": "builtin",
+          "tip": "The colour theme.",
+          "type": "choice",
+          "value": "copland"
+        },
+        {
+          "applies": "this app only",
+          "base": "auto",
+          "choices": [
+            "auto",
+            "24-bit",
+            "256",
+            "none"
+          ],
+          "default": "auto",
+          "env": [
+            "NO_COLOR",
+            "COLORTERM"
+          ],
+          "from": "built in",
+          "group": "Display",
+          "key": "display.depth",
+          "labels": [
+            "auto",
+            "24-bit",
+            "256",
+            "none"
+          ],
+          "name": "Colour depth",
+          "order": [
+            "the environment (NO_COLOR, COLORTERM)",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of auto, 24-bit, 256, none",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "auto",
+          "source": "builtin",
+          "tip": "How many colours are drawn; auto asks the terminal.",
+          "type": "choice",
+          "value": "auto"
+        },
+        {
+          "applies": "this app only",
+          "base": "roomy",
+          "choices": [
+            "auto",
+            "compact",
+            "roomy"
+          ],
+          "default": "auto",
+          "from": "saved",
+          "group": "Display",
+          "key": "display.density",
+          "labels": [
+            "auto",
+            "compact",
+            "roomy"
+          ],
+          "name": "Density",
+          "order": [
+            "the session",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of auto, compact, roomy",
+          "read": true,
+          "scope": "app",
+          "set": true,
+          "settable": true,
+          "shown": "roomy",
+          "source": "saved",
+          "tip": "How much space rows and panels take; auto follows the terminal's size.",
+          "type": "choice",
+          "value": "roomy"
+        },
+        {
+          "applies": "this app only",
+          "base": "full",
+          "choices": [
+            "full",
+            "ascii"
+          ],
+          "default": "full",
+          "from": "built in",
+          "group": "Display",
+          "key": "display.glyphs",
+          "labels": [
+            "full",
+            "ASCII"
+          ],
+          "name": "Glyphs",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of full, ascii",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "full",
+          "source": "builtin",
+          "tip": "Box-drawing and symbol characters, or plain ASCII for a font without them.",
+          "type": "choice",
+          "value": "full"
+        },
+        {
+          "applies": "this app only",
+          "base": 100,
+          "default": 100,
+          "from": "built in",
+          "group": "Display",
+          "key": "display.measure",
+          "maximum": 200,
+          "minimum": 60,
+          "name": "Longest output line",
+          "only": [],
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "pane, or a whole number 60 to 200",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "100",
+          "source": "builtin",
+          "step": 10,
+          "tip": "Columns at which generated text wraps.",
+          "type": "word_or_integer",
+          "value": 100,
+          "words": [
+            "pane"
+          ]
+        },
+        {
+          "applies": "this app only",
+          "base": "playground",
+          "choices": [
+            "playground",
+            "last"
+          ],
+          "default": "playground",
+          "from": "built in",
+          "group": "Display",
+          "key": "display.start_view",
+          "labels": [
+            "Playground",
+            "the last view used"
+          ],
+          "name": "Open on",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of playground, last",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "Playground",
+          "source": "builtin",
+          "tip": "The view shown when the app starts.",
+          "type": "choice",
+          "value": "playground"
+        },
+        {
+          "applies": "this app only",
+          "base": true,
+          "default": true,
+          "from": "built in",
+          "group": "Display",
+          "key": "display.hints",
+          "name": "Keys in the status line",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "true or false",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "on",
+          "source": "builtin",
+          "tip": "Show the keys of the focused pane at the right end of the status line.",
+          "type": "boolean",
+          "value": true
+        },
+        {
+          "applies": "this app only",
+          "base": true,
+          "default": true,
+          "env": [
+            "TACHIBANA_MOUSE"
+          ],
+          "from": "built in",
+          "group": "Mouse and keys",
+          "key": "mouse.capture",
+          "name": "Mouse",
+          "order": [
+            "the session",
+            "the environment (TACHIBANA_MOUSE)",
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "true or false",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "on",
+          "source": "builtin",
+          "tip": "Capture the mouse; off leaves the terminal's own text selection working.",
+          "type": "boolean",
+          "value": true
+        },
+        {
+          "applies": "this app only",
+          "base": "hover",
+          "choices": [
+            "hover",
+            "key",
+            "off"
+          ],
+          "default": "hover",
+          "from": "built in",
+          "group": "Mouse and keys",
+          "key": "mouse.balloons",
+          "labels": [
+            "on hover and on ?",
+            "on ? only",
+            "off"
+          ],
+          "name": "Balloon help",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "one of hover, key, off",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "on hover and on ?",
+          "source": "builtin",
+          "tip": "When balloon help is shown.",
+          "type": "choice",
+          "value": "hover"
+        },
+        {
+          "applies": "this app only",
+          "base": 400,
+          "default": 400,
+          "from": "built in",
+          "group": "Mouse and keys",
+          "key": "mouse.dwell_ms",
+          "maximum": 2000,
+          "minimum": 150,
+          "name": "Balloon delay",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a whole number, 150 to 2000",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "400",
+          "source": "builtin",
+          "step": 50,
+          "tip": "Milliseconds the pointer rests before a balloon opens.",
+          "type": "integer",
+          "value": 400
+        },
+        {
+          "applies": "this app only",
+          "base": 400,
+          "default": 400,
+          "from": "built in",
+          "group": "Mouse and keys",
+          "key": "mouse.double_ms",
+          "maximum": 800,
+          "minimum": 200,
+          "name": "Double-click time",
+          "order": [
+            "a profile",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "a whole number, 200 to 800",
+          "read": true,
+          "scope": "app",
+          "set": false,
+          "settable": true,
+          "shown": "400",
+          "source": "builtin",
+          "step": 50,
+          "tip": "Milliseconds within which two clicks are a double click.",
+          "type": "integer",
+          "value": 400
+        },
+        {
+          "applies": "this app only",
+          "base": "lean",
+          "default": null,
+          "flag": "--profile",
+          "from": "saved",
+          "group": "MCP and profiles",
+          "key": "tui.profile",
+          "name": "Profile this app uses",
+          "order": [
+            "--profile on the command line",
+            "this saved value",
+            "the built-in"
+          ],
+          "range": "null, or the name of a profile",
+          "read": true,
+          "scope": "app",
+          "set": true,
+          "settable": false,
+          "shown": "lean",
+          "source": "saved",
+          "tip": "A named set of overrides laid over the saved settings; none uses the saved settings as they are.",
+          "type": "profile_name",
+          "value": "lean"
+        }
+      ],
+      "sha256": "cdcad47953c2d9484ca6780377c8508df0235f000c32a5d7856c8a2af5b5cd9a",
+      "state": {
+        "last_view": "chat"
+      },
+      "write_allowed": false
+    },
+    "saved": {
+      "path": "<dir>/settings.json",
+      "sha256": "cdcad47953c2d9484ca6780377c8508df0235f000c32a5d7856c8a2af5b5cd9a",
+      "written": true
+    },
+    "schema": "lain-eval/settings_set/v1",
+    "scope": "saved",
+    "session": {},
+    "set": {
+      "display.density": "roomy"
+    },
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  }
+}

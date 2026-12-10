@@ -56,7 +56,6 @@ fn fake_output(a: &mut App, pane: usize) {
     }
     // the mark a live change of precision or top-k leaves in the stream
     p.toks.push(Tok { text: "[k=2]".into(), stat: TokenStat::default(), special: true, marker: true });
-    p.revealed = p.toks.len() as f64;
 }
 
 fn fake_eval(a: &mut App) {
@@ -108,11 +107,15 @@ fn scenes() -> Vec<(&'static str, App)> {
     fake_output(&mut a, 0);
     fake_output(&mut a, 1);
     a.arena_run = a.arena.len().min(2);
+    // (no run of the core stands behind made-up output: its comparison is figured from it)
+    a.arena_ui.test_compare = Some(fake_compare);
     v.push(("arena, two outputs and the pair table", a));
     let mut a = in_view(View::Arena);
     fake_output(&mut a, 0);
     fake_output(&mut a, 1);
     a.arena_run = a.arena.len().min(2);
+    // (no run of the core stands behind made-up output: its comparison is figured from it)
+    a.arena_ui.test_compare = Some(fake_compare);
     a.arena_nway = Some(true);
     v.push(("arena, all-slots table", a));
     let mut a = in_view(View::Arena);
@@ -375,4 +378,431 @@ fn no_state_is_shown_by_colour_alone() {
     }
 
     assert!(report.is_empty(), "shown by colour alone, or coloured without a theme role:\n{}", report.join("\n"));
+}
+
+// ---- the TUI is a client of the bus: what its source may name --------------------------------
+//
+// The front end draws, keeps focus and layout, maps keys, and calls the bus. Its source is
+// held to that here, as text: what it names of the library is a short list, and every place
+// that still reaches past the client is written down with its reason, so that the list can
+// only shrink (a listed place that is gone fails too, and so does a new one).
+
+/// The sources of the TUI: every `.rs` file directly under `src/tui`, by name, without its
+/// inline test module and without its comments. (The tests under `src/tui/tests` hold what
+/// the app shows against the library on purpose; they are no part of the front end.)
+fn sources() -> Vec<(String, String)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tui");
+    let mut out = Vec::new();
+    for f in std::fs::read_dir(&dir).expect("src/tui").flatten() {
+        let path = f.path();
+        if path.extension().map(|e| e != "rs").unwrap_or(true) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let body = match text.find("\n#[cfg(test)]\nmod tests") {
+            Some(at) => &text[..at],
+            None => &text,
+        };
+        out.push((path.file_name().unwrap().to_string_lossy().into_owned(), body.lines().map(code_of).collect::<Vec<_>>().join("\n")));
+    }
+    out.sort();
+    assert!(out.len() >= 22, "{} sources", out.len());
+    out
+}
+
+/// A line without its comment: cut at the first `//` that is not inside a string.
+fn code_of(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let (mut in_text, mut i) = (false, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if in_text => i += 1,
+            b'"' => in_text = !in_text,
+            b'/' if !in_text && bytes.get(i + 1) == Some(&b'/') => return &line[..i],
+            _ => {}
+        }
+        i += 1;
+    }
+    line
+}
+
+/// The crate's name as a path starts with it. (Put together here, as the needles below
+/// are, so that this file never holds the text it looks for.)
+fn lib() -> String {
+    ["tachi", "bana", "::"].concat()
+}
+
+/// The leaves of a `use` tree after its root: `a::{b, c::{self, D}}` is `a::b`, `a::c`,
+/// `a::c::D`.
+fn leaves(tree: &str, prefix: &str, out: &mut Vec<String>) {
+    let tree = tree.trim();
+    match tree.find('{') {
+        Some(open) if tree.ends_with('}') => {
+            let head = format!("{prefix}{}", &tree[..open]);
+            let inner = &tree[open + 1..tree.len() - 1];
+            let (mut depth, mut from) = (0, 0);
+            for (i, c) in inner.char_indices().chain(std::iter::once((inner.len(), ','))) {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    ',' if depth == 0 => {
+                        if !inner[from..i].trim().is_empty() {
+                            leaves(&inner[from..i], &head, out);
+                        }
+                        from = i + 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {
+            let leaf = format!("{prefix}{}", tree.split(" as ").next().unwrap().trim());
+            out.push(leaf.trim_end_matches("::self").to_string());
+        }
+    }
+}
+
+/// Every path of the library a source names: the leaves of its `use` trees, the paths
+/// written out in its code, and what is reached through a module it imported
+/// (`ops::find_op` after `use ..::ops`).
+fn named(code: &str) -> std::collections::BTreeSet<String> {
+    let lib = lib();
+    let is_path = |c: char| c.is_alphanumeric() || c == '_' || c == ':';
+    let mut out = Vec::new();
+    let mut rest = code;
+    while let Some(at) = rest.find(&lib) {
+        let after = &rest[at + lib.len()..];
+        // a tree in braces, or a plain path
+        let end = match after.find(|c: char| !is_path(c)) {
+            Some(i) if after[i..].starts_with('{') => {
+                let mut depth = 0;
+                i + after[i..].char_indices().find(|(_, c)| {
+                    depth += (*c == '{') as i32 - (*c == '}') as i32;
+                    depth == 0
+                }).map(|(j, _)| j + 1).unwrap_or(0)
+            }
+            Some(i) => i,
+            None => after.len(),
+        };
+        leaves(after[..end].trim_end_matches(':'), "", &mut out);
+        rest = &after[end..];
+    }
+    // through an imported module: its name, then `::`, where no path leads up to it
+    let modules: Vec<String> = out.iter().filter(|p| p.rsplit("::").next().map(|last| last.chars().next().map(|c| c.is_lowercase()).unwrap_or(false)).unwrap_or(false)).cloned().collect();
+    for module in modules {
+        let alias = format!("{}::", module.rsplit("::").next().unwrap());
+        let mut rest = code;
+        let mut before = ' ';
+        while let Some(at) = rest.find(&alias) {
+            let lead = rest[..at].chars().next_back().unwrap_or(before);
+            let after = &rest[at + alias.len()..];
+            let end = after.find(|c: char| !is_path(c)).unwrap_or(after.len());
+            if !(is_path(lead) || after[..end].is_empty() || after.starts_with('{')) {
+                out.push(format!("{module}::{}", after[..end].trim_end_matches(':')));
+            }
+            before = 'x';
+            rest = &after[end..];
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// The members of the operations context a source reaches for directly (`self.ctx.bus`,
+/// `app.ctx.read_settings`).
+fn reached(code: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let mut rest = code;
+    while let Some(at) = rest.find(".ctx.") {
+        let after = &rest[at + 5..];
+        let end = after.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(after.len());
+        out.insert(after[..end].to_string());
+        rest = &after[end..];
+    }
+    out
+}
+
+/// What every source may name of the library (spec, section 8): the bus, the tables every
+/// front end shares, the themes, the definitions of the settings, and the data types of
+/// forms and result views. An entry ending in `::*` covers what is under it; any other is
+/// that one name (`settings` alone is the module, not everything in it).
+const SHARED: &[&str] = &[
+    "bus",
+    "bus::*",
+    "ui",
+    "ui::*",
+    "themes",
+    "themes::*",
+    "ops::form::*",
+    "ops::view",
+    "ops::view::*",
+    "settings",
+    "settings::key",
+    "settings::key::*",
+    "settings::DEFS",
+    "settings::GROUPS",
+    "settings::START_KEYS",
+    "settings::NOT_SAVED",
+    "settings::Def",
+    "settings::def",
+    "settings::Choice",
+    "settings::Fill",
+    "settings::Fill::*",
+    "settings::Group",
+    "settings::IntStep",
+    "settings::Kind",
+    "settings::Kind::*",
+    "settings::Scope",
+    "settings::Source::*",
+];
+
+/// Every other name of the library in a source: (file, path, why it is still there, and
+/// with it what would end it). A path ending in `::*` covers what is under it; any other
+/// is that one name. The list is exact: a name that is not here fails, and so does an
+/// entry whose name is gone.
+const STILL_NAMED: &[(&str, &str, &str)] = &[
+    // the door itself
+    ("client.rs", "ops::Ctx", "the client holds the context it calls: it is the one place a call is made"),
+    // the shell
+    ("mod.rs", "ops::Ctx", "the app is opened on a context (`Ctx::open`) and hands it to its client"),
+    ("mod.rs", "resources::Governor", "test builds open the context on a fixed memory probe"),
+    ("mod.rs", "resources::FixedProbe::*", "the same"),
+    ("mod.rs", "ops::guard", "the next entry's module"),
+    ("mod.rs", "ops::guard::set_warning_sink", "the terminal is the TUI's while it runs: a warning's text must not be written to stderr across it (the warning itself is the `warning` event)"),
+    ("mod.rs", "settings::Settings", "what the binary loaded is handed over once (`use_settings`), and the type of the one typed read (`with_settings`)"),
+    ("mod.rs", "registry", "the two entries below"),
+    ("mod.rs", "registry::Entry", "the model list is the context's typed list (`ctx.entries()`), not yet the rows of `models`: the views read `Entry` fields, the chat and the config viewer its config, which the rows do not carry"),
+    ("mod.rs", "registry::expand_home", "`~` in the eval files the settings name"),
+    ("mod.rs", "tok::Tokenizer", "`App.tok`: the chat's context view shows token ids as text, and the blank State panel counts tokens"),
+    ("mod.rs", "ops::chat_ops::apply_config", "the chat settings go into the typed configuration a conversation starts with (the function `set_config` uses)"),
+    ("keymap.rs", "settings::Settings", "the type of the one typed read (`with_settings`)"),
+    ("keymap.rs", "ops", "the three entries below"),
+    ("keymap.rs", "ops::OPS", "the registry's table: how many ops there are (the About box), the ops of a group (the Tools menu)"),
+    ("keymap.rs", "ops::find_op", "the registry's table: an op's summary is its balloon"),
+    ("mouse.rs", "flag::Label::*", "a click on a flag mark names good or bad as the typed value the flag views take"),
+    ("mouse.rs", "flag::Scope::*", "the same: the scope `reply`"),
+    ("mouse.rs", "flag::Verdict::*", "the same"),
+    // the playground, the arena, the model list
+    ("playground.rs", "resources::OVERRIDE_FIELD", "the name of the argument `mem_guard`"),
+    ("arena.rs", "resources::OVERRIDE_FIELD", "the name of the argument `mem_guard`"),
+    ("arena.rs", "resources::human", "a byte count as words"),
+    ("arena.rs", "ops", "the two entries below"),
+    ("arena.rs", "ops::find_op", "the registry's table: the op a memory dialog of the lab was about, to start it again"),
+    ("arena.rs", "ops::model_ops::tag", "the badge word of a model: the function `models` serves as `tag`, on the typed list"),
+    ("models_panel.rs", "ops::model_ops", "the two entries below"),
+    ("models_panel.rs", "ops::model_ops::tag", "the badge word: the function `models` serves as `tag`, on the typed list"),
+    ("models_panel.rs", "ops::model_ops::quant_line", "the quant line: the function `models` serves as `quant_line`, on the typed list"),
+    ("models_panel.rs", "registry::Entry", "the typed model list (see mod.rs)"),
+    ("models_panel.rs", "registry::Support", "the same: whether a model is supported, and why not"),
+    ("run_flags.rs", "flag::Label", "good or bad as a typed value (`run_flag` takes the word)"),
+    // the chat
+    ("chat_view.rs", "chat::Conversation", "the State panel of a conversation that has no session yet (`chat_blank`): `chat_state` answers only for a session, and opening one to draw an idle view would load a model"),
+    ("chat_view.rs", "chat::History", "the same"),
+    ("chat_view.rs", "agent::MAX_ENTRIES", "the same: the limits the blank panel shows"),
+    ("chat_view.rs", "agent::MAX_EPISODES", "the same"),
+    ("chat_view.rs", "chat::ChatConfig", "the typed configuration a conversation is to have: the shell writes the chat settings into it, the view sends what differs as `set_config`"),
+    ("chat_view.rs", "chat::CardMode", "the same: a field of it"),
+    ("chat_view.rs", "chat::KvMode", "the same"),
+    ("chat_view.rs", "chat::StopMode", "the same"),
+    ("chat_view.rs", "chat::CTX_PRESETS", "the steps of the context cap's row"),
+    ("chat_view.rs", "chat::REPLY_PRESETS", "the steps of the reply cap's row"),
+    ("chat_view.rs", "ops::chat_ops::apply_config", "the configuration as `set_config` takes it"),
+    ("chat_view.rs", "ops::chat_ops::config_json", "the configuration as `set_config` gives it"),
+    ("chat_view.rs", "config::ModelConfig", "the selected model's own length and layers, from the typed model list, for the blank panel and `beyond seq_len`"),
+    ("chat_view.rs", "chat::STREAM_SINK_TOKENS", "the context view draws the prompt as fed: token ids as text"),
+    ("chat_view.rs", "tok::Utf8Stream", "the same: pieces into text"),
+    ("chat_view.rs", "resources", "the two entries below"),
+    ("chat_view.rs", "resources::human", "a byte count as words"),
+    ("chat_view.rs", "resources::OVERRIDE_FIELD", "the name of the argument `mem_guard`"),
+    ("flag_view.rs", "flag", "the entries below"),
+    ("flag_view.rs", "flag::default_dir", "where the ledger is by default, before the app has a client: a path (`settings_get`'s `effective` of `paths.flags` says the same)"),
+    ("flag_view.rs", "flag::LEDGER_FILE", "the ledger's file name, for the dialog's path row"),
+    ("flag_view.rs", "flag::Label", "the words of a flag as typed values; `chat_flag` takes the words"),
+    ("flag_view.rs", "flag::Scope", "the same"),
+    ("flag_view.rs", "flag::Verdict", "the same"),
+    ("flag_view.rs", "registry", "the entry below"),
+    ("flag_view.rs", "registry::expand_home", "`~` in a ledger path typed in the dialog"),
+    // the eval view
+    ("eval_view.rs", "eval::VariantResult", "the row type of the results table, filled from the job's rows field by field: the library's type is not `Deserialize`"),
+    ("eval_view.rs", "eval::PromptScore", "the same: a row's prompts"),
+    ("eval_view.rs", "ops::run_ops::eval_best", "the rule behind the result's `best`, for the mark while rows still arrive (the result has it only at the end)"),
+    ("eval_view.rs", "resources::OVERRIDE_FIELD", "the name of the argument `mem_guard`"),
+    // the lab
+    ("lab.rs", "ops", "the entries below"),
+    ("lab.rs", "ops::OPS", "the registry's table: the list of operations"),
+    ("lab.rs", "ops::OpDef", "the same: a row of it"),
+    ("lab.rs", "ops::OpKind", "the same: whether an op is a job"),
+    ("lab.rs", "ops::find_op", "the same: an op by its name"),
+    ("lab.rs", "ops::op_schema", "the form is built from the op's own schema: `describe`'s form tree is built from the call's, which adds the door's `wait_ms` row to every job op"),
+    ("lab.rs", "resources::human", "a byte count as words"),
+    ("lab.rs", "registry::expand_home", "`~` in a typed path, to hold `fs_list`'s `dir` against what was typed (the op does not say whether it went to a directory above)"),
+    ("lab_form.rs", "ops::OpKind", "the registry's table: whether the form's op is a job"),
+    ("lab_render.rs", "ops::find_op", "the registry's table: the op a result's row asks for again"),
+    // Tools, "Open in a browser": the one place a front end starts another front end
+    ("web_bridge.rs", "ops::Ctx", "the web server is started on the app's own context: that is what makes the page a second window of this app, and never ends"),
+    ("web_bridge.rs", "web", "the three entries below"),
+    ("web_bridge.rs", "web::start", "starts the server (its threads are the server's own: the TUI starts none)"),
+    ("web_bridge.rs", "web::Options", "how it is started: a free port of the loopback address, the rest as `tachibana web` has it"),
+    ("web_bridge.rs", "web::Server", "the running server, which the app owns: a fresh address for one more browser, and its stop when the app leaves"),
+];
+
+/// What a source reaches for in the operations context without a call: (file, member,
+/// why). Exact, as the list above. `client.rs` is the door and is not held to it.
+const STILL_REACHED: &[(&str, &str, &str)] = &[
+    ("mod.rs", "set_settings", "the settings the binary loaded are handed to the context once, before the first frame (`use_settings`); from then on the context holds them and the core writes the file"),
+    ("mod.rs", "settings", "`apply_settings` applies from a typed copy of the context's settings (read, never written back): four rows of `settings_get` are the governor's values, not the settings' own"),
+    ("mod.rs", "entries", "the typed model list, after `models` scanned (see `registry::Entry` above)"),
+    ("keymap.rs", "read_settings", "`with_settings`: the one typed read of the settings (a tip's `now` and `comes from`, the About box, what `session_sync` compares with, the profile on the tab)"),
+    ("keymap.rs", "update_settings", "test builds only (`change_settings`): a test changes the settings behind the app's back, as the binary does before the app exists"),
+    ("settings_view.rs", "read_settings", "two things `settings_get` does not answer (`Got::of`): the settings' own rows for the four the op resolves, and how many values a new profile would start with"),
+    ("settings_view.rs", "bus", "`last_seq`: which events a read of `settings_get` already covers"),
+    ("playground.rs", "bus", "`last_seq`: which events a read of `run_state` already covers"),
+    ("chat_view.rs", "bus", "`last_seq`: which events a read of `chat_state` already covers"),
+    ("lab.rs", "bus", "`last_seq`: which events a read of `jobs` already covers"),
+];
+
+fn covered(path: &str, entry: &str) -> bool {
+    match entry.strip_suffix("::*") {
+        Some(head) => path == head || path.starts_with(&format!("{head}::")),
+        None => path == entry,
+    }
+}
+
+/// Spec 15.2, "Imports": no file of the TUI names the engine, starts a thread or opens a
+/// file. The needles are the spec's; the paths are also read from the `use` trees, so a
+/// grouped import cannot hide one.
+#[test]
+fn the_tui_names_nothing_of_the_engine_and_starts_no_thread() {
+    let lib = lib();
+    let needles = [format!("{lib}gen"), ["::eval::", "eval_variant"].concat(), ["::chat::", "run_turn"].concat(), ["::flag::", "flag_"].concat(), ["::mod", "el::"].concat(), ["::sam", "ple::"].concat()];
+    let engine = ["gen", "model", "sample", "eval::eval_variant", "chat::run_turn"];
+    let (thread, files) = (["thread::", "spawn"].concat(), ["std::", "fs"].concat());
+    let mut found = Vec::new();
+    for (file, code) in sources() {
+        for n in &needles {
+            if code.contains(n.as_str()) {
+                found.push(format!("{file}: names {n}"));
+            }
+        }
+        for path in named(&code) {
+            if engine.iter().any(|e| path == *e || path.starts_with(&format!("{e}::"))) || path.starts_with("flag::flag_") {
+                found.push(format!("{file}: names {path}"));
+            }
+        }
+        // a thread is started in one place: a call that may take time (`Client::spawn`)
+        let spawns = code.matches(thread.as_str()).count();
+        if spawns != (file == "client.rs") as usize {
+            found.push(format!("{file}: {spawns} thread(s) started"));
+        }
+        // no file is opened, listed or written (the settings file is the binary's to load
+        // and the core's to write; a directory is listed by `fs_list`)
+        let fs_alone = code.match_indices("fs::").any(|(i, _)| !code[..i].chars().next_back().map(|c| c.is_alphanumeric() || c == '_').unwrap_or(false));
+        if code.contains(files.as_str()) || fs_alone || code.contains("read_dir") || code.contains("File::") {
+            found.push(format!("{file}: reaches the file system"));
+        }
+    }
+    assert!(found.is_empty(), "the TUI reaches around the bus:\n{}", found.join("\n"));
+}
+
+/// The import list of the TUI, pinned: what a source names of the library is shared
+/// (`SHARED`) or written down with its reason (`STILL_NAMED`), and what it reaches for in
+/// the context without a call is written down too (`STILL_REACHED`). Both lists are
+/// exact, so they cannot grow unseen, and an entry leaves when its reason does.
+#[test]
+fn the_tui_is_a_client_and_what_still_reaches_past_it_is_listed() {
+    let (mut unlisted, mut seen_named, mut seen_reached) = (Vec::new(), std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    for (file, code) in sources() {
+        for path in named(&code) {
+            if SHARED.iter().any(|entry| covered(&path, entry)) {
+                continue;
+            }
+            match STILL_NAMED.iter().position(|(f, entry, _)| *f == file && covered(&path, entry)) {
+                Some(i) => {
+                    seen_named.insert(i);
+                }
+                None => unlisted.push(format!("{file} names {path}")),
+            }
+        }
+        if file == "client.rs" {
+            continue;
+        }
+        for member in reached(&code) {
+            match STILL_REACHED.iter().position(|(f, m, _)| *f == file && *m == member) {
+                Some(i) => {
+                    seen_reached.insert(i);
+                }
+                None => unlisted.push(format!("{file} reaches ctx.{member}")),
+            }
+        }
+    }
+    let gone: Vec<String> = STILL_NAMED.iter().enumerate().filter(|(i, _)| !seen_named.contains(i)).map(|(_, (f, p, _))| format!("{f} no longer names {p}")).chain(STILL_REACHED.iter().enumerate().filter(|(i, _)| !seen_reached.contains(i)).map(|(_, (f, m, _))| format!("{f} no longer reaches ctx.{m}"))).collect();
+    assert!(unlisted.is_empty(), "not on the list of what the TUI may name (use the bus, or list it with its reason):\n{}", unlisted.join("\n"));
+    assert!(gone.is_empty(), "listed and gone (take the entry out):\n{}", gone.join("\n"));
+    assert!(STILL_NAMED.iter().chain(STILL_REACHED).all(|(_, _, why)| !why.is_empty()), "every entry says why");
+}
+
+/// The settings file has one writer, the core. No source changes or saves a `Settings`:
+/// a change is `settings_set` or `settings_profile`. The settings the binary loaded are
+/// handed to the context in one place, and a test helper changes them in one more.
+#[test]
+fn the_settings_file_has_one_writer() {
+    let writes = [".save(", ".save_into(", ".save_as(", ".set_session(", ".clear_session(", ".keep_session(", ".set_state(", ".hold_state(", ".profile_create(", ".profile_set(", ".profile_rename(", ".profile_delete(", ".outrank(", ".capture_env(", "write_atomic("];
+    let (mut found, mut handed, mut helper) = (Vec::new(), Vec::new(), Vec::new());
+    for (file, code) in sources() {
+        for w in writes {
+            if code.contains(w) {
+                found.push(format!("{file}: {w}"));
+            }
+        }
+        handed.extend(std::iter::repeat(file.clone()).take(code.matches(".set_settings(").count()));
+        helper.extend(std::iter::repeat(file.clone()).take(code.matches(".update_settings(").count()));
+        assert!(!code.contains("pub settings: Settings") && !code.contains("settings: Settings,"), "{file} keeps a copy of the settings");
+    }
+    assert!(found.is_empty(), "the TUI writes settings itself:\n{}", found.join("\n"));
+    assert_eq!((handed, helper), (vec!["mod.rs".to_string()], vec!["keymap.rs".to_string()]));
+    let keymap = sources().into_iter().find(|(f, _)| f == "keymap.rs").unwrap().1;
+    let at = keymap.find(".update_settings(").unwrap();
+    assert!(keymap[..at].rfind("#[cfg(test)]").map(|t| !keymap[t..at].contains("\n    }\n")).unwrap_or(false), "`change_settings` is for tests only");
+}
+
+/// Spec 15.2, "No second table": `keymap.rs` holds no label, tip, hint, strip name or
+/// menu name. They are in `ui::ACTIONS` and `ui::MENUS`, where every front end reads them.
+#[test]
+fn keymap_holds_no_label_tip_or_menu_string() {
+    let code = sources().into_iter().find(|(f, _)| f == "keymap.rs").unwrap().1;
+    // the string literals of the file
+    let mut literals = std::collections::BTreeSet::new();
+    let mut rest = code.as_str();
+    while let Some(open) = rest.find('"') {
+        let after = &rest[open + 1..];
+        let mut end = 0;
+        let bytes = after.as_bytes();
+        while end < bytes.len() && bytes[end] != b'"' {
+            end += 1 + (bytes[end] == b'\\') as usize;
+        }
+        literals.insert(after[..end.min(after.len())].to_string());
+        rest = &after[(end + 1).min(after.len())..];
+    }
+    assert!(literals.len() > 40, "{} literals read from keymap.rs", literals.len());
+    // (one lowercase word is left out: `seed`, `run`, `default` are also ids of the table,
+    // a value's name or an effect's, which is how this file refers to a row)
+    let a_text = |s: &&str| !s.is_empty() && !s.chars().all(|c| c.is_ascii_lowercase());
+    let mut table = std::collections::BTreeSet::new();
+    for a in tachibana::ui::ACTIONS {
+        table.extend([Some(a.label), Some(a.tip), a.hint, a.help, a.strip].into_iter().flatten().filter(a_text));
+    }
+    table.extend(tachibana::ui::MENUS);
+    assert!(table.len() > 200, "{} strings in the shared table", table.len());
+    let second: Vec<&String> = literals.iter().filter(|l| table.contains(l.as_str())).collect();
+    assert!(second.is_empty(), "keymap.rs holds strings of the shared action table: {second:?}");
+    // and it has no table of its own: no row is written out
+    for gone in ["fn default_keymap", ".named(", "fn row("] {
+        assert!(!code.contains(gone), "keymap.rs: {gone}");
+    }
+}
+
+/// The view's own words for a precision are the settings table's for "Precision".
+#[test]
+fn the_words_of_a_precision_are_the_settings_tables() {
+    let d = tachibana::settings::def(tachibana::settings::key::PRECISION).unwrap();
+    assert_eq!((QuantMode::N64.label().to_string(), QuantMode::FP32.label().to_string()), (d.show(&json!("n64-qat")), d.show(&json!("fp32"))));
 }

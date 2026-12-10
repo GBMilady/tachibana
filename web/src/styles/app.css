@@ -1,0 +1,550 @@
+/* tachibana on the web: the design system.
+   Colour comes only from the role variables of themes.css (surface, raised, sel, rule, text,
+   muted, faint, accent, focus, busy, good, warn, error, fp32, n64, dense, moe, heat1..3, bar,
+   onprimary). No hue is written in this file.
+
+   The fill rule, carried over from the terminal design. A background other than the surface
+   means one of four things and nothing else:
+     accent  the primary button, one per screen (Run, Stop, Send)
+     sel     the cursor row or item of whatever has the keyboard
+     raised  a bar or a floating surface, and the cursor row of a list without the keyboard
+     raised  a text field while it is being edited
+   Rules, not boxes: a section is a title, or a rule with a title on it. Only what floats above
+   the page (menu, balloon, dialog) has a border and a shadow.
+
+   Geometry that depends on data is a custom property set from script: --v (a bar's length,
+   0 to 1), --x and --y (where a float stands), --max-h (the room a menu has), --tail (a
+   balloon's tail), --measure (the longest output line). Nothing else is set from script. */
+
+:root {
+  --ui: "Avenir Next", "Segoe UI Variable Text", "Segoe UI", Cantarell, "Noto Sans", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+
+  /* type: four sizes, one step apart in use */
+  --t-key: 0.6875rem;   /* 11px  key caps, units */
+  --t-small: 0.75rem;   /* 12px  labels, tab info, hints */
+  --t-body: 0.8125rem;  /* 13px  everything else */
+  --t-read: 0.875rem;   /* 14px  model text: the one thing that is read, not scanned */
+
+  /* space: a 4px grid; a list row is 24px, a bar is 32px */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s6: 24px;
+  --row: 24px;
+  --bar-h: 32px;        /* the height of a bar; `--bar` itself is a colour role (the filled part of a meter) */
+  --gutter: 20px;       /* the caret column: holds the focus caret of a title or a cursor row */
+
+  --pick: 320px;
+  --inspect: 344px;
+  --measure: 100ch;     /* the "Longest output line" setting */
+
+  --hover: color-mix(in srgb, var(--raised) 60%, var(--surface));
+  --float-edge: color-mix(in srgb, var(--muted) 55%, var(--raised));
+  --float-shadow: 0 14px 36px -10px color-mix(in srgb, black 62%, transparent);
+  --quick: 90ms;
+}
+
+html { font-size: 16px; }
+html, body, #app { height: 100%; margin: 0; }
+body {
+  background: var(--surface); color: var(--text);
+  font: 400 var(--t-body)/var(--row) var(--ui);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+* { box-sizing: border-box; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: left; }
+h1, h2, h3, p, ul, ol, dl, dd, pre, figure { margin: 0; padding: 0; font: inherit; }
+ul, ol { list-style: none; }
+table { border-collapse: collapse; }
+::selection { background: var(--sel); color: var(--text); }
+
+.mono, .num, kbd, code { font-family: var(--mono); }
+kbd { font-size: var(--t-key); color: var(--faint); }
+.num { text-align: right; white-space: nowrap; }
+.muted { color: var(--muted); }
+.faint { color: var(--faint); }
+.fp32 { color: var(--fp32); }
+.n64 { color: var(--n64); }
+.good { color: var(--good); }
+.warn { color: var(--warn); }
+.error { color: var(--error); }
+.dense { color: var(--dense); }
+.moe { color: var(--moe); }
+.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.spacer { flex: 1 1 auto; }
+[hidden] { display: none !important; }
+
+/* Keyboard focus is always visible, and never by colour alone: the focused pane's title gets
+   the caret, and a focused control gets this outline. */
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+/* ------------------------------------------------------------------ the frame of the app */
+
+.app {
+  height: 100%;
+  display: grid;
+  grid-template-rows: var(--bar-h) auto minmax(0, 1fr) var(--bar-h) 26px;
+}
+
+/* menu bar: lamp, wordmark, the menus, then the one filled control, then its live readout */
+.menubar {
+  display: flex; align-items: center; gap: var(--s1);
+  padding: 0 var(--s3) 0 var(--s2);
+  background: var(--raised);
+  min-width: 0;
+}
+.lamp { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); margin: 0 var(--s2) 0 var(--s1); flex: none; }
+.lamp[data-on="true"] { background: var(--busy); animation: lamp 1s steps(2, jump-none) infinite; }
+@keyframes lamp { 50% { opacity: 0.35; } }
+.wordmark { font-weight: 700; letter-spacing: 0.08em; color: var(--accent); margin-right: var(--s1); }
+.wordmark-sub { color: var(--text); margin-right: var(--s3); }
+.menus { display: flex; align-items: stretch; height: 100%; }
+.menu-name {
+  padding: 0 10px; height: 100%; display: flex; align-items: center; color: var(--text);
+}
+.menu-name:hover { background: var(--hover); }
+.menu-name[aria-expanded="true"] { background: var(--sel); }
+.menu-fold { display: none; }
+
+.primary {
+  margin-left: var(--s3);
+  height: 24px; padding: 0 14px 0 10px;
+  background: var(--accent); color: var(--onprimary);
+  font-weight: 700; border-radius: 2px;
+  display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap;
+}
+.primary:hover { background: color-mix(in srgb, var(--accent) 86%, var(--text)); }
+.primary:disabled { background: var(--raised); color: var(--faint); cursor: default; box-shadow: inset 0 0 0 1px var(--rule); }
+.primary .glyph { font-family: var(--mono); font-size: var(--t-small); }
+.readout { margin-left: var(--s3); color: var(--muted); font-size: var(--t-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.readout b { color: var(--text); font-weight: 400; font-family: var(--mono); }
+
+/* tabs: the digit is the key, the second line reports the view, the heavy rule marks the one
+   in front. The rule under the tabs is also the top edge of the body. */
+.tabs {
+  display: flex; align-items: stretch;
+  border-bottom: 1px solid var(--rule);
+  padding-left: var(--s2);
+  min-width: 0;
+}
+.tab {
+  position: relative;
+  padding: 5px var(--s4) 6px var(--s3);
+  min-width: 112px;
+  color: var(--muted);
+  display: grid; grid-template-columns: auto 1fr; column-gap: 6px;
+  line-height: 18px;
+}
+.tab .digit { font-family: var(--mono); font-size: var(--t-small); color: var(--faint); }
+.tab .name { white-space: nowrap; }
+.tab .info {
+  grid-column: 2; font-size: var(--t-small); line-height: 16px; color: var(--faint); white-space: nowrap;
+}
+.tab .info[data-busy="true"]::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--busy); margin-right: 5px; vertical-align: 1px;
+}
+.tab:hover { color: var(--text); }
+.tab[aria-selected="true"], .tab[aria-pressed="true"] { color: var(--text); font-weight: 600; }
+.tab[aria-selected="true"] .info, .tab[aria-pressed="true"] .info { color: var(--muted); font-weight: 400; }
+.tab[aria-selected="true"]::after, .tab[aria-pressed="true"]::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -2px; height: 3px; background: var(--accent);
+}
+.memory {
+  margin-left: auto; padding: 5px var(--s3) 6px var(--s4); text-align: right;
+  line-height: 18px; color: var(--muted); white-space: nowrap;
+}
+.memory .info { display: block; font-size: var(--t-small); line-height: 16px; font-family: var(--mono); color: var(--text); }
+.memory .info .policy { font-family: var(--ui); color: var(--muted); margin-right: var(--s2); }
+.memory:hover { background: var(--hover); }
+
+/* body: pick / work / inspect. A column is separated from the next by a rule, never boxed. */
+.body { display: grid; grid-template-columns: var(--pick) minmax(0, 1fr); min-height: 0; position: relative; }
+/* a column that is the whole body (a view of one column) */
+.col.whole { grid-column: 1 / -1; }
+.col { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.col + .col { border-left: 1px solid var(--rule); }
+.col.inspect { display: none; }
+
+/* strip: the view's adjustable values and file-level actions */
+.strip {
+  display: flex; align-items: center; gap: var(--s1);
+  padding: 0 var(--s2);
+  background: var(--raised);
+  border-top: 1px solid var(--rule);
+  min-width: 0; overflow: hidden; white-space: nowrap;
+}
+.strip .note { margin-left: auto; color: var(--muted); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; padding-left: var(--s4); }
+.strip .note .mono { color: var(--text); }
+
+/* status: the message at the left, the keys of the focused pane at the right */
+.status {
+  display: flex; align-items: center; gap: var(--s4);
+  padding: 0 var(--s3);
+  background: var(--raised);
+  font-size: var(--t-small);
+  min-width: 0; white-space: nowrap;
+}
+.status .message { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; color: var(--text); }
+.status .message[data-kind="warn"] { color: var(--warn); font-weight: 600; }
+.status .message[data-kind="error"] { color: var(--error); font-weight: 600; }
+/* the message is read first: where both do not fit, the keys give way */
+.hints { display: flex; gap: var(--s4); flex: 0 1000 auto; margin-left: auto; min-width: 0; overflow: hidden; }
+.hint { flex: none; }
+.hint { color: var(--muted); }
+.hint kbd { color: var(--text); margin-right: 5px; font-size: var(--t-key); }
+.hint:hover { color: var(--text); }
+
+/* ----------------------------------------------------------------------------- sections */
+
+/* A pane is a focusable region of a view. Tab walks the panes in the order of the terminal
+   app. The pane that has the keyboard shows the caret in its title and fills its cursor row. */
+.pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.pane.grow { flex: 1 1 0; }
+.pane:focus-visible { outline: none; }
+
+/* title at the top of a column */
+.title {
+  display: flex; align-items: baseline; gap: var(--s3);
+  height: 28px; line-height: 28px; flex: none;
+  padding: 0 var(--s3) 0 0; white-space: nowrap; min-width: 0;
+}
+.title::before, .ruled::before {
+  content: ""; width: var(--gutter); flex: none; text-align: center;
+  font-family: var(--mono); font-size: var(--t-small); color: var(--focus);
+}
+.pane:focus .title::before, .pane:focus-within > .title::before,
+.pane:focus .ruled::before, .pane:focus-within > .ruled::before { content: "\25B8"; }
+.title .name, .ruled .name { font-weight: 600; }
+.pane:focus .name, .pane:focus-within > .title .name, .pane:focus-within > .ruled .name { color: var(--focus); }
+.title .meta, .ruled .meta { color: var(--muted); }
+.title .actions { margin-left: auto; display: flex; gap: var(--s1); }
+
+/* a rule with a title on it: for a section that stands below another */
+.ruled {
+  display: flex; align-items: center; gap: var(--s3);
+  height: 26px; flex: none; white-space: nowrap; min-width: 0; padding-right: var(--s3);
+}
+.ruled::after { content: ""; flex: 1 1 auto; height: 1px; background: var(--rule); min-width: var(--s4); order: 5; }
+.ruled .tail { order: 6; color: var(--muted); font-size: var(--t-small); }
+
+.scroll { overflow: auto; min-height: 0; flex: 1 1 auto; scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
+.pad { padding: 0 var(--s3) var(--s2) var(--gutter); }
+.empty { color: var(--muted); padding: var(--s2) var(--s3) var(--s2) var(--gutter); }
+
+/* ------------------------------------------------------------------------- controls */
+
+/* text button: no fill, no bracket, no key cap: its key is in its balloon */
+.btn { padding: 0 var(--s2); height: 24px; display: inline-flex; align-items: center; gap: 6px; border-radius: 2px; color: var(--text); white-space: nowrap; flex: none; }
+.btn:hover { background: var(--hover); }
+.btn:disabled { color: var(--faint); cursor: default; background: none; }
+.btn.is-on { color: var(--good); }
+/* shown only where the pick column is folded away (below 700px) */
+.btn.when-fold { display: none; }
+
+/* toggle and stepper share one shape: "name value". Arrows appear on hover or focus. */
+.ctl { display: inline-flex; align-items: center; height: 24px; padding: 0 var(--s2); gap: 6px; border-radius: 2px; flex: none; white-space: nowrap; }
+.ctl .k { color: var(--muted); }
+.ctl .v { font-family: var(--mono); color: var(--text); }
+.ctl .unit { color: var(--muted); }
+.ctl[aria-checked="false"] .v { color: var(--muted); }
+.ctl:hover, .ctl:focus-within { background: var(--hover); }
+.ctl .step { width: 14px; height: 24px; display: none; align-items: center; justify-content: center; color: var(--muted); font-family: var(--mono); font-size: var(--t-small); }
+.ctl .step:hover { color: var(--text); }
+.ctl .step:disabled { color: var(--faint); cursor: default; }
+.ctl:hover .step, .ctl:focus-within .step { display: inline-flex; }
+.ctl:hover .v, .ctl:focus-within .v { margin: 0 -2px; }
+
+/* chip: a value with its name, a slot, a badge. Never filled. */
+.chip { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+.badge { font-size: var(--t-small); font-weight: 600; letter-spacing: 0.02em; white-space: nowrap; }
+
+/* text field: text on raised while it is edited */
+.field {
+  width: 100%; border: 0; background: transparent; color: var(--text); padding: 2px var(--s2); border-radius: 2px;
+  font-family: var(--mono); font-size: var(--t-body); line-height: 20px; resize: none; caret-color: var(--focus);
+}
+.field::placeholder { color: var(--faint); }
+.field:focus { background: var(--raised); outline: none; }
+.field.ui { font-family: var(--ui); }
+
+/* --------------------------------------------------------------------------- lists */
+
+.list { display: block; }
+.item {
+  display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr) auto;
+  min-height: var(--row); align-items: baseline; padding-right: var(--s3); cursor: default;
+}
+.item::before { content: ""; text-align: center; font-family: var(--mono); font-size: var(--t-small); color: var(--focus); }
+.item:hover { background: var(--hover); }
+.item[aria-selected="true"] { background: var(--raised); }
+.pane:focus .item[aria-selected="true"], .pane:focus-within .item[aria-selected="true"] { background: var(--sel); }
+.pane:focus .item[aria-selected="true"]::before, .pane:focus-within .item[aria-selected="true"]::before { content: "\25B8"; }
+.item .line2 { grid-column: 2 / -1; color: var(--muted); font-size: var(--t-small); font-family: var(--mono); line-height: 18px; padding-bottom: 4px; display: flex; gap: var(--s3); white-space: nowrap; overflow: hidden; }
+.item .line2 > * { flex: none; }
+.item .line2 b { font-weight: 400; color: var(--text); }
+.item[aria-disabled="true"] { color: var(--faint); }
+.group-name { padding-left: var(--gutter); color: var(--muted); height: var(--row); display: flex; align-items: center; }
+.item.indent { grid-template-columns: calc(var(--gutter) + 10px) minmax(0, 1fr) auto; }
+
+/* definition rows: label and value, used by Detail, State, the inspector, summaries */
+.rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--s4); padding: 0 var(--s3) var(--s2) var(--gutter); }
+.rows dt { color: var(--muted); white-space: nowrap; }
+.rows dd { min-width: 0; overflow-wrap: anywhere; }
+.rows dd.mono { font-size: var(--t-small); }
+.rows .wide { grid-column: 1 / -1; }
+
+/* table: header muted, sorted column bold with its mark, numbers right aligned */
+.table { width: 100%; font-size: var(--t-body); }
+.table th { text-align: left; font-weight: 400; color: var(--muted); height: var(--row); padding: 0 var(--s3); white-space: nowrap; position: sticky; top: 0; background: var(--surface); z-index: 1; cursor: default; }
+.table th.num, .table td.num { text-align: right; font-family: var(--mono); }
+.table th[aria-sort] { color: var(--text); font-weight: 600; }
+.table th[aria-sort="ascending"]::after { content: " \25B4"; font-family: var(--mono); }
+.table th[aria-sort="descending"]::after { content: " \25BE"; font-family: var(--mono); }
+.table td { height: var(--row); padding: 0 var(--s3); white-space: nowrap; }
+.table td:first-child, .table th:first-child { padding-left: var(--gutter); position: relative; }
+.table tbody tr:hover { background: var(--hover); }
+.table tr[aria-selected="true"] { background: var(--raised); }
+.pane:focus .table tr[aria-selected="true"], .pane:focus-within .table tr[aria-selected="true"] { background: var(--sel); }
+.pane:focus .table tr[aria-selected="true"] td:first-child::before,
+.pane:focus-within .table tr[aria-selected="true"] td:first-child::before {
+  content: "\25B8"; position: absolute; left: 0; width: var(--gutter); text-align: center; font-family: var(--mono); font-size: var(--t-small); color: var(--focus);
+}
+.table .group-edge { border-left: 1px solid var(--rule); }
+
+/* bar: the filled part in the bar role, the rest is a rule. The length is the custom property
+   --v (0 to 1), set from script through the style object, never in markup. */
+.meter { display: grid; grid-template-columns: max-content minmax(40px, 1fr) max-content; align-items: center; column-gap: var(--s3); min-height: var(--row); }
+.meter .track { height: 8px; background: linear-gradient(to right, var(--bar) calc(var(--v, 0) * 100%), var(--rule) 0); }
+.meter .val { font-family: var(--mono); }
+.meter[data-tone="n64"] .track { background: linear-gradient(to right, var(--n64) calc(var(--v, 0) * 100%), var(--rule) 0); }
+
+/* -------------------------------------------------------------------- model text and heat */
+
+.output {
+  font-family: var(--mono); font-size: var(--t-read); line-height: 1.6;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  max-width: var(--measure);
+  padding: var(--s1) var(--s3) var(--s3) var(--gutter);
+}
+.output .prefix { color: var(--muted); }
+.output .placeholder { font-family: var(--ui); font-size: var(--t-body); color: var(--muted); }
+.output .special { color: var(--faint); }
+.output .marker { font-weight: 700; color: var(--text); }
+.output .cursor { display: inline-block; width: 0.55em; height: 1.05em; vertical-align: -0.15em; background: var(--busy); animation: lamp 0.8s steps(2, jump-none) infinite; }
+/* log-probability, when "Colour tokens by log-prob" is on: p above 0.5 is plain text */
+[data-heat="on"] .h1 { color: var(--heat1); }
+[data-heat="on"] .h2 { color: var(--heat2); }
+[data-heat="on"] .h3 { color: var(--heat3); }
+.legend { display: inline-flex; gap: var(--s3); font-family: var(--mono); font-size: var(--t-small); }
+.legend .h0 { color: var(--text); } .legend .h1 { color: var(--heat1); } .legend .h2 { color: var(--heat2); } .legend .h3 { color: var(--heat3); }
+/* without colour every step has a twin that survives */
+[data-depth="none"][data-heat="on"] .h1, [data-depth="none"] .legend .h1 { text-decoration: underline; }
+[data-depth="none"][data-heat="on"] .h2, [data-depth="none"] .legend .h2 { text-decoration: underline; font-weight: 700; }
+[data-depth="none"][data-heat="on"] .h3, [data-depth="none"] .legend .h3 { background: var(--text); color: var(--surface); }
+
+.statsrow { display: flex; flex-wrap: wrap; gap: 0 var(--s6); padding: 2px var(--s3) 2px var(--gutter); color: var(--muted); font-size: var(--t-small); flex: none; }
+.statsrow b { font-weight: 400; color: var(--text); font-family: var(--mono); }
+.statsrow .n64 b { color: var(--n64); }
+
+/* --------------------------------------------------------- what floats: menu, balloon, dialog */
+
+.layer { position: fixed; inset: 0; pointer-events: none; z-index: 20; }
+.layer > * { pointer-events: auto; }
+.float { background: var(--raised); border: 1px solid var(--float-edge); box-shadow: var(--float-shadow); border-radius: 2px; }
+
+.menu { position: absolute; left: var(--x, 0); top: var(--y, 0); max-height: var(--max-h, none); overflow: auto; min-width: 340px; max-width: min(520px, calc(100vw - 16px)); padding: var(--s1) 0 0; animation: drop var(--quick) ease-out; }
+/* a float is never drawn transparent: it only settles into place */
+@keyframes drop { from { transform: translateY(-3px); } }
+.menu-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: var(--s4); align-items: baseline; width: 100%; min-height: var(--row); padding: 0 var(--s3); }
+.menu-entry .value { font-family: var(--mono); color: var(--muted); }
+.menu-entry .keys { font-family: var(--mono); font-size: var(--t-key); color: var(--faint); min-width: 44px; text-align: right; }
+.menu-entry[data-active="true"] { background: var(--sel); }
+.menu-entry[aria-disabled="true"] { color: var(--faint); cursor: default; }
+.menu-entry[aria-disabled="true"] .value { color: var(--faint); }
+.menu-entry[aria-checked="true"] .label::before { content: "\25CF  "; font-family: var(--mono); font-size: var(--t-key); color: var(--accent); }
+.menu-sep { height: 1px; background: var(--rule); margin: var(--s1) 0; }
+.menu-foot { border-top: 1px solid var(--rule); margin-top: var(--s1); padding: var(--s2) var(--s3); color: var(--muted); font-size: var(--t-small); line-height: 18px; min-height: 52px; }
+
+.balloon { position: absolute; left: var(--x, 0); top: var(--y, 0); width: max-content; max-width: min(460px, calc(100vw - 16px)); padding: var(--s2) var(--s3) var(--s3); font-size: var(--t-small); line-height: 18px; animation: drop var(--quick) ease-out; }
+.balloon h3 { font-size: var(--t-body); font-weight: 600; line-height: 22px; }
+.balloon p { color: var(--text); max-width: 62ch; }
+.balloon dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--s3); margin-top: var(--s2); }
+.balloon dt { color: var(--muted); }
+.balloon dd { color: var(--text); }
+.balloon::before { content: ""; position: absolute; left: var(--tail, 18px); width: 8px; height: 8px; background: var(--raised); border: 1px solid var(--float-edge); transform: rotate(45deg); }
+.balloon[data-side="below"]::before { top: -5px; border-right: 0; border-bottom: 0; }
+.balloon[data-side="above"]::before { bottom: -5px; border-left: 0; border-top: 0; }
+
+.scrim { position: absolute; inset: 0; background: color-mix(in srgb, var(--surface) 55%, transparent); }
+.dialog { position: absolute; left: 50%; top: 14%; transform: translateX(-50%); width: min(640px, calc(100vw - 32px)); max-height: 76vh; display: flex; flex-direction: column; }
+.dialog.wide { width: min(880px, calc(100vw - 32px)); }
+.dialog > header { display: flex; align-items: center; height: var(--bar-h); padding: 0 var(--s4); border-bottom: 1px solid var(--rule); font-weight: 600; flex: none; }
+.dialog > header .meta { font-weight: 400; color: var(--muted); margin-left: var(--s3); }
+.dialog .lead { padding: var(--s3) var(--s4) 0; font-weight: 600; }
+.dialog .lead.error::before { content: "\00D7  "; }
+.dialog .text { padding: var(--s2) var(--s4) var(--s3); color: var(--muted); max-width: 72ch; }
+.dialog .body-scroll { overflow: auto; min-height: 0; }
+.dialog .choices { border-top: 1px solid var(--rule); padding: var(--s1) 0; flex: none; }
+.choice { display: grid; grid-template-columns: 44px minmax(0, 1fr); width: 100%; min-height: 26px; align-items: baseline; padding: 0 var(--s4); }
+.choice kbd { color: var(--muted); }
+.choice[data-active="true"] { background: var(--sel); }
+.choice:hover { background: var(--hover); }
+.choice[data-active="true"]:hover { background: var(--sel); }
+
+/* ------------------------------------------------------------------- the three column modes */
+
+/* wide: a third column. The strip's sampling values move into the inspector as labelled rows
+   and the strip keeps the view's actions. */
+@media (min-width: 1440px) {
+  .body[data-inspect="true"] { grid-template-columns: var(--pick) minmax(0, 1fr) var(--inspect); }
+  .body[data-inspect="true"] .col.inspect { display: flex; }
+  .strip .when-narrow { display: none; }
+  :root { --pick: 400px; }
+}
+@media (max-width: 1439px) {
+  .strip .when-wide { display: none; }
+}
+/* medium is the default above. narrow: a slimmer pick column, short forms on the strip, and a
+   view's second side column becomes a panel opened from its title or with Tab. */
+@media (max-width: 899px) {
+  :root { --pick: 248px; }
+  .ctl .long { display: none; }
+  .wordmark-sub { display: none; }
+  .memory .policy { display: none; }
+  .tab { min-width: 0; padding-right: var(--s3); }
+  .hints .hint.low { display: none; }
+  .side-popup { position: absolute; top: 0; bottom: 0; left: 0; width: min(320px, 86%); z-index: 5; background: var(--surface); border-right: 1px solid var(--float-edge); box-shadow: var(--float-shadow); }
+  .side-popup:not([data-open="true"]) { display: none; }
+}
+@media (max-width: 699px) {
+  .menus { display: none; }
+  .menu-fold { display: flex; }
+  .readout { display: none; }
+  .tab .info { display: none; }
+  .memory { display: none; }
+  .body { grid-template-columns: minmax(0, 1fr); }
+  .btn.when-fold { display: inline-flex; }
+  .body > .col.pick { display: none; }
+  .body > .col.pick[data-open="true"] { display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: min(320px, 86%); background: var(--surface); border-right: 1px solid var(--float-edge); box-shadow: var(--float-shadow); }
+}
+/* short windows give the tab info line back to the view, as the terminal does below 30 rows */
+@media (max-height: 560px) {
+  .tab .info, .memory .info { display: none; }
+}
+
+/* density: compact removes the tab info line everywhere; roomy opens the rows */
+[data-density="compact"] .tab .info, [data-density="compact"] .memory .info { display: none; }
+[data-density="roomy"] { --row: 28px; --bar-h: 36px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lamp[data-on="true"], .output .cursor { animation: none; }
+  .menu, .balloon { animation: none; }
+}
+@media (forced-colors: active) {
+  .primary { border: 1px solid ButtonText; }
+  .item[aria-selected="true"], .menu-entry[data-active="true"], .choice[data-active="true"] { outline: 1px solid Highlight; outline-offset: -1px; }
+  .tab[aria-selected="true"]::after { background: Highlight; }
+}
+
+/* ----------------------------------------------- shared by the views (from the prototype's views.css) */
+
+/* the pick column's detail, and the key reference */
+.detail-pane { max-height: 46%; }
+.keyref { padding-top: var(--s2); }
+.keyref dt.head { color: var(--text); font-weight: 600; padding-top: var(--s2); }
+
+/* a control as a labelled row of the inspector */
+.inspect-rows { display: flex; flex-direction: column; padding: 0 var(--s2) var(--s2) calc(var(--gutter) - var(--s2)); }
+.ctl.wide-row { display: flex; width: 100%; }
+.ctl.wide-row .k { flex: 1 1 auto; color: var(--text); }
+.ctl.wide-row .step { display: inline-flex; visibility: hidden; }
+.ctl.wide-row:hover .step, .ctl.wide-row:focus-within .step { visibility: visible; }
+
+/* the first header cell of a table stays with its row when the table scrolls */
+.table th:first-child { position: sticky; }
+
+/* what only shows when a column has become a panel */
+.only-narrow, .only-tiny { display: none; }
+
+/* A rule inside a pane: it heads a part of the pane, it is not the pane's title, so it takes
+   neither the focus caret nor the focus colour. */
+.pane .ruled.sub::before { content: ""; }
+.pane .ruled.sub .name, .pane .ruled.fold .name { color: var(--text); }
+/* a rule that folds its part: the caret column holds the fold mark, which is the state */
+.pane .ruled.fold { width: 100%; }
+.pane .ruled.fold::before { content: "\25BE"; color: var(--muted); }
+.pane .ruled.fold[aria-expanded="false"]::before { content: "\25B8"; }
+.ruled.fold:hover { background: var(--hover); }
+.ruled .tail.actions { display: flex; gap: var(--s1); font-size: var(--t-body); }
+
+/* the current one of a pair of text buttons is the heavy one */
+.btn[aria-pressed="true"] { font-weight: 700; }
+.btn[aria-pressed="false"] { color: var(--muted); }
+.btn.small { height: 20px; padding: 0 6px; }
+
+/* a value with its arrows, on the cursor row of a form */
+.stepper { display: inline-flex; align-items: baseline; }
+.arrow { width: 16px; text-align: center; color: var(--muted); font-family: var(--mono); font-size: var(--t-small); }
+.arrow:hover { color: var(--text); }
+
+/* a form row: caret column, name, value, then what the view adds */
+.item.prop { cursor: default; }
+.item.prop > * { min-width: 0; padding-right: var(--s4); }
+.item.prop > :last-child { padding-right: 0; }
+.item.prop .value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: -16px; padding-left: 16px; }
+.item.prop .value .field { padding: 0 var(--s1); margin: 0 calc(-1 * var(--s1)); line-height: var(--row); }
+.item.prop .after { color: var(--faint); margin-left: var(--s3); }
+
+/* in a dialog: a labelled field, and a list of name and figure. A field on a floating
+   surface shows the page surface, since the float is already the raised colour. */
+.dialog .field, .dialog .field:focus { background: var(--surface); }
+.dialog .output { max-width: none; }
+.ask { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: var(--s2) var(--s3); padding: var(--s2) var(--s4) var(--s3); }
+.sized { display: grid; grid-template-columns: minmax(0, 1fr) max-content; column-gap: var(--s6); padding: 0 var(--s4) var(--s3) calc(var(--s4) + var(--s3)); }
+.sized dt { font-family: var(--mono); }
+
+.strip .lead { order: -1; }
+.strip .ctl.lead:hover { background: none; }
+[data-hints="off"] .hints { display: none; }
+
+@media (max-width: 899px) {
+  .btn.only-narrow { display: inline-flex; }
+  .title.only-narrow { display: flex; }
+  .side-popup + .col { border-left: 0; }
+  .side-popup.at-right { left: auto; right: 0; border-right: 0; border-left: 1px solid var(--float-edge); }
+}
+@media (max-width: 699px) {
+  .btn.only-tiny { display: inline-flex; }
+}
+
+/* glyphs: `display.glyphs: ascii` swaps the marks the stylesheet draws for plain ones */
+[data-glyphs="ascii"] .pane:focus .title::before, [data-glyphs="ascii"] .pane:focus-within > .title::before,
+[data-glyphs="ascii"] .pane:focus .ruled::before, [data-glyphs="ascii"] .pane:focus-within > .ruled::before,
+[data-glyphs="ascii"] .pane:focus .item[aria-selected="true"]::before, [data-glyphs="ascii"] .pane:focus-within .item[aria-selected="true"]::before,
+[data-glyphs="ascii"] .pane:focus .table tr[aria-selected="true"] td:first-child::before,
+[data-glyphs="ascii"] .pane:focus-within .table tr[aria-selected="true"] td:first-child::before,
+[data-glyphs="ascii"] .pane .ruled.fold[aria-expanded="false"]::before { content: ">"; }
+[data-glyphs="ascii"] .pane .ruled.fold::before { content: "v"; }
+[data-glyphs="ascii"] .menu-entry[aria-checked="true"] .label::before { content: "*  "; }
+[data-glyphs="ascii"] .dialog .lead.error::before { content: "x  "; }
+[data-glyphs="ascii"] .table th[aria-sort="ascending"]::after { content: " ^"; }
+[data-glyphs="ascii"] .table th[aria-sort="descending"]::after { content: " v"; }
+
+/* The self-test's report (`selftest/index.ts`): a list at the foot of the page. */
+pre.selftest-report {
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 1000;
+  max-height: 40vh;
+  margin: 0;
+  padding: 8px 12px;
+  overflow: auto;
+  background: var(--raised);
+  color: var(--text);
+  border-top: 1px solid var(--rule);
+  font: inherit;
+  white-space: pre-wrap;
+}

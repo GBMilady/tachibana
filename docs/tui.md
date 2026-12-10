@@ -282,9 +282,10 @@ The folded bar at 72 columns, after `F1`:
 ```
 <!-- /snapshot:frame-menu-folded -->
 
-The menus and the keys below are generated from the action table in `src/tui/keymap.rs`,
-which is also what the app draws its menus, its strip, its balloons and its key reference
-from: a key or a label cannot be in one place and different in another.
+The menus and the keys below are generated from the action table in `src/ui.rs`, which is
+also what the app draws its menus, its strip, its balloons and its key reference from, and
+what the web UI draws its own from: a key or a label cannot be in one place and different
+in another.
 
 <!-- snapshot:menus -->
 ### Model
@@ -437,7 +438,8 @@ The fourth menu has the name of the view in front.
 |---|---|---|---|
 | Memory guard until exit | `Ctrl-G` | every view | What a load, session or job that does not fit in free memory meets until this app exits: default follows Settings, Memory guard; off checks nothing; enforce refuses. A click on the memory readout steps it too. |
 | Resources… |  | every view | Opens the Lab on this operation. |
-| one entry per group of operations: Operations, Eval suite, Precision, Bulk and distill, Model diff and watch, Chat lab, RL, Corpus, Trace, Steer, Latent, Adapters, Other tools, Memory governor, Settings |  | every view | Opens the Lab on the operations of that group. |
+| Open in a browser |  | every view | Starts the web page of this app, on this machine only, and opens it in a browser: a second window on the same models, runs, jobs and settings. The address is on the status line and opens once; choose this again for another. Leaving the app stops the page. |
+| one entry per group of operations: Operations, Eval suite, Precision, Bulk and distill, Model diff and watch, Chat lab, RL, Corpus, Trace, Steer, Latent, Adapters, Other tools, Memory governor, Settings, Runs, Front end |  | every view | Opens the Lab on the operations of that group. |
 
 ### Help
 
@@ -637,6 +639,7 @@ Opened from the playground it lists:
 | `F5` | playground: F5 / F6 (g / b, or the marks beside the output's title) flag the generation good / bad |
 | `F8` | F8 exports the flag ledger to \<ledger>/export: SimPO pairs, rejected, weighted / plain SFT, sessions |
 | `Ctrl-G` | Ctrl-G (or a click on the memory readout): the memory guard until exit, default → off → enforce |
+|  | Tools, Open in a browser: this app as a page in a browser on this machine (the address is on the status line and opens once; leaving the app stops the page) |
 | `?` | ? explains what has the focus (F9 from anywhere, also while typing); ? again opens this key reference |
 | `Ctrl-C` | Ctrl-C quits |
 | `a` | State panel: a adds a memory (kind:key=value) · d deletes · p pins |
@@ -939,8 +942,10 @@ values, over the built-in prompts and the files added.
   bars at the right (expert load, ReLU² active by layer). From 160 columns it stands
   beside the table. `PgUp` / `PgDn` and the wheel scroll it.
 - **Files** are on the strip: `f` (or `add file`) adds a `.txt` or `.jsonl` prompt file,
-  `x` clears them. The report is written to the reports directory
-  (`<root>/reports` unless Settings, Paths says otherwise) and named on the strip.
+  `x` clears them. The suite runs as the `eval` operation's job, so its report is what
+  that operation writes for every front end: a folder named after the job in the reports
+  directory (`<root>/reports` unless Settings, Paths says otherwise) with `report.md`,
+  `result.json` and `status.json`. The strip names it.
 - The view opens with the table focused. Model actions (`Space`, the Model menu, a right
   click on a row) act on the model of the cursor row.
 - The suite keeps running when another view is in front; the Eval tab shows its progress.
@@ -1120,9 +1125,9 @@ endorsed them. Copland, Night, Silver, Classic, Minimal, Cyberpunk, Ocean and Re
 original to tachibana.
 
 `tools/themes.json` holds every theme's values (a 24-bit colour and a 256-colour index
-per role) with its source and licence; `tools/gen_themes.py` writes the tables of
-`src/tui/theme.rs` from it, and the theme tests hold every theme to the same contrast and
-distinctness checks.
+per role) with its source and licence; `tools/gen_themes.py` writes the table of
+`src/themes.rs` from it, which the terminal and the web UI both read, and the theme tests
+hold every theme to the same contrast and distinctness checks.
 
 ## Colour depth, `NO_COLOR` and characters
 

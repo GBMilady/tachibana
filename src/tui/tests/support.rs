@@ -10,14 +10,15 @@ pub(super) use crate::tui::*;
 pub(super) use ratatui::backend::TestBackend;
 pub(super) use ratatui::Terminal;
 pub(super) use crate::tui::chat_view::Field;
-pub(super) use tachibana::agent::{FLAG_MODEL, FLAG_PINNED, MOODS};
+pub(super) use crate::tui::playground::TokenStat;
+pub(super) use tachibana::agent::MOODS;
 pub(super) use tachibana::chat::{CardMode, KvMode, Stop};
 pub(super) use crate::tui::mouse::{Hit, InputBox, Scroll, Tip};
 pub(super) use crate::tui::theme::Role;
 pub(super) use crate::tui::widgets::StripItem;
 pub(super) use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 pub(super) use crate::tui::arena::Slot;
-pub(super) use crate::tui::keymap::{Action, Special, ALL as ALL_VIEWS, ANY as ANY_FOCUS};
+pub(super) use crate::tui::keymap::{Action, Special};
 pub(super) use crate::tui::mouse::{EvalCol, SlotPart};
 pub(super) use crate::tui::flag_view::{Mark, R_CANCEL, R_CORRECTED, R_LABEL, R_LEDGER, R_SCOPE, R_TAGS};
 pub(super) use tachibana::flag::{self, Label, Ledger, Scope};
@@ -27,6 +28,94 @@ pub(super) use crate::tui::mouse::LabHit;
 pub(super) use tachibana::ops::{self, JobCtl};
 pub(super) use tachibana::resources::{FixedProbe, GovernorConfig};
 pub(super) use serde_json::{json, Value};
+// what the tests reached through the shell's own imports while the shell had workers
+pub(super) use std::sync::atomic::Ordering;
+pub(super) use tachibana::eval::VariantResult;
+pub(super) use tachibana::resources::{Overrides, Policy, SessionScope};
+
+// ---- the directories a test makes ------------------------------------------------------------
+
+/// The directories one test made, or named for an app to write to, under the system's
+/// temporary directory. Dropping the list removes every one of them with what it holds.
+struct Scratch(Vec<PathBuf>);
+
+/// Whether a directory may be removed as a test's own: it lies directly in the system's
+/// temporary directory and carries this crate's name. Nothing else is ever removed
+/// (an app built on a models root starts with its reports under that root).
+fn is_scratch(dir: &std::path::Path) -> bool {
+    dir.parent() == Some(std::env::temp_dir().as_path()) && dir.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with("tachibana-")).unwrap_or(false)
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for dir in self.0.drain(..).filter(|d| is_scratch(d)) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+thread_local! {
+    /// The list of the test that runs on this thread. The harness runs every test on a
+    /// thread of its own and waits for that thread, so the list is dropped when the test
+    /// has ended, whether it passed or failed, and after everything the test held (its
+    /// apps) is gone.
+    static SCRATCH: std::cell::RefCell<Scratch> = const { std::cell::RefCell::new(Scratch(Vec::new())) };
+}
+
+/// Makes `dir` this test's own: it is removed when the test ends, also when it fails. A
+/// directory that was never made, or that the test removed itself, costs nothing. Returns
+/// `dir`.
+pub(in crate::tui) fn scratch(dir: PathBuf) -> PathBuf {
+    assert!(is_scratch(&dir), "{} is not a test's directory: tachibana-.. in the system's temporary directory", dir.display());
+    // (a thread that is already ending has no list left: such a directory stays)
+    let _ = SCRATCH.try_with(|list| list.borrow_mut().0.push(dir.clone()));
+    dir
+}
+
+/// An app built for a test, with the two places it writes to by itself made the test's
+/// own: its flag ledger (`FlagUi::new` names one under the temporary directory for every
+/// test app) and its reports.
+pub(in crate::tui) fn owned(a: App) -> App {
+    for dir in [&a.flag.dir, &a.report_dir] {
+        if is_scratch(dir) {
+            scratch(dir.clone());
+        }
+    }
+    a
+}
+
+/// The guard itself, on threads that stand for a test each: what a test made is gone when
+/// its thread has ended, whether the test passed or failed, and only a test's directory
+/// can be made one.
+#[test]
+fn what_a_test_made_under_the_temporary_directory_goes_when_it_ends_also_when_it_fails() {
+    for fails in [false, true] {
+        let (tell, told) = std::sync::mpsc::channel();
+        let test = std::thread::spawn(move || {
+            let made = lab_tmp("guard");
+            std::fs::create_dir_all(made.join("deep")).unwrap();
+            std::fs::write(made.join("deep").join("left.txt"), "x").unwrap();
+            // (named for an app to write to, and never made)
+            let named = scratch(std::env::temp_dir().join(format!("tachibana-guard-{}-never-made-{fails}", std::process::id())));
+            assert!(made.is_dir() && !named.exists());
+            tell.send(made).unwrap();
+            if fails {
+                // (an unwind as a failed assertion makes one, without its message)
+                std::panic::resume_unwind(Box::new("a test that fails"));
+            }
+        });
+        assert_eq!(test.join().is_err(), fails);
+        let made = told.recv().unwrap();
+        assert!(!made.exists(), "{} outlived its test (failed: {fails})", made.display());
+    }
+    // nothing but a test's own directory: not the models root an app starts with its
+    // reports under, not a directory deeper in the temporary directory, not another name
+    let temp = std::env::temp_dir();
+    assert!(is_scratch(&temp.join("tachibana-x")));
+    assert!(!is_scratch(&tiny_root().join("reports")) && !is_scratch(&temp.join("tachibana-x").join("y")) && !is_scratch(&temp.join("other")) && !is_scratch(&temp));
+    let refused = std::thread::spawn(|| scratch(tiny_root().join("reports"))).join();
+    assert!(refused.is_err(), "a directory under a models root was taken for a test's own");
+}
 
 /// The app as every test builds it: on the built-in settings (`Settings::builtin()`, which
 /// `App::new` starts from) with no save target, so no test reads or writes a settings file
@@ -34,9 +123,12 @@ pub(super) use serde_json::{json, Value};
 /// setting. (`chrome::a_hostile_settings_file_never_reaches_an_app_built_for_a_test` proves it.)
 pub(super) fn app() -> App {
     let mut a = App::new(registry::resolve_root(None).unwrap()).unwrap();
-    assert!(a.settings.save_to.is_none() && a.settings.file().is_none(), "a test app has no settings file");
-    a.report_dir = std::env::temp_dir().join(format!("tachibana-test-{}", std::process::id()));
-    a
+    assert!(a.ctx.settings().save_to.is_none() && a.ctx.settings().file().is_none(), "a test app has no settings file");
+    // (a directory of this app alone, not made until something is written: a test that
+    // asserts nothing was written is not answered by another test's report)
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    a.report_dir = std::env::temp_dir().join(format!("tachibana-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    owned(a)
 }
 
 /// Stand-in items for the strip, for tests of the shell: a stepper, a toggle, a button,
@@ -88,7 +180,7 @@ pub(super) fn key(app: &mut App, c: KeyCode) {
     app.on_key(KeyEvent::new(c, KeyModifiers::NONE));
 }
 
-/// Waits for the worker without advancing the paced reveal.
+/// Waits for the run to end by draining the bus only (no tick: the pace is the core's).
 pub(super) fn wait_job(app: &mut App) {
     let t0 = Instant::now();
     while app.running() {
@@ -243,7 +335,6 @@ pub(super) fn fill_pane(a: &mut App, i: usize) {
     for n in 0..200 {
         a.panes[i].toks.push(Tok { text: format!("line {n}\n"), stat: TokenStat::default(), special: false, marker: false });
     }
-    a.panes[i].revealed = 200.0;
 }
 
 pub(super) fn runnable_ids(a: &App) -> Vec<String> {
@@ -323,12 +414,14 @@ pub(super) fn tiny_root() -> PathBuf {
     PathBuf::from(format!("{}/tests/fixtures/root_tiny", env!("CARGO_MANIFEST_DIR")))
 }
 
+/// A fresh, empty directory of this test's own under the system's temporary directory. It
+/// is removed when the test ends (`scratch`).
 pub(super) fn lab_tmp(name: &str) -> PathBuf {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let d = std::env::temp_dir().join(format!("tachibana-lab-{}-{name}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    scratch(d)
 }
 
 /// The app on the hermetic root over a fake machine with `available` bytes free: no
@@ -339,6 +432,7 @@ pub(super) fn lab_app(available: u64) -> (Arc<FixedProbe>, App) {
     let ctx = Ctx::open_with(tiny_root(), Governor::new(probe.clone(), cfg, None)).unwrap();
     let mut a = App::with_ctx(ctx).unwrap();
     a.report_dir = lab_tmp("reports");
+    let mut a = owned(a);
     key(&mut a, KeyCode::Char('5'));
     assert_eq!(a.view, View::Lab);
     (probe, a)
@@ -394,6 +488,12 @@ pub(super) fn lab_pick_typed(a: &mut App, field: &str, value: &str) {
     type_text(a, value);
     key(a, KeyCode::Enter);
     assert!(a.lab.picker.is_none() && a.focus == Focus::LabForm);
+}
+
+/// The memory-guard scope the bus keeps for the app's calls under `label` (`"arena"`,
+/// `"lab"`; none: the scope the playground, the chat and the eval view share).
+pub(super) fn scope_of(a: &App, label: Option<&str>) -> SessionScope {
+    a.ctx.scope_of(&a.client.caller(label))
 }
 
 pub(super) fn lab_resources(a: &App, scope: &SessionScope) -> Value {
@@ -501,8 +601,8 @@ pub(super) fn sessions(a: &App) -> Vec<(String, u64)> {
     v
 }
 
-/// Waits for the books to show exactly these sessions. `drain`: let the app see what
-/// its workers sent meanwhile (a run's reservations last until the app has seen it end).
+/// Waits for the books to show exactly these sessions. `drain`: let the app take what
+/// the bus has for it meanwhile (a run's sessions go back when its worker in the core ends).
 pub(super) fn await_sessions(a: &mut App, drain: bool, want: &[(&str, u64)], what: &str) {
     let mut want: Vec<(String, u64)> = want.iter().map(|(l, b)| (format!("{l} session"), *b)).collect();
     want.sort();
@@ -569,5 +669,54 @@ pub(super) fn warn_app(available: u64) -> (Arc<FixedProbe>, App) {
     let ctx = Ctx::open_with(tiny_root(), Governor::new(probe.clone(), cfg, Some(Policy::Warn))).unwrap();
     let mut a = App::with_ctx(ctx).unwrap();
     a.report_dir = lab_tmp("warn-reports");
-    (probe, a)
+    (probe, owned(a))
+}
+
+/// The comparison of made-up output as `run_state` gives it for a run (`compare`: the pair
+/// table of two sides, the summary of every side, the agreement of every two), figured
+/// from the panes by the same definitions. The view shows it as it shows the core's.
+pub(super) fn fake_compare(a: &App, pa: usize, pb: usize) -> Value {
+    let n = a.arena_run.min(a.panes.len());
+    let toks: Vec<Vec<&Tok>> = a.panes.iter().map(|p| if p.active { p.toks.iter().filter(|t| !t.marker).collect() } else { Vec::new() }).collect();
+    let none: Vec<&Tok> = Vec::new();
+    let of = |i: usize| toks.get(i).unwrap_or(&none);
+    let same = |x: &[&Tok], y: &[&Tok]| (0..x.len().min(y.len())).filter(|&i| x[i].stat.id == y[i].stat.id).count();
+    let differs = |x: &[&Tok], y: &[&Tok]| (0..x.len().min(y.len())).find(|&i| x[i].stat.id != y[i].stat.id);
+    let summary: Vec<Value> = (0..n)
+        .map(|i| {
+            let t = of(i);
+            let len = t.len().max(1) as f64;
+            let lp = t.iter().map(|x| x.stat.logprob as f64).sum::<f64>() / len;
+            let h = t.iter().map(|x| x.stat.entropy as f64).sum::<f64>() / len;
+            json!({"side": i, "n": t.len(), "mean_logprob": lp, "ppl": (-lp).exp(), "mean_entropy": h, "mac_tps": a.panes[i].mac_tps, "n64_tps": a.panes[i].n64_tps, "differs_at": differs(t, of(0))})
+        })
+        .collect();
+    let agreement: Vec<Vec<Option<f64>>> = (0..n)
+        .map(|i| {
+            (0..n)
+                .map(|j| {
+                    let common = of(i).len().min(of(j).len());
+                    (common > 0).then(|| same(of(i), of(j)) as f64 / common as f64)
+                })
+                .collect()
+        })
+        .collect();
+    let (ta, tb) = (of(pa), of(pb));
+    let cell = |t: &Tok| json!({"id": t.stat.id, "piece": t.text, "special": t.special, "logprob": t.stat.logprob, "entropy": t.stat.entropy});
+    let rows: Vec<Value> = (0..ta.len().max(tb.len()))
+        .map(|i| {
+            let mut row = json!({"index": i});
+            if let Some(t) = ta.get(i) {
+                row["a"] = cell(t);
+            }
+            if let Some(t) = tb.get(i) {
+                row["b"] = cell(t);
+            }
+            if let (Some(x), Some(y)) = (ta.get(i), tb.get(i)) {
+                row["delta"] = json!(y.stat.logprob - x.stat.logprob);
+            }
+            row
+        })
+        .collect();
+    json!({"pair": {"a": pa, "b": pb, "common": ta.len().min(tb.len()), "same_tokens": same(ta, tb), "first_difference": differs(ta, tb), "rows": rows}, "summary": summary, "agreement": agreement})
 }

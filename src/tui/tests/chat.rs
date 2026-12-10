@@ -56,16 +56,16 @@ fn scripted_reply_executes_the_tag_protocol() {
     let conv = &a.chat.conv;
     assert_eq!(conv.turns.len(), 1, "the scripted text replaces the last reply");
     let t = &conv.turns[0];
-    assert_eq!(t.stop, Some(Stop::Scripted));
+    assert!(t.scripted && t.stop == Some(Stop::Scripted.label(&a.tok)));
     assert_eq!(t.visible, "h-hi...", "tags are stripped from what the N64 shows");
     assert!(t.raw.contains("<mem:name=Kirt>") && t.raw.contains("<rel:aff=+5,trust=+2>"), "the raw reply keeps them for the history");
     assert!(t.mood_first);
     assert_eq!(conv.memory.user_name, "Kirt");
     assert_eq!((conv.memory.affinity, conv.memory.trust), (5, 2));
-    assert_eq!(MOODS[conv.mood], "blush");
-    let e = conv.memory.entries.iter().find(|e| e.key == "n64").expect("like stored");
-    assert_eq!(e.text, "likes N64");
-    assert!(e.flags & FLAG_MODEL != 0);
+    assert_eq!(a.chat.state["mood"], "blush");
+    let e = conv.memory.entries.iter().find(|e| e["key"] == "n64").expect("like stored");
+    assert_eq!(e["text"], "likes N64");
+    assert!(e["model"] == true);
     assert!(a.chat.input.text.is_empty());
     let s = screen(&mut a, 150, 46);
     assert!(s.contains("Kirt") && s.contains("[blush]") && s.contains("likes N64"), "sidebar and transcript show the new state");
@@ -105,8 +105,13 @@ fn sidebar_edits_change_the_next_card() {
     assert_eq!(a.chat.conv.memory.entries.len(), 1);
     assert!(a.chat_select(&Field::Mem(0)));
     key(&mut a, KeyCode::Char('p'));
-    assert!(a.chat.conv.memory.entries[0].flags & FLAG_PINNED != 0);
-    let card = a.chat.conv.card_for("n64");
+    // (the two flags of an entry are `pinned` and `model` in the state: the bits stay the library's)
+    assert!(a.chat.conv.memory.entries[0]["pinned"] == true);
+    // the card for a message that names the memory: `chat_state {draft}`
+    a.chat.input.set("n64");
+    a.chat_settle();
+    let card = a.chat.state["next_card"].as_str().unwrap().to_string();
+    a.chat.input.set("");
     assert!(card.starts_with("[U:Kirt|B:") && card.contains("a+13") && card.contains("likes N64"), "{card}");
     key(&mut a, KeyCode::Tab);
     // the strip closes the ring when it has controls
@@ -119,7 +124,7 @@ fn sidebar_edits_change_the_next_card() {
     assert!(t.card.starts_with("[U:Kirt|B:") && t.card.contains("likes N64"), "{}", t.card);
     // the card's special tokens were fed as single tokens
     for id in [6usize, 7, 8, 9] {
-        assert!(a.chat.conv.in_prompt[id] >= 1, "special {id} in the prompt");
+        assert!(a.chat.state["panel"]["specials"][id]["in_last_prompt"].as_u64() >= Some(1), "special {id} in the prompt");
     }
     to_state(&mut a);
     assert!(a.chat_select(&Field::Mem(0)));
@@ -154,36 +159,178 @@ fn chat_seed_is_random_per_turn_and_fixed_repeats() {
     assert!(screen(&mut a, 150, 46).contains(&format!("seed {seed_a}")));
 }
 
-/// N64 pacing: tags run when a token is shown. Esc drops the queue, so a tag that was
-/// generated but not yet shown never touches memory.
-#[test]
-fn paced_esc_executes_only_what_was_shown() {
-    let mut a = chat_app();
-    let tok = a.tok.clone();
-    a.chat.conv.begin_user_turn(&tok, "hi").unwrap();
-    a.n64_pace = true;
-    a.chat.turn_n64_tps = Some(1e-9);
-    let shown = tok.encode("<mood:blush>hi there", false, false).len();
-    let all = tok.encode("<mood:blush>hi there<mem:name=Kirt><rel:aff=+9>", false, false);
-    assert!(all.len() > shown);
-    for &id in &all {
-        a.chat.pending.push_back(TokenStat { id, ..Default::default() });
+/// A reply paced at N64 speed with tokens waiting behind the pace; false when no model at
+/// hand has an N64 speed, or the reply was over before three tokens waited. (The shared
+/// `open_turn` waits for the app's job to end and then expects a queue: a paced reply of
+/// the core is running until its last token is shown.)
+fn open_paced_turn(a: &mut App) -> bool {
+    if !select_paced(a) {
+        return false;
     }
-    a.chat.reveal_credit = shown as f64;
-    a.tick();
-    assert!(a.chat.conv.busy() && a.busy());
-    assert_eq!(a.chat.pending.len(), all.len() - shown);
-    assert_eq!(MOODS[a.chat.conv.mood], "blush", "the shown mood tag ran");
-    assert_eq!(a.chat.conv.memory.user_name, "", "the queued name tag has not run");
+    a.n64_pace = true;
+    a.chat.conv.cfg.reply_cap = 32;
+    type_text(a, "tell me about the wired");
+    key(a, KeyCode::Enter);
+    let t0 = Instant::now();
+    while a.chat_busy() && !(a.chat.pending.len() >= 3 && a.chat.conv.turns.last().is_some_and(|t| !t.raw.is_empty())) {
+        pump(a);
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(t0.elapsed() < Duration::from_secs(60));
+    }
+    a.chat_busy() && a.chat.conv.busy()
+}
+
+/// A reply that is being generated: its first tokens are shown and its call still runs.
+/// False when the reply was over first. (The shared `open_turn` returns right after Enter,
+/// while the model of the first turn is still being loaded: what the keys do then is
+/// `the_keys_while_the_model_loads`.)
+fn open_streaming_turn(a: &mut App) -> bool {
+    a.chat.conv.cfg.reply_cap = 256;
+    type_text(a, "tell me about the wired");
+    key(a, KeyCode::Enter);
+    let t0 = Instant::now();
+    while a.chat_busy() && a.chat.conv.turns.last().is_some_and(|t| t.raw.is_empty()) {
+        pump(a);
+        assert!(t0.elapsed() < Duration::from_secs(60));
+    }
+    a.running() && a.chat.conv.busy()
+}
+
+/// N64 pacing: Esc stops a paced reply and keeps what was shown; what the core had sampled
+/// and not shown is dropped, so the turn is shorter than its reply would have been. (That
+/// a tag which was not shown never runs is pinned where the pace is:
+/// `tests/chat_bus.rs::a_tag_runs_when_its_last_token_is_shown`.)
+#[test]
+fn paced_esc_keeps_only_what_was_shown() {
+    let mut a = chat_app();
+    if !open_paced_turn(&mut a) {
+        println!("SKIP: no reply could be held behind the pace");
+        return;
+    }
+    let (shown, queued) = (a.chat.conv.turns[0].raw.clone(), a.chat.pending.len());
+    assert!(queued >= 3 && !shown.is_empty());
     key(&mut a, KeyCode::Esc);
-    assert!(!a.chat.conv.busy() && !a.busy());
-    assert!(a.chat.pending.is_empty());
-    a.tick();
+    assert!(!a.chat.conv.busy() && !a.busy(), "Esc: the view is free at once");
+    assert_eq!(a.status, "stopped");
+    assert_eq!(a.chat.pending.len(), 0);
+    // the core has closed the turn with what it had shown
     let t = a.chat.conv.turns.last().unwrap();
-    assert_eq!(t.stop, Some(Stop::Cancelled));
-    assert_eq!(t.visible, "hi there");
-    assert_eq!(a.chat.conv.memory.user_name, "");
-    assert_eq!(a.chat.conv.memory.affinity, 0);
+    assert_eq!(t.stop, Some(Stop::Cancelled.label(&a.tok)));
+    assert!(t.raw.starts_with(&shown), "what was shown is kept: {:?} then {:?}", shown, t.raw);
+    assert!(t.stats.generated < 32, "the tokens that waited were dropped: {} of 32", t.stats.generated);
+    // the answer of the stopped call and the last events of its turn change nothing
+    for _ in 0..20 {
+        pump(&mut a);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let t = a.chat.conv.turns.last().unwrap();
+    assert!(!a.chat_busy() && t.stop == Some(Stop::Cancelled.label(&a.tok)) && t.raw.starts_with(&shown));
+    assert_eq!(a.status, "stopped", "a stopped reply does not say it finished");
+}
+
+/// Entering the view and drawing it opens no session and loads no model. An edit of the State
+/// panel before anything was said opens the session, since the edit is the core's to make,
+/// and reserves no KV cache for it: the first message does.
+#[test]
+fn a_state_edit_opens_the_session_and_reserves_no_cache() {
+    let (_probe, mut a) = lab_app(64 * GIB);
+    a.switch_view(View::Chat);
+    let _ = screen(&mut a, W, H);
+    assert!(a.chat_session_id().is_none() && a.ctx.loaded().is_empty() && sessions(&a).is_empty(), "the idle view holds nothing");
+    to_state(&mut a);
+    assert!(a.chat_select(&Field::Aff));
+    key(&mut a, KeyCode::Right);
+    assert_eq!(a.chat.conv.memory.affinity, 1, "{}", a.status);
+    assert!(a.chat_session_id().is_some(), "the edit was made on a session");
+    assert!(sessions(&a).is_empty() && a.chat.reserved_bytes() == 0, "no KV cache before the first turn");
+    assert!(screen(&mut a, W, H).contains("a+1"), "the card for the next turn has the bond");
+    a.focus = Focus::Prompt;
+    a.chat.conv.cfg.reply_cap = 16;
+    say(&mut a, "hello");
+    assert_eq!(a.chat.conv.turns.len(), 1, "{}", a.status);
+    assert!(a.chat.reserved_bytes() > 0 && sessions(&a).len() == 1, "the turn reserved its cache");
+    assert!(a.chat.conv.turns[0].card.contains("a+1"), "{}", a.chat.conv.turns[0].card);
+    let _ = std::fs::remove_dir_all(&a.report_dir);
+}
+
+/// What the strip changes reaches the conversation before its next turn: the precision is
+/// `chat_edit {op: "set_model", args: {variant}}`, the temperature `set_sampling`. The
+/// session's own state says what it then runs as.
+#[test]
+fn strip_changes_reach_the_conversation() {
+    let mut a = chat_app();
+    say(&mut a, "hello");
+    let (quant, held) = (a.chat.state["variant"]["quant"].clone(), a.chat.reserved_bytes());
+    assert!(held > 0 && quant == if a.qat { "n64" } else { "fp32" }, "{quant}");
+    // key mode: `q` is the precision
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(a.focus, Focus::Normal);
+    key(&mut a, KeyCode::Char('q'));
+    a.temperature = 0.3;
+    key(&mut a, KeyCode::Char('i'));
+    say(&mut a, "and again");
+    assert_eq!(a.chat.conv.turns.len(), 2, "{}", a.status);
+    assert!(a.chat.conv.turns.iter().all(|t| t.notice.is_none() && t.stop.is_some()));
+    assert_ne!(a.chat.state["variant"]["quant"], quant, "the session runs at the other precision");
+    assert_eq!(a.chat.state["variant"]["quant"], if a.qat { "n64" } else { "fp32" });
+    assert_eq!(a.chat.state["temperature"].as_f64().map(|t| t as f32), Some(0.3));
+    assert_eq!(a.chat.conv.turns[1].stats.reused, 0, "another precision: primed from scratch");
+    assert_eq!(a.chat.reserved_bytes(), held, "one cache, as before");
+}
+
+/// While the model of the first turn is being loaded the session is not there yet: Esc and
+/// Ctrl-Z take the message back into the box and no turn is made; a second message, Ctrl-Y,
+/// Ctrl-R and Ctrl-L say that the model is still loading and change nothing.
+#[test]
+fn the_keys_while_the_model_loads() {
+    for action in ["esc", "ctrl-z", "enter", "ctrl-y", "ctrl-r", "ctrl-l"] {
+        let mut a = chat_app();
+        type_text(&mut a, "tell me about the wired");
+        key(&mut a, KeyCode::Enter);
+        // (nothing was drained: the call that opens the session has not answered the app)
+        assert!(a.chat_busy() && a.chat.conv.turns.len() == 1 && a.chat.conv.turns[0].open, "{action}");
+        match action {
+            "esc" | "ctrl-z" => {
+                if action == "esc" {
+                    key(&mut a, KeyCode::Esc);
+                } else {
+                    ctrl(&mut a, 'z');
+                }
+                assert!(!a.chat_busy() && a.chat.conv.turns.is_empty(), "{action}");
+                assert_eq!(a.chat.input.text, "tell me about the wired", "{action}");
+                // the model goes on loading, and the session is there when it has
+                lab_wait(&mut a, "the session", |a| a.chat_session_id().is_some());
+                assert!(a.chat.conv.turns.is_empty() && !a.chat_busy(), "{action}: the turn was not made");
+                ctrl(&mut a, 'u');
+            }
+            _ => {
+                match action {
+                    "enter" => {
+                        type_text(&mut a, "second");
+                        key(&mut a, KeyCode::Enter);
+                        assert_eq!(a.chat.input.text, "second", "the message stays in the box");
+                        ctrl(&mut a, 'u');
+                    }
+                    "ctrl-y" => {
+                        type_text(&mut a, "scripted");
+                        ctrl(&mut a, 'y');
+                        ctrl(&mut a, 'u');
+                    }
+                    "ctrl-r" => ctrl(&mut a, 'r'),
+                    _ => ctrl(&mut a, 'l'),
+                }
+                assert_eq!(a.status, "the model is still loading", "{action}");
+                assert!(a.chat_busy() && a.chat.conv.turns.len() == 1, "{action}");
+                wait_chat(&mut a);
+                let t = &a.chat.conv.turns[0];
+                assert!(a.chat.conv.turns.len() == 1 && !t.open && t.stop.is_some() && t.user == "tell me about the wired", "{action}: the turn ran");
+            }
+        }
+        // and the chat still works
+        let n = a.chat.conv.turns.len();
+        say(&mut a, "are you there?");
+        assert_eq!(a.chat.conv.turns.len(), n + 1, "{action}");
+    }
 }
 
 #[test]
@@ -267,7 +414,7 @@ fn chat_actions_during_an_open_turn() {
     for paced in [false, true] {
         for action in actions {
             let mut a = chat_app();
-            if !open_turn(&mut a, paced) {
+            if !(if paced { open_paced_turn(&mut a) } else { open_streaming_turn(&mut a) }) {
                 println!("SKIP {action} paced={paced}: could not hold a turn open");
                 continue;
             }
@@ -278,14 +425,14 @@ fn chat_actions_during_an_open_turn() {
                     type_text(&mut a, "second message");
                     key(&mut a, KeyCode::Enter);
                     assert_eq!(a.chat.conv.turns.len(), 2, "{what}");
-                    assert_eq!(a.chat.conv.turns[0].stop, Some(Stop::Cancelled), "{what}");
+                    assert_eq!(a.chat.conv.turns[0].stop, Some(Stop::Cancelled.label(&a.tok)), "{what}");
                     assert!(!a.chat.conv.turns[0].open, "{what}");
                 }
                 "ctrl-y" => {
                     type_text(&mut a, "<mood:smile>scripted");
                     ctrl(&mut a, 'y');
                     assert_eq!(a.chat.conv.turns.len(), 1, "{what}");
-                    assert_eq!(a.chat.conv.turns[0].stop, Some(Stop::Scripted), "{what}");
+                    assert!(a.chat.conv.turns[0].scripted, "{what}");
                     assert_eq!(a.chat.conv.turns[0].visible, "scripted", "{what}");
                     assert!(!a.chat_busy(), "{what}");
                 }
@@ -321,11 +468,11 @@ fn chat_actions_during_an_open_turn() {
             }
             // whatever was queued for the interrupted turn is gone unless a new turn owns the queue
             if !a.running() {
-                assert!(a.chat.pending.is_empty(), "{what}: queued tokens survived");
+                assert_eq!(a.chat.pending.len(), 0, "{what}: queued tokens survived");
             }
             a.n64_pace = false;
             wait_chat(&mut a);
-            assert!(!a.chat_busy() && a.chat.pending.is_empty(), "{what}");
+            assert!(!a.chat_busy() && a.chat.pending.len() == 0, "{what}");
             assert!(a.chat.conv.turns.iter().all(|t| !t.open), "{what}");
             // and the chat still works
             let n = a.chat.conv.turns.len();
@@ -673,7 +820,7 @@ fn a_turn_keeps_its_few_figures_and_the_rest_is_in_the_state_panel() {
     say(&mut a, "hello there");
     let t = a.chat.conv.turns[0].clone();
     assert!(t.stats.generated > 0 && t.stats.seed == 937_090, "the reply has tokens: {:?}", t.stop);
-    let stop = t.stop.unwrap().label(&a.tok);
+    let stop = t.stop.clone().unwrap();
     // the figures of the turn: its stats row, and the row it goes on to where one is too short
     let figures = |a: &mut App, w: u16, h: u16| -> (usize, String) {
         let s = screen(a, w, h);

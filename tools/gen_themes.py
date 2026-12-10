@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Writes the theme tables of src/tui/theme.rs from tools/themes.json. Plain Python 3, no packages.
+"""Writes the theme tables of src/themes.rs and src/tui/theme.rs from tools/themes.json. Plain
+Python 3, no packages.
 
-    python3 tools/gen_themes.py            rewrite the generated block of src/tui/theme.rs
-    python3 tools/gen_themes.py --check    change nothing; exit 1 if the block, or the choice
+    python3 tools/gen_themes.py            rewrite the generated block of both files
+    python3 tools/gen_themes.py --check    change nothing; exit 1 if a block, or the choice
                                            list of the "Theme" setting, is out of step
     python3 tools/gen_themes.py --settings print the choice list for src/settings.rs
 
@@ -11,11 +12,16 @@ stores), label, kind (dark or light), one-line description, the palette it comes
 palette's licence, and for each of the 22 roles a 24-bit value and an index of the 256-colour
 palette. The order of the themes in the file is the order every list shows them in.
 
-The block between the two marker lines of theme.rs is this script's output and is never edited
-by hand. The choice list of `display.theme` in src/settings.rs is kept by hand (the settings
-module cannot see the TUI); `--settings` prints what it has to be, `--check` compares it, and a
-unit test of theme.rs fails when the two lists differ. The unit tests also compare the tables
-with themes.json, so a table edited by hand does not survive `cargo test`.
+Two targets, one block each, between the same two marker lines, never edited by hand:
+
+    src/themes.rs       `THEMES`: the themes as data, for every front end (the op `describe`
+                        returns them; the web page's stylesheet is written from them)
+    src/tui/theme.rs    `ThemeId` and one constant per theme, for the terminal
+
+The choice list of `display.theme` in src/settings.rs is kept by hand; `--settings` prints what
+it has to be, `--check` compares it, and a unit test of each target fails when the two lists
+differ. The unit tests also compare the tables with themes.json, so a table edited by hand does
+not survive `cargo test`.
 """
 import json
 import os
@@ -34,6 +40,7 @@ END = "// ---- end of the generated block ----"
 HERE = os.path.dirname(os.path.abspath(__file__))
 JSON = os.path.join(HERE, "themes.json")
 THEME_RS = os.path.join(HERE, "..", "src", "tui", "theme.rs")
+THEMES_RS = os.path.join(HERE, "..", "src", "themes.rs")
 SETTINGS_RS = os.path.join(HERE, "..", "src", "settings.rs")
 
 
@@ -130,6 +137,30 @@ def block(themes):
     return "\n".join(out)
 
 
+def data_block(themes):
+    """The block of src/themes.rs: the themes as one table of data."""
+    out = [BEGIN, ""]
+    out += ["/// The themes, in the order every list shows them: the project's own first, then the",
+            "/// community palettes, then four more of the project's. `name` is what the setting",
+            "/// `display.theme` stores.",
+            "pub static THEMES: &[Theme] = &["]
+    for t in themes:
+        out += ["    Theme {",
+                "        name: \"%s\"," % t["name"],
+                "        label: \"%s\"," % t["label"],
+                "        kind: \"%s\"," % t["kind"],
+                "        description: \"%s\"," % t["description"],
+                "        source: \"%s\"," % t["source"],
+                "        licence: \"%s\"," % t["licence"],
+                "        roles: ["]
+        for r in ROLES:
+            v = t["roles"][r]
+            out.append("            %-16s // %s" % ("(0x%s, %d)," % (v["hex"][1:], v["idx256"]), r))
+        out += ["        ],", "    },"]
+    out += ["];", "", END]
+    return "\n".join(out)
+
+
 def settings_choices(themes):
     """The choice list as it stands in the `display.theme` row of src/settings.rs."""
     rows = ['            c("%s", "%s"),' % (t["name"], t["label"]) for t in themes]
@@ -149,15 +180,19 @@ def main():
     if "--settings" in args:
         print(settings_choices(themes))
         return
-    with open(THEME_RS, encoding="utf8") as f:
-        src = f.read()
-    if src.count(BEGIN) != 1 or src.count(END) != 1 or src.index(BEGIN) > src.index(END):
-        fail("src/tui/theme.rs: the two marker lines of the generated block are missing or repeated")
-    new = src[:src.index(BEGIN)] + block(themes) + src[src.index(END) + len(END):]
-    if "--check" in args:
-        bad = []
+    # (path as messages name it, the file, what its block has to be)
+    targets = [("src/themes.rs", THEMES_RS, data_block(themes))]
+    stale = []
+    for name, path, want in targets:
+        with open(path, encoding="utf8") as f:
+            src = f.read()
+        if src.count(BEGIN) != 1 or src.count(END) != 1 or src.index(BEGIN) > src.index(END):
+            fail("%s: the two marker lines of the generated block are missing or repeated" % name)
+        new = src[:src.index(BEGIN)] + want + src[src.index(END) + len(END):]
         if new != src:
-            bad.append("src/tui/theme.rs is not what themes.json gives: run tools/gen_themes.py")
+            stale.append((name, path, new))
+    if "--check" in args:
+        bad = ["%s is not what themes.json gives: run tools/gen_themes.py" % name for name, _, _ in stale]
         with open(SETTINGS_RS, encoding="utf8") as f:
             if squeeze("key::THEME, \"Theme\", G::Display, " + settings_choices(themes)) not in squeeze(f.read()):
                 bad.append("src/settings.rs: the choices of display.theme differ: tools/gen_themes.py --settings prints them")
@@ -165,11 +200,13 @@ def main():
             fail("; ".join(bad))
         print("gen_themes: %d themes, in step" % len(themes))
         return
-    if new != src:
-        with open(THEME_RS, "w", encoding="utf8") as f:
+    for _, path, new in stale:
+        with open(path, "w", encoding="utf8") as f:
             f.write(new)
-    print("gen_themes: %d themes %s" % (len(themes), "written to src/tui/theme.rs" if new != src else "(src/tui/theme.rs unchanged)"))
-
+    written = [name for name, _, _ in stale]
+    same = [name for name, _, _ in targets if name not in written]
+    said = (["written to " + ", ".join(written)] if written else []) + (["(%s unchanged)" % ", ".join(same)] if same else [])
+    print("gen_themes: %d themes %s" % (len(themes), " ".join(said)))
 
 if __name__ == "__main__":
     main()

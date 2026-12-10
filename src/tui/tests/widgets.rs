@@ -2,7 +2,7 @@
 //! record for the mouse, and that none of them draws outside the frame.
 
 use super::support::*;
-use crate::tui::theme::{self, fg, on, Depth, Role, ThemeId};
+use crate::tui::theme::{self, fg, on, Depth, Role};
 use crate::tui::widgets::{self, Choice, StripItem, TipText};
 use crate::tui::mouse::Tip;
 use ratatui::buffer::Buffer;
@@ -38,7 +38,7 @@ fn overlap(a: Rect, b: Rect) -> bool {
 /// apart; with the focus it has the caret and the focus role, and it is bold either way.
 #[test]
 fn title_marks_the_focus_with_a_caret_and_never_leaves_its_column() {
-    let c = theme::CLASSIC;
+    let c = theme::DEFAULT.theme();
     let buf = draw(40, 4, |f| {
         let end = widgets::title_in(f, 1, 0, 39, "Models", &[span("4", Role::Muted)], false);
         assert_eq!(end, 12, "the column after the last cell drawn");
@@ -82,7 +82,7 @@ fn header_is_a_rule_with_a_title_and_joins_column_rules() {
     assert_eq!(r[2], format!(" ─ Prompt  raw completion {}", "─".repeat(5)));
     assert_eq!(r[3], format!("    ├─ Jobs {}┤", "─".repeat(13)));
     assert_eq!(r[4], format!("{}─ Cut ────", " ".repeat(50)));
-    let c = theme::CLASSIC;
+    let c = theme::DEFAULT.theme();
     assert_eq!(buf[(1, 0)].fg, c.rgb(Role::Rule));
     assert_eq!((buf[(1, 1)].fg, buf[(3, 1)].fg), (c.rgb(Role::Focus), c.rgb(Role::Focus)));
     assert_eq!(buf[(35, 0)].fg, c.rgb(Role::Faint));
@@ -102,7 +102,7 @@ fn strip_records_every_control_and_drops_from_the_end() {
         StripItem::text("files eval_prompts.json", Role::Muted),
         StripItem::right("report out.md", Role::Text).tip(Tip::Text("the whole path".into())),
     ];
-    let c = theme::CLASSIC;
+    let c = theme::DEFAULT.theme();
     a.regions.borrow_mut().clear();
     let buf = draw(100, 2, |f| {
         assert_eq!(widgets::strip(f, &a, rect(0, 1, 100, 1), &items), 6);
@@ -200,7 +200,7 @@ fn balloon_points_at_its_target_and_never_covers_it() {
     assert!(line(5).starts_with("key      k           mouse    click next, right click back"), "{}", line(5));
     assert!(line(6).starts_with("default  Settings, Sampling, MoE top-k"), "{}", line(6));
     assert_eq!(buf[(74, at.bottom() - 1)].symbol(), "▾", "the pointer is over the target");
-    let c = theme::CLASSIC;
+    let c = theme::DEFAULT.theme();
     assert_eq!((buf[(at.x, at.y)].fg, buf[(at.x, at.y)].bg), (c.rgb(Role::Muted), c.rgb(Role::Raised)));
     assert_eq!(buf[(at.x + 2, at.y + 1)].bg, c.rgb(Role::Raised));
 
@@ -270,7 +270,7 @@ fn dialog_keeps_its_choices_and_tells_where_they_are() {
         assert_eq!(widgets::dialog_choice(at, 4, i), rect(23, 19 + i as u16, 74, 1));
     }
     assert_eq!(widgets::dialog_choice(at, 4, 4).area(), 0);
-    let c = theme::CLASSIC;
+    let c = theme::DEFAULT.theme();
     assert!((23..97).all(|x| buf[(x, 20)].bg == c.rgb(Role::Sel)), "the cursor row is filled");
     assert_eq!((buf[(23, 19)].bg, buf[(24, 13)].fg), (c.rgb(Role::Raised), c.rgb(Role::Error)));
     assert!(buf[(31, 20)].modifier.contains(Modifier::BOLD) && !buf[(31, 19)].modifier.contains(Modifier::BOLD));
@@ -305,7 +305,7 @@ fn scrollbar_is_drawn_in_the_gutter_only_when_needed() {
     });
     let col: String = (0..10).map(|y| buf[(9, y)].symbol()).collect();
     assert_eq!(col, " ││││││██ ", "a quarter shows: a two-cell thumb at the end");
-    let c = theme::CLASSIC;
+    let c = theme::DEFAULT.theme();
     assert_eq!((buf[(9, 1)].fg, buf[(9, 8)].fg), (c.rgb(Role::Rule), c.rgb(Role::Muted)));
     assert_eq!(a.regions.borrow().find(&Hit::Scrollbar { target: Scroll::EvalDetail(24), top: 1, len: 8, max: 24 }), Some(rect(9, 1, 1, 8)));
     assert_eq!(a.regions.borrow().hits.len(), 1, "a column outside the frame records nothing");
@@ -314,7 +314,7 @@ fn scrollbar_is_drawn_in_the_gutter_only_when_needed() {
 /// The small parts: a bar, a fill that keeps what is drawn, a box, and the gapped stats row.
 #[test]
 fn bar_fill_box_and_gapped_parts() {
-    let c = theme::CLASSIC;
+    let c = theme::DEFAULT.theme();
     let b = widgets::bar(0.25, 8);
     assert_eq!((b[0].content.as_ref(), b[1].content.as_ref()), ("██", "░░░░░░"));
     assert_eq!((b[0].style.fg, b[1].style.fg), (Some(c.rgb(Role::Bar)), Some(c.rgb(Role::Rule))));
@@ -336,7 +336,7 @@ fn bar_fill_box_and_gapped_parts() {
     assert_eq!(buf[(5, 2)].bg, c.rgb(Role::Raised));
 
     // without colour a selection is reversed and a raised surface is nothing
-    theme::activate(ThemeId::Classic, Depth::None);
+    theme::activate(theme::DEFAULT, Depth::None);
     let buf = draw(8, 2, |f| {
         widgets::fill(f, rect(0, 0, 8, 1), Role::Sel);
         widgets::fill(f, rect(0, 1, 8, 1), Role::Raised);

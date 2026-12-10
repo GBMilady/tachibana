@@ -22,6 +22,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+use tachibana::ops::model_ops;
 use tachibana::registry::{Entry, Support};
 use unicode_width::UnicodeWidthStr;
 
@@ -66,12 +67,14 @@ fn focused(app: &App) -> bool {
 }
 
 /// The badge of a model: its architecture in the architecture's role, with `!` when it
-/// loads with a warning; `× unsup` when it cannot be run.
+/// loads with a warning; `× unsup` when it cannot be run. The word is the one `models`
+/// has for the model (`tag`); the mark before it is the terminal's.
 fn badge(e: &Entry) -> (String, Role) {
+    let tag = model_ops::tag(e);
     match &e.support {
-        Support::Unsupported(_) => (format!("{} unsup", glyph::REMOVE), Role::Error),
-        Support::Warn(_) => (format!("! {}", e.tag()), Role::Warn),
-        Support::Ok => (e.tag().to_string(), if e.is_moe() { Role::Moe } else { Role::Dense }),
+        Support::Unsupported(_) => (format!("{} {tag}", glyph::REMOVE), Role::Error),
+        Support::Warn(_) => (format!("! {tag}"), Role::Warn),
+        Support::Ok => (tag.to_string(), if e.is_moe() { Role::Moe } else { Role::Dense }),
     }
 }
 
@@ -128,30 +131,8 @@ fn detail_lines(e: &Entry, w: usize) -> (Vec<Line<'static>>, usize) {
     kv(&mut lines, "family", e.family.clone(), Role::Text);
     kv(&mut lines, "stage", e.stage.clone(), Role::Text);
     kv(&mut lines, "shape", e.geometry(), Role::Text);
-    if let Some(c) = &e.cfg {
-        let mut feats = Vec::new();
-        if c.q2_alphabet == "ternary3" && c.qat_bits_ffn == 2 {
-            feats.push(if c.ternary_scalefree { "T3 scale-free" } else { "T3-g64" });
-        }
-        if c.act_bf8_qat {
-            feats.push("BF8 act");
-        }
-        if c.qk_norm_scalar {
-            feats.push("scalar QK-norm");
-        } else if c.qk_norm {
-            feats.push("QK-norm");
-        }
-        if c.unet_skips {
-            feats.push("U-Net");
-        }
-        if c.x0_residual {
-            feats.push("x0");
-        }
-        if c.kv_sliding_window > 0 {
-            feats.push("sliding KV");
-        }
-        kv(&mut lines, "quant", feats.join(", "), Role::Text);
-    }
+    // what the config says of the quantisation, as `models` has it on one line (`quant_line`)
+    kv(&mut lines, "quant", model_ops::quant_line(e), Role::Text);
     match &e.support {
         Support::Unsupported(why) => lines.extend(wrap_words(&[(format!("{} unsupported: {why}", glyph::REMOVE), fg(Role::Error))], w.max(1))),
         Support::Warn(why) => lines.extend(wrap_words(&[(format!("! warning: {why}"), fg(Role::Warn))], w.max(1))),

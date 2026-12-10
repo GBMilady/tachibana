@@ -1,0 +1,73 @@
+// An open menu: entries with their value now and their keys, rules between groups, the
+// highlighted entry filled, and a foot that says what the highlighted entry does or why it
+// is unavailable here. It hangs under its name in the bar.
+
+import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { isShown } from "../actions/focus";
+import { px, vars } from "../controls/vars";
+import { ui, useStore } from "../store/store";
+import { viewDef } from "../store/tables";
+import { choose, entriesOf, setActive } from "./menus";
+import type { Sources } from "./readout";
+
+export function Menu({ sources }: { sources: Sources }) {
+  const menu = useStore(ui, (u) => u.menu);
+  const ref = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState({ x: 8, y: 32, room: 0 });
+  const entries = menu ? entriesOf(menu, sources) : [];
+  const index = menu?.index ?? -1;
+  const kind = menu?.list.kind ?? "";
+  const count = entries.length;
+
+  useLayoutEffect(() => {
+    if (index < 0) return;
+    const lay = () => {
+      const named = document.querySelector<HTMLElement>(`.menus [data-menu="${index}"]`);
+      const anchor = isShown(named) ? named : document.querySelector<HTMLElement>(".menu-fold");
+      const box = anchor?.getBoundingClientRect();
+      if (!box || !ref.current) return;
+      const x = Math.max(8, Math.min(box.left, window.innerWidth - ref.current.offsetWidth - 8));
+      setPlace({ x, y: box.bottom, room: Math.max(120, window.innerHeight - box.bottom - 8) });
+    };
+    lay();
+    window.addEventListener("resize", lay);
+    return () => window.removeEventListener("resize", lay);
+  }, [index, kind, count]);
+
+  useLayoutEffect(() => {
+    // the highlighted entry stays in sight in a list longer than the window
+    ref.current?.querySelector('[data-active="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [menu?.active]);
+
+  if (!menu) return null;
+  const name = viewDef(sources.describe, sources.view).menus[menu.index] ?? "Menu";
+  return (
+    <div ref={ref} className="menu float" role="menu" aria-label={name} style={vars({ "--x": px(place.x), "--y": px(place.y), "--max-h": px(place.room) })}>
+      {entries.map((e, i) => (
+        <Fragment key={e.id}>
+          {e.sep && i > 0 ? <div className="menu-sep" role="separator" /> : null}
+          <button
+            type="button"
+            className="menu-entry"
+            role={e.checked === undefined ? "menuitem" : "menuitemradio"}
+            tabIndex={-1}
+            aria-disabled={e.disabled ? true : undefined}
+            aria-checked={e.checked}
+            data-active={String(i === menu.active)}
+            onMouseEnter={() => setActive(i, entries)}
+            onClick={() => choose(i, 1, entries)}
+            onContextMenu={(ev) => {
+              ev.preventDefault();
+              choose(i, -1, entries);
+            }}
+          >
+            <span className="label">{e.label}</span>
+            <span className="value">{e.value}</span>
+            <span className="keys">{e.keys}</span>
+          </button>
+        </Fragment>
+      ))}
+      <div className="menu-foot">{entries[menu.active]?.foot ?? ""}</div>
+    </div>
+  );
+}

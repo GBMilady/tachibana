@@ -174,7 +174,7 @@ fn tab_info(app: &App, v: View) -> (bool, String) {
             }
         }
         View::Settings => match app.settings_ui.changed {
-            0 => app.settings.profile_name().unwrap_or("default").to_string(),
+            0 => app.with_settings(|s| s.profile_name().unwrap_or("default").to_string()),
             n => format!("{n} changed"),
         },
     };

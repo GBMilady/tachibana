@@ -178,7 +178,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, col: Rect) {
             }
             Some(p) => {
                 let shown = p.toks[..p.shown()].iter().filter(|t| !t.marker).count();
-                let count = p.gen_count();
+                let count = p.sampled();
                 let mut variant: Vec<Span<'static>> = Vec::new();
                 for (i, part) in p.sub.split(" · ").enumerate() {
                     let role = if part.contains("N64") {
@@ -208,8 +208,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, col: Rect) {
                     Some(r) if shown >= count => vec![text(r.label().to_string())],
                     _ => vec![Span::styled("running", fg(Role::Busy))],
                 });
-                fact(f, tx, y + 7, end, "Seed", match &p.run {
-                    Some(r) => vec![text(r.seed.to_string())],
+                fact(f, tx, y + 7, end, "Seed", match p.seed {
+                    Some(seed) => vec![text(seed.to_string())],
                     None => vec![muted("-")],
                 });
                 y += 8;

@@ -4,6 +4,7 @@
 mod arena;
 mod chat;
 mod chrome;
+mod client;
 mod eval;
 mod flags;
 mod keymap;
@@ -13,5 +14,6 @@ mod mouse;
 mod playground;
 mod rules;
 mod settings_tab;
-mod support;
+pub(in crate::tui) mod support;
+mod web_bridge;
 mod widgets;

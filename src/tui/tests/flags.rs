@@ -12,7 +12,7 @@ fn flag_keys_and_the_click_marker_write_records() {
     fkey(&mut a, 5);
     assert!(!a.flag.dir.exists() && a.flag.count == 0, "{}", a.status);
     say(&mut a, "hello there");
-    let seed = a.chat.turn_seed;
+    let seed = a.chat.conv.turns[0].stats.seed;
 
     // F5 in the message box: the last reply, good
     assert_eq!(a.focus, Focus::Prompt);
@@ -47,7 +47,7 @@ fn flag_keys_and_the_click_marker_write_records() {
     key(&mut a, KeyCode::Char('b'));
     let recs = flags(&a);
     assert_eq!((recs.len(), recs[1].verdict.label), (2, Label::Bad));
-    assert_eq!(a.flag.marks.get(&crate::tui::flag_view::turn_key(&a.chat.conv.turns[0])), Some(&Mark::Bad));
+    assert_eq!(a.flag_marks().get(&0), Some(&Mark::Bad));
     assert!(screen(&mut a, W, H).contains("flagged bad"));
     fkey(&mut a, 6);
     assert_eq!(flags(&a).len(), 3, "F6 works in key mode too");
@@ -85,7 +85,9 @@ fn flag_keys_and_the_click_marker_write_records() {
 fn flag_dialog_scopes_tags_correction_and_ledger() {
     let mut a = long_chat_app();
     assert_ledger_is_temp(&a);
-    let fed = a.tok.decode(&a.chat.conv.turns[9].capture.prompt_ids);
+    // the last prompt as the model was fed it: `chat_state {include: ["last_prompt"]}`
+    let session = a.chat_session_id().expect("the chat has a session");
+    let fed = a.client.call(None, "chat_state", json!({"session_id": session, "include": ["last_prompt"]})).unwrap()["last_prompt"]["text"].as_str().unwrap().to_string();
     let in_prompt: Vec<usize> = (0..10).filter(|&i| fed.contains(&format!("uniq{i:02}q"))).collect();
     assert!(in_prompt.len() >= 2 && in_prompt.len() < 10, "{in_prompt:?}");
 
@@ -159,7 +161,7 @@ fn flag_dialog_scopes_tags_correction_and_ledger() {
 
     // the ledger can be moved (to another temp dir); Cancel and a click outside close
     let first = a.flag.dir.clone();
-    let other = std::env::temp_dir().join(format!("tachibana-flags-moved-{}", std::process::id()));
+    let other = scratch(std::env::temp_dir().join(format!("tachibana-flags-moved-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&other);
     fkey(&mut a, 7);
     click(&mut a, &Hit::FlagRow(R_LEDGER));
@@ -194,7 +196,7 @@ fn ctrl_y_offers_the_replaced_reply_as_a_pair() {
     type_text(&mut a, "<mood:idle>lain. ...just lain.");
     ctrl(&mut a, 'y');
     // offered, not written
-    assert!(a.flag.offer.is_some() && a.flag_offer_live());
+    assert!(a.flag_offer_live());
     assert!(!a.flag.dir.exists(), "nothing is written until F3");
     assert!(a.status.contains("F3 records the pair"), "{}", a.status);
     assert!(screen(&mut a, W, H).contains("record pair  the reply you replaced = rejected, yours = chosen"));
@@ -211,7 +213,7 @@ fn ctrl_y_offers_the_replaced_reply_as_a_pair() {
     assert_eq!(d.pairs.len(), 1);
     assert_eq!(d.pairs[0].rejected, format!("{original}<|end|>"));
     assert_eq!(d.pairs[0].chosen, "<mood:idle>lain. ...just lain.<|end|>");
-    assert!(a.flag.offer.is_none());
+    assert!(!a.flag_offer_live());
     let s = screen(&mut a, W, H);
     assert!(s.contains("+ good  - bad    pair recorded") && !s.contains("record pair  the reply"), "{s}");
     assert!(!has(&mut a, &Hit::Hint(KeyCode::F(3), KeyModifiers::NONE)), "the offer is gone once it was taken");
@@ -230,7 +232,7 @@ fn ctrl_y_offers_the_replaced_reply_as_a_pair() {
     let same = a.chat.conv.turns[1].raw.clone();
     a.chat.input.set(&same);
     ctrl(&mut a, 'y');
-    assert!(a.flag.offer.is_none());
+    assert!(!a.flag_offer_live());
     let _ = std::fs::remove_dir_all(&a.flag.dir);
 }
 
@@ -250,7 +252,7 @@ fn playground_generation_flags_good_and_bad() {
     assert_eq!((recs[0].kind.as_str(), recs[0].verdict.label, recs[0].source.as_str()), ("generation", Label::Good, "tui"));
     assert_eq!((g.seed, g.max_new, g.temperature, g.top_p), (a.seed, 12, a.temperature, a.top_p));
     assert_eq!(g.prompt, a.input.text);
-    assert_eq!(g.prompt_ids, a.panes[0].prompt);
+    assert_eq!(g.prompt_ids, a.tok.encode(&a.input.text, true, false));
     assert_eq!(g.model.id, a.panes[0].model_id);
     assert_eq!(g.model.weights_sha256.as_ref().map(|h| h.len()), Some(64));
     assert!(!g.tokens.is_empty() && g.tokens.len() <= 12 && g.stop.is_some() && g.reward.is_some());

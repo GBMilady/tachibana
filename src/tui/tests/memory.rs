@@ -122,7 +122,10 @@ fn arena_memory_warning_blocks_and_scopes_hold() {
     a.max_tokens = 8;
     key(&mut a, KeyCode::Char('2'));
     a.mem_limit = 1; // one byte: any model is over
-    let unload = |a: &mut App| a.cache.lock().unwrap().clear();
+    // (the models of a run are the context's to hold: the views keep no handles)
+    let unload = |a: &mut App| {
+        ops::run_op(&a.ctx, "model_unload", json!({"all": true}), &JobCtl::new("test")).unwrap();
+    };
     let run = |a: &mut App| {
         key(a, KeyCode::Enter);
         a.mem_warn.is_some()
@@ -177,14 +180,24 @@ fn arena_memory_warning_blocks_and_scopes_hold() {
     unload(&mut a);
     assert!(!run(&mut a));
     wait(&mut a);
-    // the estimate itself: 2x the weights file per distinct model not loaded
+    // the estimate itself, which is the core's now (`run_plan`'s `ask_first`): 2x the
+    // weights file per distinct model not loaded
     let e = a.entries.iter().find(|e| e.runnable()).unwrap().clone();
     let size = std::fs::metadata(e.dir.join("model.safetensors")).unwrap().len();
-    let item = |loaded| crate::tui::arena::MemItem { id: e.id.clone(), dir: e.dir.clone(), loaded };
-    let c = crate::tui::arena::mem_preflight(&[item(false), item(false)], 0).unwrap();
-    assert_eq!((c.need, c.items.len()), (2 * size, 1));
-    assert!(crate::tui::arena::mem_preflight(&[item(true)], 0).is_none());
-    assert!(crate::tui::arena::mem_preflight(&[item(false)], 2 * size).is_none());
+    let ask = |a: &App| a.client.call(Some("arena"), "run_plan", json!({"slots": [{"model": e.id}, {"model": e.id}]})).unwrap()["ask_first"].clone();
+    unload(&mut a);
+    let c = ask(&a);
+    assert_eq!((c["estimate_bytes"].as_u64(), c["models"].as_array().map(|m| m.len())), (Some(2 * size), Some(1)));
+    assert_eq!((c["limit_bytes"].as_u64(), c["exceeded"].as_bool()), (Some(1 << 20), Some(true)), "the app's budget of one byte is the context's smallest: 1 MiB");
+    // a loaded model costs nothing more
+    a.ctx.load(&e).unwrap();
+    assert_eq!((ask(&a)["estimate_bytes"].as_u64(), ask(&a)["exceeded"].as_bool()), (Some(0), Some(false)));
+    // at the budget is not over it
+    unload(&mut a);
+    a.mem_limit = 2 * size.div_ceil(1 << 20) << 20;
+    a.arena = vec![Slot::auto(&e.id), Slot::auto(&e.id)];
+    assert!(!run(&mut a), "{}", a.status);
+    wait(&mut a);
 }
 
 /// A refused load opens the dialog with the governor's numbers; each choice sets exactly
@@ -196,7 +209,7 @@ fn lab_refusal_dialog_sets_the_scope_each_choice_names() {
     // (policy in force for the lab, where it comes from, the lab scope's own policy,
     //  the until-exit policy, the policy in force for the other views)
     let books = |a: &App| {
-        let (lab, other) = (lab_resources(a, &a.lab.scope), lab_resources(a, &a.ctx.session));
+        let (lab, other) = (lab_resources(a, &scope_of(a, Some("lab"))), lab_resources(a, &a.ctx.session));
         let s = |v: &Value| v.as_str().unwrap_or("-").to_string();
         (s(&lab["effective_policy"]), s(&lab["effective_scope"]), s(&lab["session"]["policy"]), s(&lab["status"]["policy"]["process"]), s(&other["effective_policy"]))
     };
@@ -250,7 +263,7 @@ fn lab_refusal_dialog_sets_the_scope_each_choice_names() {
     unload(&a);
     assert!(!refused(&mut a), "same session: no question");
     assert!(ran(&mut a));
-    a.lab.scope.set_policy(None);
+    scope_of(&a, Some("lab")).set_policy(None);
     unload(&a);
     assert!(refused(&mut a), "the scope cleared: it asks again");
 
@@ -311,7 +324,6 @@ fn views_load_through_the_governor_and_a_refusal_opens_the_dialog() {
     assert!(res["status"]["reserved_bytes"].as_u64().unwrap() > 0);
     assert_eq!(res["effective_policy"], "enforce");
     // the arena asks the governor before it loads anything
-    a.cache.lock().unwrap().clear();
     ops::run_op(&a.ctx, "model_unload", json!({"all": true}), &JobCtl::new("test")).unwrap();
     key(&mut a, KeyCode::Char('2'));
     assert_eq!(a.view, View::Arena);
@@ -321,13 +333,12 @@ fn views_load_through_the_governor_and_a_refusal_opens_the_dialog() {
     key(&mut a, KeyCode::Char('2'));
     assert!(a.running() && a.mem_session_ok);
     wait(&mut a);
-    assert_eq!(lab_resources(&a, &a.arena_scope)["session"]["policy"], "off");
+    assert_eq!(lab_resources(&a, &scope_of(&a, Some("arena")))["session"]["policy"], "off");
     // leaving the arena ends its session scope
     key(&mut a, KeyCode::Char('1'));
-    assert!(lab_resources(&a, &a.arena_scope)["session"]["policy"].is_null() && !a.mem_session_ok);
+    assert!(lab_resources(&a, &scope_of(&a, Some("arena")))["session"]["policy"].is_null() && !a.mem_session_ok);
 
     // chat: the refused turn is taken back, and "this run" sends it once
-    a.cache.lock().unwrap().clear();
     ops::run_op(&a.ctx, "model_unload", json!({"all": true}), &JobCtl::new("test")).unwrap();
     key(&mut a, KeyCode::Char('c'));
     assert_eq!(a.view, View::Chat);
@@ -457,9 +468,8 @@ fn chat_session_is_reserved_at_its_cap_and_a_refused_raise_changes_nothing() {
     assert!(a.mem_warn.is_some() && a.chat.conv.cfg.ctx_cap == cap2, "{} fits what is free, {} does not", cap2, cap3);
     key(&mut a, KeyCode::Char('2'));
     assert_eq!(a.chat.conv.cfg.ctx_cap, cap3);
-    assert_eq!(lab_resources(&a, &a.ctx.session)["session"]["policy"], "off");
+    assert_eq!(lab_resources(&a, &scope_of(&a, None))["session"]["policy"], "off");
     assert_eq!(sessions(&a), vec![("tiny-dense session".to_string(), dense(cap3))]);
-    a.ctx.session.set_policy(None);
 
     // a turn at the cap in force adds nothing: still the one session
     free(64 * GIB);
@@ -562,14 +572,16 @@ fn a_chat_turn_whose_session_does_not_fit_is_not_started() {
 }
 
 /// A playground run holds one session, an arena run one per pane, at each model's own
-/// context length, from before the first token until the app has seen the run end;
-/// stopping the run, editing a slot or leaving the view ends them too. A pane whose
-/// session does not fit starts nothing and opens the dialog.
+/// context length, from before the first token. The run of the core holds them while its
+/// worker lives (the books during a run are pinned where the run is: `tests/runs.rs`);
+/// what the app owes is that nothing is left once a run has ended, was stopped, had a
+/// slot edited or its view left. A pane whose session does not fit starts nothing and
+/// opens the dialog, with that pane's session as what was refused.
 #[test]
 fn panes_hold_one_session_each_while_their_run_lives() {
     let (probe, mut a) = lab_app(64 * GIB);
     let free = |n: u64| probe.update(|i| i.available_bytes = Some(n));
-    let (dense, moe) = (session_bytes(&a, "tiny-dense", 0), session_bytes(&a, "tiny-moe", 0));
+    let dense = session_bytes(&a, "tiny-dense", 0);
     a.max_tokens = 8;
     a.input.set("the wired is");
 
@@ -578,8 +590,6 @@ fn panes_hold_one_session_each_while_their_run_lives() {
     select_model(&mut a, "tiny-dense");
     key(&mut a, KeyCode::Enter);
     assert!(a.running());
-    // not drained: the app has not seen the run end, so the pane's session is held
-    await_sessions(&mut a, false, &[("tiny-dense", dense)], "the playground run");
     wait(&mut a);
     assert!(a.panes[0].gen_count() > 0);
     await_sessions(&mut a, true, &[], "the playground run ended");
@@ -592,40 +602,61 @@ fn panes_hold_one_session_each_while_their_run_lives() {
     a.arena_add("tiny-dense");
     key(&mut a, KeyCode::Enter);
     assert!(a.running() && a.mem_warn.is_none(), "{}", a.status);
-    let three = [("tiny-dense", dense), ("tiny-dense", dense), ("tiny-moe", moe)];
-    await_sessions(&mut a, false, &three, "the arena run");
     wait(&mut a);
     assert!(a.panes[..3].iter().all(|p| p.gen_count() > 0));
     await_sessions(&mut a, true, &[], "the arena run ended");
 
+    // the next three runs are ended from outside while they go: paced at the models' N64
+    // speeds they are still being shown a second after their start has answered
+    a.n64_pace = true;
+    a.max_tokens = 32;
+    let going = |a: &mut App| {
+        lab_wait(a, "the run is going", |a| a.arena_ui.run.is_some() || !a.running());
+        assert!(a.running(), "the run is still being shown: {}", a.status);
+    };
     // stopped by the user
     key(&mut a, KeyCode::Enter);
-    await_sessions(&mut a, false, &three, "the second arena run");
+    going(&mut a);
     key(&mut a, KeyCode::Esc);
     assert!(!a.running());
     await_sessions(&mut a, false, &[], "the run was stopped");
+    // stopped before its start has answered
+    key(&mut a, KeyCode::Enter);
+    assert!(a.running());
+    key(&mut a, KeyCode::Esc);
+    assert!(!a.running());
+    await_sessions(&mut a, true, &[], "the start was given up");
+    // whether the start had made its run or not, the app's client is left with none: not
+    // the one the panes showed before either, which the start would have closed
+    lab_wait(&mut a, "the start that was given up has answered", |a| a.ctx.runs.of_client(crate::tui::client::CLIENT).is_empty());
     // a slot given another model
     key(&mut a, KeyCode::Enter);
-    await_sessions(&mut a, false, &three, "the third arena run");
+    going(&mut a);
     a.arena_set_model(2, "tiny-moe");
-    assert!(!a.running());
+    assert!(!a.running() && a.arena_ui.run.is_none(), "the run is closed with its panes: {}", a.status);
     await_sessions(&mut a, false, &[], "a slot changed its model");
     // the view left
     key(&mut a, KeyCode::Enter);
-    await_sessions(&mut a, false, &[("tiny-dense", dense), ("tiny-moe", moe), ("tiny-moe", moe)], "the fourth arena run");
+    going(&mut a);
     key(&mut a, KeyCode::Char('1'));
     assert_eq!(a.view, View::Playground);
+    assert!(!a.running());
     await_sessions(&mut a, false, &[], "the arena was left");
+    a.n64_pace = false;
+    a.max_tokens = 8;
 
-    // two panes on one model, room for one session: the models are loaded already, so
-    // it is the second pane's session the governor refuses
+    // two panes on one model, room for one session: the model is loaded already, so it
+    // is the second pane's session the governor refuses. (A start that is refused releases
+    // the models nobody uses and is tried once more, and what that frees is room. Here it
+    // frees nothing: both models are in use, held as a chat would hold them.)
     key(&mut a, KeyCode::Char('2'));
     a.arena_remove(2);
     a.arena_set_model(1, "tiny-dense");
+    let in_use = ["tiny-dense", "tiny-moe"].map(|id| a.ctx.load(&a.entry(id).unwrap().clone()).unwrap());
     free(2 * dense - 1);
     key(&mut a, KeyCode::Enter);
     lab_wait(&mut a, "the refused pane", |a| a.mem_warn.is_some() || !a.running());
-    let w = a.mem_warn.as_ref().expect("the second session does not fit: the dialog comes up");
+    let w = a.mem_warn.as_ref().unwrap_or_else(|| panic!("the second session does not fit: the dialog comes up (status: {}, loaded: {:?})", a.status, a.ctx.loaded()));
     assert!(matches!(w.pending, crate::tui::arena::MemPending::Arena));
     let refusal = w.assessment.as_ref().unwrap();
     assert_eq!(refusal["assessment"]["plan"], "arena pane B on tiny-dense");
@@ -635,11 +666,11 @@ fn panes_hold_one_session_each_while_their_run_lives() {
     // "this run" runs it past the check
     key(&mut a, KeyCode::Char('1'));
     assert!(a.running());
-    await_sessions(&mut a, false, &[("tiny-dense", dense), ("tiny-dense", dense)], "the run started anyway");
     wait(&mut a);
     assert!(a.panes[..2].iter().all(|p| p.gen_count() > 0));
     await_sessions(&mut a, true, &[], "and ended");
-    assert_eq!(lab_resources(&a, &a.arena_scope)["effective_policy"], "enforce", "this run set no lasting scope");
+    assert_eq!(lab_resources(&a, &scope_of(&a, Some("arena")))["effective_policy"], "enforce", "this run set no lasting scope");
+    drop(in_use);
     let _ = std::fs::remove_dir_all(&a.report_dir);
 }
 
@@ -651,17 +682,18 @@ fn a_model_exported_again_is_reloaded() {
     copy_tree(&tiny_root(), &root);
     let probe = Arc::new(FixedProbe::machine(64 * GIB, 64 * GIB, 8));
     let cfg = GovernorConfig { headroom_bytes: Some(0), safety_factor: 1.0, worker_overhead_bytes: 0, probe_ttl_ms: 0, ..Default::default() };
-    let mut a = App::with_ctx(Ctx::open_with(root.clone(), Governor::new(probe, cfg, None)).unwrap()).unwrap();
+    let mut a = owned(App::with_ctx(Ctx::open_with(root.clone(), Governor::new(probe, cfg, None)).unwrap()).unwrap());
     a.report_dir = root.join("reports");
     select_model(&mut a, "tiny-dense");
     let dir = a.selected().unwrap().dir.clone();
     assert!(dir.starts_with(&root));
     a.max_tokens = 8;
     a.input.set("the wired is");
-    let handle = |a: &App| {
-        let c = a.cache.lock().unwrap();
-        assert_eq!(c.len(), 1, "one handle per model, not one per export");
-        c.values().next().unwrap().clone()
+    // neither a run of the playground nor the chat keeps a handle in the app: the weights
+    // they ran on are the ones the context serves for the model as it is on disk
+    let served = |a: &App| {
+        let e = a.selected().unwrap().clone();
+        a.ctx.load(&e).unwrap()
     };
     let run = |a: &mut App| {
         key(a, KeyCode::Enter);
@@ -670,13 +702,13 @@ fn a_model_exported_again_is_reloaded() {
         a.panes[0].toks.iter().map(|t| (t.stat.id, t.stat.logprob)).collect::<Vec<_>>()
     };
     let first = run(&mut a);
-    let m1 = handle(&a);
+    let m1 = served(&a);
     assert_eq!(run(&mut a), first, "same seed, same weights: the same tokens");
-    assert!(Arc::ptr_eq(&m1, &handle(&a)), "an unchanged export is not loaded twice");
+    assert!(Arc::ptr_eq(&m1, &served(&a)), "an unchanged export is not loaded twice");
 
     reexport(&dir, 1);
     let second = run(&mut a);
-    let m2 = handle(&a);
+    let m2 = served(&a);
     assert!(!Arc::ptr_eq(&m1, &m2), "the new export was loaded");
     assert_ne!(second, first, "and it is the one that ran");
     assert_eq!(a.ctx.loaded().len(), 1, "the context holds the new export only");
@@ -684,16 +716,21 @@ fn a_model_exported_again_is_reloaded() {
     assert_eq!(Arc::strong_count(&m1), 1, "nothing in the app holds the old weights");
     drop(m1);
 
-    // the chat: a session opened on the old export is not carried over to the new one
+    // the chat: its session is the core's and runs on the weights the context serves. A
+    // session that gave its KV cache back (the view was left) asks for its model again
+    // before its next turn, so the export that is on disk then is the one that runs.
     key(&mut a, KeyCode::Char('c'));
     a.chat.conv.cfg.reply_cap = 32;
     say(&mut a, "hello lain");
     let held = session_bytes(&a, "tiny-dense", a.chat.conv.cfg.ctx_cap);
     await_sessions(&mut a, true, &[("tiny-dense", held)], "the chat session");
-    assert!(Arc::ptr_eq(&m2, &handle(&a)));
+    assert!(Arc::ptr_eq(&m2, &served(&a)));
     reexport(&dir, 2);
+    a.switch_view(View::Playground);
+    await_sessions(&mut a, true, &[], "the chat view was left");
+    a.switch_view(View::Chat);
     say(&mut a, "hello again");
-    let m3 = handle(&a);
+    let m3 = served(&a);
     assert!(!Arc::ptr_eq(&m2, &m3), "the chat loaded the new export");
     let t = a.chat.conv.turns.last().unwrap();
     assert!(t.notice.is_none() && t.stats.reused == 0, "its KV was primed from scratch");

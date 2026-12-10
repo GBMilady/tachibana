@@ -28,8 +28,25 @@ fn playground_streams() {
     assert!(!stats.contains('·') && !stats.contains(" tok ·"), "{stats}");
 }
 
-/// With N64 pacing the worker finishes long before the display does. `q` must act on
-/// what is on screen: drop the buffered tokens and continue under the new mode.
+/// Pumps the event loop until pane 0 holds `n` generated tokens or the run has ended.
+fn until_shown(a: &mut App, n: usize) {
+    let t0 = Instant::now();
+    while a.panes[0].gen_count() < n && a.running() {
+        pump(a);
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(t0.elapsed() < Duration::from_secs(120), "no {n} tokens in two minutes (status: {})", a.status);
+    }
+}
+
+/// The run pane 0 shows, as the core has it now (`run_state`).
+fn run_now(a: &App) -> Value {
+    let run = a.arena_ui.run.clone().expect("the pane shows a run");
+    a.client.call(None, "run_state", json!({"run_id": run})).expect("run_state answers")
+}
+
+/// With N64 pacing the core samples long before it shows. `q` must act on what is on
+/// screen: what was sampled and not shown is dropped, and the run continues under the new
+/// mode from there.
 #[test]
 fn live_retune_under_n64_pacing() {
     let mut a = app();
@@ -40,29 +57,38 @@ fn live_retune_under_n64_pacing() {
     a.max_tokens = 96;
     key(&mut a, KeyCode::Char('n'));
     key(&mut a, KeyCode::Enter);
-    wait_job(&mut a);
-    if a.panes[0].toks.len() < 8 {
-        println!("SKIP: generation stopped after {} tokens", a.panes[0].toks.len());
+    until_shown(&mut a, 5);
+    let ahead = run_now(&a)["sides"][0]["pending"].as_u64().unwrap_or(0);
+    if !a.running() || ahead < 3 {
+        println!("SKIP: generation stopped after {} tokens ({ahead} waiting to be shown)", a.panes[0].toks.len());
         return;
     }
-    assert!(a.busy() && !a.running(), "the job is done but the reveal is pending");
-    a.panes[0].revealed = 5.0;
-    let head: Vec<u32> = a.panes[0].toks[..5].iter().map(|t| t.stat.id).collect();
-    let prompt_len = a.panes[0].prompt.len();
+    assert!(a.busy() && a.running(), "the run goes on while it is being shown");
+    let head: Vec<u32> = a.panes[0].toks.iter().map(|t| t.stat.id).collect();
+    let prompt_len = a.panes[0].prime.expect("the prompt was fed").0;
     let was_qat = a.qat;
     key(&mut a, KeyCode::Char('q'));
     assert_ne!(a.qat, was_qat);
-    assert_eq!(a.panes[0].toks.len(), 6, "buffered tokens dropped, marker appended");
-    assert!(a.panes[0].toks[5].marker);
     assert!(a.running(), "generation continues under the new mode");
-    wait_job(&mut a);
+    // the mark is where the run was when the key was pressed: at most a token or two past
+    // what this test had seen, far from the tokens that were waiting
+    let t0 = Instant::now();
+    while !a.panes[0].toks.iter().any(|t| t.marker) {
+        pump(&mut a);
+        assert!(t0.elapsed() < Duration::from_secs(60), "no marker (status: {})", a.status);
+    }
+    let at = a.panes[0].toks.iter().position(|t| t.marker).unwrap();
+    assert!(at >= head.len() && at < head.len() + ahead as usize, "buffered tokens dropped, marker appended: {at} tokens kept of {} seen and {ahead} waiting", head.len());
+    // the rest at once: the pace control reaches a run that is going
+    key(&mut a, KeyCode::Char('n'));
+    wait(&mut a);
     let p = &a.panes[0];
-    assert_eq!(&p.gen_ids()[..5], &head[..], "shown tokens are kept");
-    assert_eq!(p.prime.unwrap().0, prompt_len + 5, "KV cache re-primed from prompt + shown tokens");
+    let ids: Vec<u32> = p.toks.iter().filter(|t| !t.marker).map(|t| t.stat.id).collect();
+    assert_eq!(&ids[..head.len()], &head[..], "shown tokens are kept");
+    assert_eq!(p.prime.unwrap().0, prompt_len + at, "KV cache re-primed from prompt + shown tokens");
     assert!(p.gen_count() <= 96);
     assert!(p.sub.contains(a.quant().label()));
-    a.n64_pace = false;
-    pump(&mut a);
+    assert_eq!(p.toks.iter().filter(|t| t.marker).count(), 1);
     println!("{}", screen(&mut a, 150, 30));
 }
 
@@ -99,14 +125,19 @@ fn esc_stops_a_paced_reveal() {
     a.max_tokens = 48;
     key(&mut a, KeyCode::Char('n'));
     key(&mut a, KeyCode::Enter);
-    wait_job(&mut a);
-    if a.panes[0].toks.len() < 6 {
-        println!("SKIP: generation stopped after {} tokens", a.panes[0].toks.len());
+    until_shown(&mut a, 3);
+    let ahead = run_now(&a)["sides"][0]["pending"].as_u64().unwrap_or(0);
+    if !a.running() || ahead < 3 {
+        println!("SKIP: generation stopped after {} tokens ({ahead} waiting to be shown)", a.panes[0].toks.len());
         return;
     }
-    a.panes[0].revealed = 3.0;
+    let seen = a.panes[0].toks.len();
     key(&mut a, KeyCode::Esc);
-    assert_eq!(a.panes[0].toks.len(), 3);
+    // the pane keeps what the run had shown when it was stopped; what waited is gone
+    let now = run_now(&a);
+    let kept = a.panes[0].toks.len();
+    assert!(kept >= seen && kept < seen + ahead as usize, "{kept} tokens kept of {seen} seen and {ahead} waiting");
+    assert_eq!((now["state"].as_str(), now["sides"][0]["generated"].as_u64(), now["sides"][0]["pending"].as_u64()), (Some("stopped"), Some(kept as u64), Some(0)), "the pane holds what the stopped run holds");
     assert_eq!(a.panes[0].done, Some(StopReason::Cancelled));
     assert!(!a.busy());
 }
@@ -121,31 +152,23 @@ fn n64_pacing_reveals_at_model_speed() {
     a.max_tokens = 64;
     key(&mut a, KeyCode::Char('n'));
     key(&mut a, KeyCode::Enter);
-    let t0 = Instant::now();
-    let mut done_at = None;
-    // generation finishes long before the paced reveal does
-    while a.running() {
-        a.drain();
-        std::thread::sleep(Duration::from_millis(2));
-        assert!(t0.elapsed() < Duration::from_secs(60));
-    }
-    a.drain();
-    a.tick();
+    let start = Instant::now();
+    // generation is long done before the paced display is
+    until_shown(&mut a, 1);
+    let side = run_now(&a)["sides"][0].clone();
+    assert!(side["pending"].as_u64().unwrap_or(0) > 0, "paced display lags generation ({} shown, {} waiting)", side["generated"], side["pending"]);
+    // the pane knows how far behind it is, and its stats row says so: shown/sampled
+    let (shown, sampled) = (a.panes[0].gen_count(), a.panes[0].sampled());
+    assert!(a.panes[0].queued > 0 && sampled > shown, "{shown} shown of {sampled}");
+    let text = screen(&mut a, 150, 42);
+    assert!(text.contains(&format!("{shown}/{sampled} tokens")), "{text}");
+    // (drained only: the pace is the core's, no tick of the app makes it)
+    wait_job(&mut a);
     let p = &a.panes[0];
     let tps = p.n64_tps.expect("model has n64_tps");
-    assert!(p.shown() < p.toks.len(), "paced display lags generation ({} shown of {})", p.shown(), p.toks.len());
     let total = p.toks.len();
-    let start = Instant::now();
-    while a.panes[0].shown() < total {
-        a.tick();
-        std::thread::sleep(Duration::from_millis(5));
-        if a.panes[0].shown() >= total && done_at.is_none() {
-            done_at = Some(start.elapsed());
-        }
-        assert!(start.elapsed() < Duration::from_secs(30));
-    }
     let secs = start.elapsed().as_secs_f64();
-    println!("N64 pacing: {total} tokens at {tps} tok/s, reveal took {:.2}s more after generation ended", secs);
+    println!("N64 pacing: {total} tokens at {tps} tok/s, shown in {:.2}s", secs);
     assert!(secs > 0.3 * total as f64 / tps, "reveal was not paced");
 }
 
@@ -268,7 +291,6 @@ fn fake_run(a: &mut App) {
         let stat = TokenStat { id: n, logprob: -((n % 7) as f32), entropy: 1.5, rank: 0 };
         p.toks.push(Tok { text: " word".into(), stat, special: false, marker: false });
     }
-    p.revealed = p.toks.len() as f64;
 }
 
 /// A click on a region of the frame drawn at this size (`support::click` draws at 150x46,
@@ -667,3 +689,53 @@ fn the_borrowed_prompt_and_text_box_keep_to_the_column_they_are_handed() {
     .unwrap();
     assert!(row(t.backend().buffer(), 16).chars().skip(12).collect::<String>().trim_end().ends_with("columns of its box") && row(t.backend().buffer(), 17).trim().is_empty());
 }
+
+/// A random seed is the core's draw at every run, also now that the controls of the views
+/// are session values in the core: the seed a run was given becomes "last used" in the
+/// app, and with it the session's value of the seed setting, and the next run is still
+/// not handed it (a seed left out is filled from the settings only where "random seed
+/// every run" was set to off). The same for the turns of a chat.
+#[test]
+fn a_random_seed_is_drawn_for_every_run_whatever_the_session_holds() {
+    let (_probe, mut a) = lab_app(64 * GIB);
+    key(&mut a, KeyCode::Char('1'));
+    select_model(&mut a, "tiny-dense");
+    a.max_tokens = 8;
+    a.input.set("the wired is");
+    key(&mut a, KeyCode::Char('z'));
+    assert!(a.seed_random[0], "{}", a.status);
+    let mut seeds = Vec::new();
+    for _ in 0..3 {
+        key(&mut a, KeyCode::Enter);
+        wait(&mut a);
+        assert!(a.panes[0].gen_count() > 0, "{}", a.status);
+        seeds.push(a.panes[0].seed.expect("the run says its seed"));
+        assert_eq!(a.seed, *seeds.last().unwrap(), "the seed used is the app's last used");
+        // a key between two runs: what the controls hold goes to the core, the seed too
+        key(&mut a, KeyCode::Char('h'));
+        assert_eq!(a.ctx.read_settings(|s| (s.get(settings::key::SEED), s.get(settings::key::SEED_RANDOM))), (json!(a.seed), json!(true)));
+    }
+    assert!(seeds[0] != seeds[1] && seeds[1] != seeds[2], "three runs, three draws: {seeds:?}");
+    // fixed again: the next two runs have the seed that is shown
+    key(&mut a, KeyCode::Char('z'));
+    let fixed = a.seed;
+    for _ in 0..2 {
+        key(&mut a, KeyCode::Enter);
+        wait(&mut a);
+        assert_eq!(a.panes[0].seed, Some(fixed));
+    }
+
+    // the chat draws per turn (its own switch is on unless somebody set it off)
+    key(&mut a, KeyCode::Char('c'));
+    a.chat.conv.cfg.reply_cap = 8;
+    assert!(a.seed_random[2]);
+    let mut turns = Vec::new();
+    for text in ["hello", "and again", "once more"] {
+        say(&mut a, text);
+        turns.push(a.chat.conv.turns.last().unwrap().stats.seed);
+        key(&mut a, KeyCode::Tab);
+        key(&mut a, KeyCode::BackTab);
+    }
+    assert!(turns[0] != turns[1] && turns[1] != turns[2], "three turns, three draws: {turns:?}");
+}
+

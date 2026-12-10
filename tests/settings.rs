@@ -5,7 +5,18 @@
 //! a models root removed, so neither the developer's configuration directory nor their
 //! shell reaches a test. In-process contexts are on a `resources::FixedProbe` and are
 //! handed their settings from a file under a temp dir.
+//!
+//! A run of the binary that loads a model does not depend on how much memory the machine
+//! has free either: such a call carries the memory guard's own override for that call
+//! (`--mem-guard off` after the command, `mem_guard` in the arguments; before a short form,
+//! which takes no flag after it, for that run). It is given call by call and not to every
+//! run, because the runs that ask what the guard and the settings say (`resources`,
+//! `settings_get`) must see them as they are; a run under a profile whose policy is `warn`
+//! is not refused in the first place.
 
+mod common;
+
+use common::door_web::Web;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -357,20 +368,20 @@ fn a_hostile_settings_file_never_reaches_a_headless_run() {
     let file = file.to_str().unwrap();
     let lures = [("TACHIBANA_SETTINGS", file), ("TACHIBANA_SETTINGS_FILE", file), ("TACHIBANA_CONFIG", file), ("TACHIBANA_PROFILE", "hostile"), ("TACHIBANA_SETTINGS_WRITE", "1")];
 
-    let script = r#"{"model": "tiny-dense", "steps": [{"user": "hi"}, {"user": "who are you?"}], "seed": 3}"#;
+    let script = r#"{"model": "tiny-dense", "steps": [{"user": "hi"}, {"user": "who are you?"}], "seed": 3, "mem_guard": "off"}"#;
     let calls: Vec<Vec<&str>> = vec![
-        vec!["--json", "generate", "--model", "tiny-dense", "--prompt", "The Wired is", "--seed", "5", "--per-token"],
-        vec!["--json", "call", "generate", r#"{"model": "tiny-moe", "prompt": "hello", "seed": 7}"#],
-        vec!["--json", "gen", "--model", "tiny-moe", "--max", "6"],
-        vec!["--json", "score", "--model", "tiny-dense", "--text", "the wired is not merely a network of computers"],
+        vec!["--json", "generate", "--model", "tiny-dense", "--prompt", "The Wired is", "--seed", "5", "--per-token", "--mem-guard", "off"],
+        vec!["--json", "call", "generate", r#"{"model": "tiny-moe", "prompt": "hello", "seed": 7, "mem_guard": "off"}"#],
+        vec!["--json", "--mem-guard", "off", "gen", "--model", "tiny-moe", "--max", "6"],
+        vec!["--json", "score", "--model", "tiny-dense", "--text", "the wired is not merely a network of computers", "--mem-guard", "off"],
         vec!["--json", "tokenize", "--text", "hello lain"],
         vec!["--json", "models"],
         vec!["--json", "call", "chat_script", script],
-        vec!["--json", "chat", "--model", "tiny-dense", "--auto", "1", "--seed", "4"],
-        vec!["--json", "call", "chat_open", r#"{"model": "tiny-dense"}"#],
+        vec!["--json", "--mem-guard", "off", "chat", "--model", "tiny-dense", "--auto", "1", "--seed", "4"],
+        vec!["--json", "call", "chat_open", r#"{"model": "tiny-dense", "mem_guard": "off"}"#],
         vec!["--json", "settings_get"],
         vec!["--json", "--no-settings", "settings_get"],
-        vec!["gen", "--model", "tiny-dense", "--max", "6"],
+        vec!["--mem-guard", "off", "gen", "--model", "tiny-dense", "--max", "6"],
         vec!["list"],
         vec!["--help"],
     ];
@@ -407,10 +418,11 @@ fn a_hostile_settings_file_never_reaches_a_headless_run() {
     let tools = servers[0].tools();
     let instructions = servers[0].instructions.clone();
     let answers = |c: &mut Client| -> Vec<Value> {
-        let g = c.tool("generate", json!({"model": "tiny-dense", "prompt": "The Wired is", "seed": 5})).unwrap();
-        let o = c.tool("chat_open", json!({"model": "tiny-dense", "seed": 1})).unwrap();
+        let g = c.tool("generate", json!({"model": "tiny-dense", "prompt": "The Wired is", "seed": 5, "mem_guard": "off"})).unwrap();
+        // (the override of `chat_open` is the session's own policy: it covers the turn)
+        let o = c.tool("chat_open", json!({"model": "tiny-dense", "seed": 1, "mem_guard": "off"})).unwrap();
         let t = c.tool("chat_send", json!({"session_id": o["session_id"], "user": "hello"})).unwrap();
-        let s = c.job("chat_script", json!({"model": "tiny-dense", "steps": [{"user": "hi"}], "seed": 3}));
+        let s = c.job("chat_script", json!({"model": "tiny-dense", "steps": [{"user": "hi"}], "seed": 3, "mem_guard": "off"}));
         let get = c.tool("settings_get", json!({})).unwrap();
         for r in [&g, &o, &t, &s, &s["result"]] {
             assert!(r.get("settings").is_none(), "a settings block: {r}");
@@ -432,6 +444,158 @@ fn a_hostile_settings_file_never_reaches_a_headless_run() {
     for home in [&hostile, &garbage] {
         assert_eq!(std::fs::read_dir(home.user_file().parent().unwrap()).unwrap().count(), 1);
     }
+}
+
+/// The gate's two `web` cases. The web server is the user's own front end, so unlike a
+/// headless run it does read a settings file and may save to it; what the gate proves is
+/// that it reads and writes only what its own command line and its own home say. With
+/// `--no-settings` under a hostile home every answer is the clean user's and no file is
+/// touched. Without the flag it reads its home's file and no other, whatever the
+/// environment names. A file that cannot be read does not stop it: it starts on the
+/// built-in settings, says why, saves nothing, and leaves the file as it is.
+#[test]
+fn a_hostile_settings_file_reaches_the_web_server_only_through_its_own_home() {
+    let clean = Home::new("web-clean");
+    let hostile = Home::new("web-hostile");
+    hostile.write_user(&hostile_file());
+    let garbage = Home::new("web-garbage");
+    garbage.write_user("{ this is not a settings file");
+    let own = Home::new("web-own");
+    own.write_user(USER);
+    let lure = hostile.user_file();
+    let lure = lure.to_str().unwrap();
+    let lures = [("TACHIBANA_SETTINGS", lure), ("TACHIBANA_SETTINGS_FILE", lure), ("TACHIBANA_CONFIG", lure), ("TACHIBANA_PROFILE", "hostile"), ("TACHIBANA_SETTINGS_WRITE", "1")];
+    // a server in a home's own directories (the door's server has `<dir>/home` as its HOME)
+    let serve = |home: &Home, flags: &[&str], env: &[(&str, &str)]| -> Web {
+        let xdg = home.dir.join("xdg");
+        let mut all: Vec<(&str, &str)> = vec![("XDG_CONFIG_HOME", xdg.to_str().unwrap())];
+        all.extend_from_slice(env);
+        let (mut w, address) = Web::spawn_in(home.dir.clone(), flags, &all);
+        w.sign_in(&address);
+        w
+    };
+    let ask = |w: &Web, op: &str, arguments: Value| -> Value {
+        let v = w.post("/api/call", &json!({"op": op, "arguments": arguments})).json();
+        assert_eq!(v["ok"], true, "{op}: {v}");
+        v["result"].clone()
+    };
+    let page = |w: &Web| w.get("/").text();
+    // a row that no settings file gave: built in, the command line's root, or the one
+    // variable the door gives every server (no memory headroom, `doors::PINNED`)
+    let from_no_file = |r: &Value| r["source"] == "builtin" || r["source"] == "command_line" || (r["source"] == "environment" && r["key"] == key::MEM_HEADROOM_MB);
+
+    // ---- with --no-settings: the clean user's answers under every home ----
+    let answers = |w: &Web| -> Vec<Value> {
+        let get = ask(w, "settings_get", json!({}));
+        assert_eq!((&get["mode"], &get["profile"], &get["file"], &get["sha256"], &get["save_target"]), (&json!("builtin"), &Value::Null, &Value::Null, &Value::Null, &Value::Null));
+        assert_eq!(get["interactive"], true);
+        assert_eq!(get["problems"], json!([]));
+        assert!(get["settings"].as_array().unwrap().iter().all(|r| from_no_file(r)), "{}", get["settings"]);
+        let g = ask(w, "generate", json!({"model": "tiny-dense", "prompt": "The Wired is", "seed": 5, "mem_guard": "off"}));
+        let r = ask(w, "resources", json!({}));
+        let picked = json!([r["effective_policy"], r["effective_scope"], r["status"]["config"], r["default_threads"]]);
+        // a save has nowhere to go, and says so; the value is in force for this run
+        let save = ask(w, "settings_set", json!({"values": {"sampling.max_tokens": 9}, "scope": "saved"}));
+        assert_eq!(save["not_saved"], "this run has no settings file", "{save}");
+        assert!(page(w).contains(&format!("<html data-theme=\"{}\"", tachibana::themes::DEFAULT)));
+        [get, g, picked, ask(w, "models", json!({}))].into_iter().map(scrubbed).collect()
+    };
+    let plain = serve(&clean, &["--no-settings"], &[]);
+    let want = answers(&plain);
+    for (who, home) in [("hostile", &hostile), ("garbage", &garbage), ("own", &own)] {
+        let w = serve(home, &["--no-settings"], &lures);
+        assert_eq!(answers(&w), want, "{who}");
+        // (the door removes its directory when it goes: the files are looked at first)
+        let text = match who {
+            "hostile" => hostile_file(),
+            "garbage" => "{ this is not a settings file".to_string(),
+            _ => USER.to_string(),
+        };
+        // (a home's file is written in both places a configuration directory can be)
+        for file in [home.user_file(), home.home_file()] {
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "{who}: {} was touched", file.display());
+            assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "{who}: a file beside the settings file");
+        }
+        // the server goes; its home stays for the next case
+        keep(w);
+    }
+    assert!(!clean.user_file().exists() && !clean.home_file().exists(), "a run without settings wrote a settings file");
+    keep(plain);
+
+    // ---- without the flag: this home's file, and no other ----
+    let w = serve(&own, &[], &lures);
+    let get = ask(&w, "settings_get", json!({}));
+    let own_file = own.user_file();
+    assert_eq!(get["file"], own_file.to_str().unwrap(), "{get}");
+    assert_eq!(get["save_target"], own_file.to_str().unwrap());
+    assert_eq!(get["problems"], json!([]));
+    let row = |get: &Value, k: &str| get["settings"].as_array().unwrap().iter().find(|r| r["key"] == k).cloned().unwrap_or_else(|| panic!("no row {k}"));
+    assert_eq!(row(&get, key::THEME)["value"], "night");
+    assert_ne!(row(&get, key::THEME)["source"], "builtin");
+    assert!(page(&w).contains("<html data-theme=\"night\""));
+    // nothing of the hostile file, which every lure names, is in force
+    let hostile_values: Value = serde_json::from_str(&hostile_file()).unwrap();
+    for r in get["settings"].as_array().unwrap() {
+        let k = r["key"].as_str().unwrap();
+        let from_user = serde_json::from_str::<Value>(USER).unwrap()["values"].get(k).is_some();
+        if !from_user && r["source"] != "command_line" && r["source"] != "environment" {
+            assert_ne!(Some(&r["value"]), hostile_values["values"].get(k).filter(|v| **v != r["default"]), "{k} comes from the file the environment named");
+        }
+    }
+    // a save goes to this home's file and to no other
+    let save = ask(&w, "settings_set", json!({"values": {"sampling.max_tokens": 11}, "scope": "saved"}));
+    assert!(save.get("not_saved").is_none() && save["saved"].is_object(), "{save}");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&own_file).unwrap()).unwrap();
+    assert_eq!(saved["values"]["sampling.max_tokens"], 11);
+    assert_eq!(saved["values"]["display.theme"], "night", "a save keeps what it did not change");
+    assert_eq!(std::fs::read_to_string(hostile.user_file()).unwrap(), hostile_file());
+    assert_eq!(std::fs::read_to_string(own.home_file()).unwrap(), USER, "the save went to the configuration directory in force, and nowhere else");
+    keep(w);
+
+    // ---- a file that cannot be read: the server starts, says why, saves nothing ----
+    let w = serve(&garbage, &[], &[]);
+    let get = ask(&w, "settings_get", json!({}));
+    assert_eq!((&get["mode"], &get["file"], &get["save_target"]), (&json!("builtin"), &Value::Null, &Value::Null), "{get}");
+    let problems = get["problems"].as_array().unwrap();
+    assert!(problems.len() == 1 && problems[0]["message"].as_str().unwrap().contains("settings.json") && problems[0]["message"].as_str().unwrap().contains("not valid JSON"), "{problems:?}");
+    assert!(get["settings"].as_array().unwrap().iter().all(|r| from_no_file(r)));
+    let save = ask(&w, "settings_set", json!({"values": {"sampling.max_tokens": 9}, "scope": "saved"}));
+    assert_eq!(save["not_saved"], "this run has no settings file", "{save}");
+    for file in [garbage.user_file(), garbage.home_file()] {
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ this is not a settings file", "{} was touched", file.display());
+        assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+    }
+    keep(w);
+
+    // ---- a file with values that cannot be read, as the user's own: read as the terminal
+    // reads it (what can be read is in force, each value that cannot is named and is not),
+    // and left as it is until the user saves ----
+    let w = serve(&hostile, &[], &[]);
+    let get = ask(&w, "settings_get", json!({}));
+    assert_eq!(get["file"], hostile.user_file().to_str().unwrap());
+    let named: Vec<&str> = get["problems"].as_array().unwrap().iter().filter_map(|p| p["key"].as_str()).collect();
+    for k in [key::TOP_P, key::MEM_SAFETY, key::CHAT_KV_MODE, key::THEME] {
+        assert!(named.contains(&k), "{k} is not named: {named:?}");
+        // (the value in force is one the setting takes: the saved one where that can be
+        // read, else the built-in)
+        let r = row(&get, k);
+        assert!(settings::def(k).unwrap().check(&r["value"]).is_ok(), "{k}: {} is in force", r["value"]);
+    }
+    let theme = row(&get, key::THEME)["value"].as_str().expect("the theme in force is a name").to_string();
+    assert!(tachibana::themes::theme(&theme).is_some() && page(&w).contains(&format!("<html data-theme=\"{theme}\"")), "a theme that is no theme reached the page");
+    for file in [hostile.user_file(), hostile.home_file()] {
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), hostile_file(), "{} was touched", file.display());
+        assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+    }
+    keep(w);
+}
+
+/// Stops a door's server and keeps its directory: the door removes its directory when it
+/// is dropped, and here that directory is a home that the test goes on to look at.
+fn keep(mut w: Web) {
+    w.type_line("q");
+    assert_eq!(w.exited(Duration::from_secs(20)), Some(0));
+    std::mem::forget(w);
 }
 
 /// A context nobody handed settings has the built-in ones, whatever the process
@@ -461,7 +625,7 @@ fn shared_and_profile_fill_what_was_left_out_and_the_result_says_so() {
     home.write_user(USER);
     let file = home.user_file();
     let (path, hash) = (file.to_str().unwrap().to_string(), sha256(&file));
-    let gen = ["generate", "--model", "tiny-dense", "--prompt", "The Wired is"];
+    let gen = ["generate", "--model", "tiny-dense", "--prompt", "The Wired is", "--mem-guard", "off"];
 
     // shared: the saved shared values; not the app's theme, not the TUI's own seed, and not
     // the profile the TUI uses
@@ -493,7 +657,7 @@ fn shared_and_profile_fill_what_was_left_out_and_the_result_says_so() {
     assert_eq!(r["settings"]["applied"], json!({"temperature": 0.0, "top_p": 0.5, "max_tokens": 5, "variant": {"quant": "n64", "top_k": 2}, "threads.default": 3, "memory.policy": "warn", "memory.safety": 1.3}));
     assert_eq!(r["variant"], json!({"quant": "n64", "top_k": 2, "label": "N64-QAT k=2"}));
     // `call` is filled the same way, and --no-settings is the built-ins whatever the file says
-    let r = home.json(&["--profile", "agent-eval", "call", "generate", r#"{"model": "tiny-dense", "prompt": "x", "max_tokens": 2, "seed": 8}"#]);
+    let r = home.json(&["--profile", "agent-eval", "call", "generate", r#"{"model": "tiny-dense", "prompt": "x", "max_tokens": 2, "seed": 8, "mem_guard": "off"}"#]);
     assert_eq!(r["settings"]["applied"], json!({"temperature": 0.0, "threads.default": 4}));
     assert_eq!(r["seed"], 8);
     assert!(home.json(&[&["--no-settings"], &gen[..], &["--max-tokens", "2"]].concat()).get("settings").is_none());
@@ -509,14 +673,14 @@ fn shared_and_profile_fill_what_was_left_out_and_the_result_says_so() {
     let r = home.json(&["--profile", "n64-strict", "gen", "--model", "tiny-moe", "--temp", "0.9"]);
     assert_eq!(r["settings"]["applied"], json!({"top_p": 0.5, "max_tokens": 5, "variant": {"quant": "n64", "top_k": 2}, "threads.default": 3, "memory.policy": "warn", "memory.safety": 1.3}));
     assert_eq!((&r["seed"], &r["generated"], &r["variant"]["label"]), (&json!(42), &json!(5), &json!("N64-QAT k=2")), "gen's own seed where the profile sets none");
-    let r = home.json(&["--profile", "agent-eval", "gen", "--model", "tiny-dense", "--max", "3"]);
+    let r = home.json(&["--profile", "agent-eval", "--mem-guard", "off", "gen", "--model", "tiny-dense", "--max", "3"]);
     assert_eq!((&r["settings"]["applied"]["seed"], &r["variant"]["quant"], &r["generated"]), (&json!(42), &json!("fp32"), &json!(3)), "gen's own FP32 where the profile sets no precision");
-    let r = home.json(&["--settings", "shared", "chat", "--model", "tiny-dense", "--auto", "1", "--seed", "2", "--reply", "9"]);
+    let r = home.json(&["--settings", "shared", "--mem-guard", "off", "chat", "--model", "tiny-dense", "--auto", "1", "--seed", "2", "--reply", "9"]);
     assert_eq!(r["settings"]["applied"], json!({"temperature": 0.0, "top_p": 0.5, "variant": {"quant": "fp32"}, "config": {"ctx_cap": 96, "kv_mode": "reset"}, "threads.default": 3, "memory.safety": 1.3}));
     let cfg = &r["state"]["config"];
     assert_eq!((&cfg["reply_cap"], &cfg["ctx_cap"], &cfg["kv_mode"], &cfg["system"]), (&json!(9), &json!(96), &json!("reset"), &json!("")), "--reply wins; the saved system prompt is the TUI's own");
     // human output is the op's as ever; the block is in the result object
-    let o = home.run(&["--profile", "agent-eval", "gen", "--model", "tiny-dense", "--max", "3"]);
+    let o = home.run(&["--profile", "agent-eval", "--mem-guard", "off", "gen", "--model", "tiny-dense", "--max", "3"]);
     assert!(o.status.success() && stderr(&o).contains("seed 42") && stderr(&o).contains("FP32"), "{}", stderr(&o));
 }
 
@@ -525,7 +689,7 @@ fn shared_and_profile_fill_what_was_left_out_and_the_result_says_so() {
 fn settings_that_cannot_be_read_stop_a_headless_run_and_are_left_alone() {
     let home = Home::new("errors");
     // nothing saved yet: `shared` is then the built-ins, and a profile cannot be found
-    let r = home.json(&["--settings", "shared", "generate", "--model", "tiny-dense", "--prompt", "x", "--max-tokens", "2"]);
+    let r = home.json(&["--settings", "shared", "generate", "--model", "tiny-dense", "--prompt", "x", "--max-tokens", "2", "--mem-guard", "off"]);
     assert!(r.get("settings").is_none());
     assert_eq!(home.json(&["--settings", "shared", "settings_get"])["mode"], "shared");
     assert!(home.usage_error(&["--profile", "nobody", "models"]).contains("no profile \"nobody\""));
@@ -550,7 +714,7 @@ fn settings_that_cannot_be_read_stop_a_headless_run_and_are_left_alone() {
     // a key this version does not know is reported and kept; the run goes on
     let newer = home.dir.join("newer.json");
     std::fs::write(&newer, r#"{"schema": "tachibana/settings/v1", "values": {"sampling.max_tokens": 2, "future.key": 1}}"#).unwrap();
-    let o = home.run(&["--json", "--settings", newer.to_str().unwrap(), "generate", "--model", "tiny-dense", "--prompt", "x"]);
+    let o = home.run(&["--json", "--settings", newer.to_str().unwrap(), "generate", "--model", "tiny-dense", "--prompt", "x", "--mem-guard", "off"]);
     assert!(o.status.success() && stderr(&o).contains("settings: future.key is not a setting this version knows"), "{}", stderr(&o));
     // a file that is not a settings file of this version: refused whole, never rewritten
     for (text, why) in [("{ nope", "not valid JSON"), (r#"{"schema": "tachibana/settings/v9", "values": {}}"#, "another version"), (r#"{"values": {}}"#, "no \"schema\" member")] {
@@ -586,7 +750,7 @@ fn a_batch_keeps_its_session_settings_for_the_lines_after() {
     let home = Home::new("batch");
     home.write_user(USER);
     let batch = home.dir.join("lines.jsonl");
-    let gen = r#"{"op": "generate", "arguments": {"model": "tiny-dense", "prompt": "The Wired is", "seed": 2}}"#;
+    let gen = r#"{"op": "generate", "arguments": {"model": "tiny-dense", "prompt": "The Wired is", "seed": 2}, "mem_guard": "off"}"#;
     std::fs::write(&batch, format!("{gen}\n{}\n{gen}\n{}\n", r#"{"op": "settings_set", "arguments": {"values": {"sampling.max_tokens": 3}}}"#, r#"{"op": "settings_set", "arguments": {"values": {"memory.policy": "off"}}}"#)).unwrap();
     let o = home.run(&["call", "--batch", batch.to_str().unwrap()]);
     let lines: Vec<Value> = stdout(&o).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
@@ -596,7 +760,7 @@ fn a_batch_keeps_its_session_settings_for_the_lines_after() {
     assert_eq!((&lines[2]["result"]["generated"], &lines[2]["result"]["settings"]), (&json!(3), &json!({"mode": "builtin", "profile": null, "file": null, "sha256": null, "applied": {"max_tokens": 3}, "session": ["max_tokens"]})));
     assert!(lines[3]["ok"] == false && lines[3]["error"].as_str().unwrap().contains("resources_policy"), "{}", lines[3]);
     // the next process starts without it
-    assert!(home.json(&["generate", "--model", "tiny-dense", "--prompt", "x", "--max-tokens", "2"]).get("settings").is_none());
+    assert!(home.json(&["generate", "--model", "tiny-dense", "--prompt", "x", "--max-tokens", "2", "--mem-guard", "off"]).get("settings").is_none());
     assert_eq!(std::fs::read_to_string(home.user_file()).unwrap(), USER);
 }
 
@@ -623,11 +787,11 @@ fn the_three_mcp_modes() {
         assert_eq!(t["inputSchema"]["additionalProperties"], false);
     }
 
-    let gen = json!({"model": "tiny-dense", "prompt": "The Wired is"});
+    let gen = json!({"model": "tiny-dense", "prompt": "The Wired is", "mem_guard": "off"});
     // defaults: nothing read, nothing filled
     let get = defaults.tool("settings_get", json!({})).unwrap();
     assert_eq!((&get["mode"], &get["profile"], &get["file"], &get["sha256"]), (&json!("builtin"), &Value::Null, &Value::Null, &Value::Null));
-    assert!(defaults.tool("generate", json!({"model": "tiny-dense", "prompt": "The Wired is", "max_tokens": 3})).unwrap().get("settings").is_none());
+    assert!(defaults.tool("generate", json!({"model": "tiny-dense", "prompt": "The Wired is", "max_tokens": 3, "mem_guard": "off"})).unwrap().get("settings").is_none());
     // shared: the owner's saved shared values
     let get = shared.tool("settings_get", json!({})).unwrap();
     assert_eq!((&get["mode"], &get["profile"], &get["file"], &get["sha256"]), (&json!("shared"), &Value::Null, &json!(path), &json!(hash)));
@@ -649,14 +813,14 @@ fn the_three_mcp_modes() {
     let seed = row(&get, key::SEED);
     assert_eq!((&seed["value"], &seed["source"], &seed["from"], &seed["read"]), (&json!(42), &json!("profile"), &json!("profile agent-eval"), &json!(true)));
     assert_eq!((row(&get, key::TEMPERATURE)["saved"].clone(), row(&get, key::MAX_TOKENS)["source"].clone()), (json!(0.0), json!("builtin")), "extends builtin: the saved max tokens are not read");
-    let r = profile.tool("generate", json!({"model": "tiny-dense", "prompt": "The Wired is", "max_tokens": 3})).unwrap();
+    let r = profile.tool("generate", json!({"model": "tiny-dense", "prompt": "The Wired is", "max_tokens": 3, "mem_guard": "off"})).unwrap();
     assert_eq!(r["settings"], json!({"mode": "profile", "profile": "agent-eval", "file": path, "sha256": hash, "applied": {"temperature": 0.0, "seed": 42, "threads.default": 4}}));
 
     // a job: filled when it is submitted, reported in its result
-    let st = profile.job("chat_script", json!({"model": "tiny-dense", "steps": [{"user": "hi"}], "config": {"reply_cap": 4}}));
+    let st = profile.job("chat_script", json!({"model": "tiny-dense", "steps": [{"user": "hi"}], "config": {"reply_cap": 4}, "mem_guard": "off"}));
     assert_eq!(st["state"], "done", "{st}");
     assert_eq!(st["result"]["settings"]["applied"], json!({"temperature": 0.0, "threads.default": 4}), "chat seeds follow chat.seed_random, which the profile leaves on");
-    let st = shared.job("chat_script", json!({"model": "tiny-dense", "steps": [{"user": "hi"}], "seed": 1, "config": {"reply_cap": 4}}));
+    let st = shared.job("chat_script", json!({"model": "tiny-dense", "steps": [{"user": "hi"}], "seed": 1, "config": {"reply_cap": 4}, "mem_guard": "off"}));
     assert_eq!(st["result"]["settings"]["applied"]["config"], json!({"ctx_cap": 96, "kv_mode": "reset"}), "{st}");
     assert_eq!((&st["result"]["state"]["config"]["ctx_cap"], &st["result"]["state"]["config"]["reply_cap"]), (&json!(96), &json!(4)));
 
@@ -670,12 +834,12 @@ fn the_three_mcp_modes() {
     assert_eq!((row(&get, key::MAX_TOKENS)["source"].clone(), get["session"]["sampling.seed"].clone()), (json!("session"), json!(77)));
     // over a profile, the session wins and the rest is still the profile's
     profile.tool("settings_set", json!({"values": {"sampling.temperature": 0.4}})).unwrap();
-    let r = profile.tool("generate", json!({"model": "tiny-dense", "prompt": "x", "max_tokens": 2})).unwrap();
+    let r = profile.tool("generate", json!({"model": "tiny-dense", "prompt": "x", "max_tokens": 2, "mem_guard": "off"})).unwrap();
     assert_eq!((&r["settings"]["applied"], &r["settings"]["session"]), (&json!({"temperature": 0.4, "seed": 42, "threads.default": 4}), &json!(["temperature"])));
     // null clears; an argument given still wins
     let s = defaults.tool("settings_set", json!({"values": {"sampling.max_tokens": null, "sampling.seed_random": null}})).unwrap();
     assert_eq!((&s["cleared"], &s["session"]), (&json!(["sampling.max_tokens", "sampling.seed_random"]), &json!({"sampling.seed": 77})));
-    assert!(defaults.tool("generate", json!({"model": "tiny-dense", "prompt": "x", "max_tokens": 2})).unwrap().get("settings").is_none(), "a seed alone fixes nothing");
+    assert!(defaults.tool("generate", json!({"model": "tiny-dense", "prompt": "x", "max_tokens": 2, "mem_guard": "off"})).unwrap().get("settings").is_none(), "a seed alone fixes nothing");
     // what settings_set does not take
     let e = defaults.tool("settings_set", json!({"values": {"memory.policy": "off"}})).unwrap_err();
     assert!(e.contains("resources_policy"), "{e}");
@@ -734,7 +898,7 @@ fn settings_write_takes_an_explicit_path_and_guards_the_owners_file() {
     );
     assert_eq!(std::fs::read_dir(project.parent().unwrap()).unwrap().count(), 1, "no temporary file is left");
     // a run loads it by path
-    let r = home.json(&["--settings", &pp, "--profile", "ci", "generate", "--model", "tiny-dense", "--prompt", "x", "--max-tokens", "2"]);
+    let r = home.json(&["--settings", &pp, "--profile", "ci", "generate", "--model", "tiny-dense", "--prompt", "x", "--max-tokens", "2", "--mem-guard", "off"]);
     assert_eq!(r["settings"]["applied"], json!({"temperature": 0.2, "seed": 42}));
     // an existing profile is updated, the rest of the file stays
     let w = c.tool("settings_write", json!({"path": pp, "profile": "ci", "extends": "shared", "values": {"sampling.temperature": null, "chat.reply_cap": 9}})).unwrap();
@@ -1214,7 +1378,7 @@ fn the_tui_directories_never_become_a_default_location() {
         assert_eq!((&r["read"], &r["source"], &r["value"], r.get("saved")), (&json!(false), &json!("builtin"), &settings::def(k).unwrap().default_value(), None), "{k}");
     }
     // the generation result of such a run has nothing applied: no shared value is set
-    assert!(c.tool("generate", json!({"model": "tiny-dense", "prompt": "x", "max_tokens": 2})).unwrap().get("settings").is_none());
+    assert!(c.tool("generate", json!({"model": "tiny-dense", "prompt": "x", "max_tokens": 2, "mem_guard": "off"})).unwrap().get("settings").is_none());
     drop(c);
     assert!(!reports.exists() && !flags.exists());
     // the TUI does read them: its profile, then its saved value, then the default place
