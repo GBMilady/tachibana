@@ -73,7 +73,7 @@ export function openTokenPalette(insert: (token: string) => void): void {
   openDialog({
     title: "Token palette",
     meta: `${t.specials.length} special tokens, ${t.moods.length} mood tags`,
-    text: "A reply starts with its mood tag. A special token typed into a message is tokenized as the token, not as text.",
+    text: "A reply starts with its mood tag. A special token typed here is tokenized as the token, not as text.",
     body: (
       <Palette
         onPick={(token) => {

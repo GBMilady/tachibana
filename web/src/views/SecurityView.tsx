@@ -149,9 +149,9 @@ export function SecurityView() {
     <div className="plat-view">
       <div className="plat-head">
         <div>
-          <div className="plat-title">Security, RBAC/ACL &amp; Audit Control Plane</div>
+          <div className="plat-title">Security &amp; Access</div>
           <div className="plat-sub">
-            Manage Argon2id accounts, mint scoped Bearer API keys (`tch_...`) for remote TUI/CLI/Agents/Cluster peers, and inspect the live security audit trail.
+            Manage accounts, mint scoped API keys for clients and cluster peers, and read the audit trail.
           </div>
         </div>
         <button type="button" className="plat-btn" onClick={() => void refresh(deniedOnly)}>Refresh</button>
@@ -169,7 +169,7 @@ export function SecurityView() {
           <div><strong>NEW API KEY (shown once — copy now):</strong></div>
           <div><code>{mintedSecret}</code></div>
           <div className="plat-actions">
-            <button type="button" className="plat-btn good" onClick={() => { void navigator.clipboard?.writeText(mintedSecret); status("Copied API key."); }}>
+            <button type="button" className="plat-btn good" onClick={() => { void navigator.clipboard?.writeText(mintedSecret); status("Copied API key"); }}>
               Copy Token
             </button>
             <button type="button" className="plat-btn" onClick={() => setMintedSecret(null)}>Dismiss</button>

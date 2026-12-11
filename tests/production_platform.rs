@@ -245,7 +245,11 @@ fn cluster_mesh_two_nodes_dispatch_and_broadcast() {
 
 #[test]
 fn harness_approval_gate_and_workflow_dag_execution() {
-    let ctx = Ctx::open(tiny_root()).unwrap();
+    let gov = tachibana::resources::Governor::from_env_lookup(
+        std::sync::Arc::new(tachibana::resources::SystemProbe),
+        &|k| (k == "TACHIBANA_MEM_HEADROOM_MB").then(|| "0".to_string()),
+    );
+    let ctx = Ctx::open_with(tiny_root(), gov).unwrap();
     let caller = Caller::cli();
 
     // 1. Harness playbook with gate_each pauses for operator approval, then finishes & indexes artifacts
@@ -312,6 +316,30 @@ fn harness_approval_gate_and_workflow_dag_execution() {
     assert_eq!(wf["run"]["state"], "done");
     assert_eq!(wf["run"]["nodes_done"], 4);
     assert!(wf["run"]["outputs"]["tok_out"].is_array());
+
+    // 3. Full 128-op + control-flow descriptor catalog via workflow_list { include_catalog: true }
+    let cat_res = ctx
+        .call(&caller, "w2", "workflow_list", json!({"include_catalog": true}))
+        .unwrap();
+    let catalog = cat_res["catalog"].as_array().unwrap();
+    assert!(catalog.len() >= 134, "expected 6 flow nodes + 128 ops, got {}", catalog.len());
+
+    // 4. Execute ALL built-in starter workflows end-to-end against root_tiny (including MoE dual-gear & Branch!)
+    for wf_id in [
+        "tpl-circuit-observatory",
+        "tpl-ab-prompt-compare",
+        "tpl-moe-gearshift-audit",
+        "tpl-cluster-fanout",
+    ] {
+        let run_tpl = ctx
+            .call(&caller, &format!("tpl-{wf_id}"), "workflow_run", json!({"id": wf_id, "wait": true}))
+            .unwrap();
+        assert_eq!(
+            run_tpl["run"]["state"], "done",
+            "built-in workflow {wf_id} failed: {:?}",
+            run_tpl["run"]["error"]
+        );
+    }
 }
 
 #[test]

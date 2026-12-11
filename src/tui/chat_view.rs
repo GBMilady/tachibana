@@ -1250,7 +1250,7 @@ impl App {
         }
         self.view = View::Chat;
         self.focus = Focus::Prompt;
-        self.status = "chat: Enter sends, Tab goes to the next pane, Ctrl-Y sends your text as Lain's reply".into();
+        self.status = "chat: Enter sends, Tab goes to the next pane, Ctrl-Y sends your text as a scripted reply".into();
     }
 
     pub(super) fn chat_busy(&self) -> bool {
@@ -1389,7 +1389,7 @@ impl App {
     fn chat_script(&mut self) {
         let text = self.chat.input.text.clone();
         if text.is_empty() {
-            self.status = "type Lain's reply first, e.g. <mood:blush>h-hi...<mem:name=Kirt>".into();
+            self.status = "type the scripted reply first, e.g. <mood:blush>h-hi...<mem:name=Kirt>".into();
             return;
         }
         if self.chat_loading() {
@@ -1405,7 +1405,7 @@ impl App {
             Ok(v) => {
                 self.chat.input.set("");
                 self.chat.scroll_back = 0;
-                self.status = "scripted Lain reply applied (tags executed as if the model had emitted them)".into();
+                self.status = "scripted reply applied (tags executed as if the model had emitted them)".into();
                 if v["replaced"].is_object() {
                     self.status.push_str(" · F3 records the pair: original = rejected, yours = chosen");
                 }

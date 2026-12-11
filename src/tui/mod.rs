@@ -1634,7 +1634,7 @@ impl App {
             KeyCode::Char('k') => self.cycle_k(),
             KeyCode::Char('n') => {
                 self.n64_pace = !self.n64_pace;
-                self.status = if self.n64_pace { "N64 speed simulation ON: output paced at each model's retail n64_tps".into() } else { "N64 speed simulation off".into() };
+                self.status = if self.n64_pace { "N64 pacing on: output at each model's n64_tps".into() } else { "N64 pacing off".into() };
             }
             KeyCode::Char('h') => self.heat = !self.heat,
             KeyCode::Char('[') => self.set_preset(-1),

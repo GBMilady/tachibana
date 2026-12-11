@@ -837,7 +837,7 @@ N64-QAT otherwise.
 ### Chat
 
 A multi-turn conversation with the agent memory and the token protocol
-([README](../README.md#chat-and-the-lain-token-protocol)).
+([README](../README.md#chat)).
 
 <!-- snapshot:frame-chat-120x36 -->
 ```

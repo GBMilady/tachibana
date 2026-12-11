@@ -2425,6 +2425,7 @@ export interface OpArgs {
     mem_guard?: "enforce" | "warn" | "off";
   };
   workflow_list: {
+    include_catalog?: boolean;
     mem_guard?: "enforce" | "warn" | "off";
   };
   workflow_delete: {

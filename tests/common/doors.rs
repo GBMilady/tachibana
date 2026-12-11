@@ -485,6 +485,8 @@ fn open_ctx(mut settings: Settings) -> Arc<Ctx> {
     }
     let governor = Governor::from_env_lookup(Arc::new(FixedProbe::new(machine)), &pinned_env);
     let ctx = Ctx::open_with(root(), governor).expect("the fixture root opens");
+    ctx.workflows.set_dir(None);
+    ctx.scripts.set_dir(None);
     settings.capture_env(&pinned_env);
     settings.outrank(tachibana::settings::key::MODELS_ROOT, json!(root().to_str().unwrap()), tachibana::settings::Source::CommandLine);
     ctx.set_settings(settings);

@@ -47,7 +47,7 @@ function builtin(dialog: BuiltinDialog, sources: Sources): DialogSpec {
       return {
         title: "Stop the server",
         lead: `This ends ${sources.describe.about.name} web.`,
-        text: `Running generations and jobs are cancelled, the server exits, and this page stays open without a connection. Start it again with ${sources.describe.about.name} web.`,
+        text: `Running generations and jobs are cancelled and the server exits. This page stays open without a connection; start it again with ${sources.describe.about.name} web.`,
         cancel: "Cancel",
         choices: [{ key: "1", label: "Stop the server", run: () => void quit().catch((e: unknown) => status(errorText(e), "error")) }],
       };

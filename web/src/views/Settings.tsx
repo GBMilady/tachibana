@@ -751,7 +751,6 @@ export function Settings() {
                 );
               })}
             </List>
-            <p className="pad muted">a profile is a named set of overrides</p>
           </div>
         </Pane>
       </div>

@@ -102,7 +102,7 @@ export function pickModel(spec: ModelPickSpec): void {
   const draft = { ids: spec.picked };
   openDialog({
     title: spec.title,
-    meta: spec.many ? "Space marks, Enter keeps the marked ones" : "Enter picks",
+    meta: spec.many ? "Space marks, Enter keeps" : "Enter picks",
     text: "The models under the models root.",
     body: <Picker spec={spec} draft={draft} />,
     choices: spec.many ? [{ key: "1", label: "Keep the marked models", run: () => spec.done(draft.ids) }] : [],

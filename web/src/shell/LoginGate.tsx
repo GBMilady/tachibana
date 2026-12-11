@@ -38,10 +38,10 @@ export function LoginGate({ onSuccess }: { onSuccess: () => void }) {
     <div className="login-gate">
       <div className="login-card">
         <div className="login-head">
-          <div className="login-brand">TACHIBANA LABS // NAVI CONSOLE</div>
+          <div className="login-brand">TACHIBANA LABS // CONSOLE</div>
           <h1 className="login-title">Sign in to Tachibana</h1>
           <div className="login-sub">
-            {auth.node ? `Node ${auth.node.name} (${auth.node.id})` : "Authenticated network daemon"} · RBAC &amp; Audit active
+            {auth.node ? `Node ${auth.node.name} (${auth.node.id})` : "Connected"} · role-based access and audit log on
           </div>
         </div>
         <div className="login-tabs" role="tablist">
@@ -81,7 +81,7 @@ export function LoginGate({ onSuccess }: { onSuccess: () => void }) {
           </button>
         </div>
         <div className="login-foot">
-          Bootstrap credentials print on first start of <code>tachibana serve</code>, or manage users offline with <code>tachibana auth</code>.
+          Bootstrap credentials are printed on the first <code>tachibana serve</code>. Manage users offline with <code>tachibana auth</code>.
         </div>
       </div>
     </div>

@@ -244,7 +244,7 @@ export function ComparePanel() {
               value={s.compareB === null ? "" : String(s.compareB)}
               onChange={(e) => pinCompare("B", parseRef(e.target.value))}
             >
-              <option value="">— pick Run B (overlays in 3D!) —</option>
+              <option value="">— pick Run B —</option>
               {refOptions.map((o) => (
                 <option key={o.key} value={o.key}>
                   {o.label}
@@ -254,7 +254,7 @@ export function ComparePanel() {
           </div>
           {!cmp ? (
             <p className="faint x3d-hint">
-              Save two runs into slots (e.g. FP32 vs N64, or Base vs Steered) and select Run A &amp; Run B here to overlay both trajectories in 3D and diff layers, routers, and neurons.
+              Save two runs into slots, then pick Run A and Run B to overlay them and diff layers, routers and neurons.
             </p>
           ) : null}
         </div>

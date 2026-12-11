@@ -50,10 +50,14 @@ pub enum NodeKind {
     Input,
     /// Invokes any registered Tachibana op (locally or on a cluster peer).
     Op,
-    /// Pure JSON data-shuttling / transform node (`extract`, `merge`, `template`, `math`, `filter`, `sort_top`, `switch`).
+    /// Pure JSON data-shuttling / transform node (`extract`, `merge`, `template`, `math`, `filter`, `sort_top`, `diff_json`, `switch`).
     Transform,
     /// Maps an op over an input array in parallel.
     Fanout,
+    /// Evaluates inline TachibanaScript with wired inputs bound as scope variables.
+    Script,
+    /// Conditional gate / router comparing an input value against a predicate.
+    Branch,
     /// Named output sink that registers a `tachibana://artifact/<id>`.
     Output,
 }
@@ -426,6 +430,20 @@ pub fn validate_graph(graph: &WorkflowGraph) -> ValidationReport {
                     None => errors.push(format!("node {:?} ({:?}) is missing `op`", n.id, n.kind)),
                 }
             }
+            NodeKind::Script => {
+                let src = n.arguments.get("source").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if src.is_empty() {
+                    errors.push(format!("script node {:?} is missing non-empty `arguments.source`", n.id));
+                } else if let Err(e) = crate::script::validate_source(src) {
+                    errors.push(format!("script node {:?} syntax error: {e:#}", n.id));
+                }
+            }
+            NodeKind::Transform => {
+                let mode = n.arguments.get("mode").and_then(|v| v.as_str()).unwrap_or("merge");
+                if !matches!(mode, "extract" | "merge" | "template" | "math" | "filter" | "sort_top" | "diff_json" | "switch") {
+                    errors.push(format!("transform node {:?} has unknown mode {mode:?}", n.id));
+                }
+            }
             _ => {}
         }
     }
@@ -495,6 +513,638 @@ pub fn validate_graph(graph: &WorkflowGraph) -> ValidationReport {
     }
 }
 
+// ---- Complete 128-op & Flow Node Descriptor Catalog ----------------------------------------
+
+/// Typed input or output socket descriptor on a workflow node.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortDescriptor {
+    /// Socket key / JSON path (e.g. `"model"`, `"prompt"`, `"spec.k"`, `"report.layers"`, or `""` for root output).
+    pub name: String,
+    pub label: String,
+    /// Semantic socket type: `"model" | "string" | "number" | "boolean" | "array" | "object" | "json" | "any"`.
+    pub port_type: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enum_values: Option<Vec<String>>,
+}
+
+/// Complete descriptor for a built-in control-flow node or any registered Tachibana operation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeDescriptor {
+    pub id: String,
+    pub kind: NodeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
+    pub title: String,
+    pub group: String,
+    pub group_index: usize,
+    pub execution: String,
+    pub role: String,
+    pub summary: String,
+    pub inputs: Vec<PortDescriptor>,
+    pub outputs: Vec<PortDescriptor>,
+    pub default_arguments: Value,
+}
+
+fn port(name: &str, label: &str, port_type: &str, required: bool, description: &str) -> PortDescriptor {
+    PortDescriptor {
+        name: name.into(),
+        label: label.into(),
+        port_type: port_type.into(),
+        required,
+        description: description.into(),
+        default: None,
+        enum_values: None,
+    }
+}
+
+fn port_with_default(
+    name: &str,
+    label: &str,
+    port_type: &str,
+    required: bool,
+    description: &str,
+    default: Value,
+    enum_values: Option<Vec<String>>,
+) -> PortDescriptor {
+    PortDescriptor {
+        name: name.into(),
+        label: label.into(),
+        port_type: port_type.into(),
+        required,
+        description: description.into(),
+        default: Some(default),
+        enum_values,
+    }
+}
+
+fn infer_port_type(key: &str, schema: &Value) -> String {
+    if matches!(key, "model" | "base" | "teacher" | "student") {
+        return "model".into();
+    }
+    if let Some(t) = schema.get("type").and_then(|v| v.as_str()) {
+        return match t {
+            "integer" | "number" => "number".into(),
+            "boolean" => "boolean".into(),
+            "array" => "array".into(),
+            "object" => "object".into(),
+            "string" => "string".into(),
+            _ => "any".into(),
+        };
+    }
+    if let Some(arr) = schema.get("type").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(t) = item.as_str().filter(|t| *t != "null") {
+                return match t {
+                    "integer" | "number" => "number".into(),
+                    "boolean" => "boolean".into(),
+                    "array" => "array".into(),
+                    "object" => "object".into(),
+                    "string" => "string".into(),
+                    _ => "any".into(),
+                };
+            }
+        }
+    }
+    if schema.get("properties").is_some() {
+        return "object".into();
+    }
+    "any".into()
+}
+
+fn extract_enum_values(schema: &Value) -> Option<Vec<String>> {
+    schema
+        .get("enum")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>())
+        .filter(|v| !v.is_empty())
+}
+
+fn humanize_key(k: &str) -> String {
+    k.replace('.', " › ").replace('_', " ")
+}
+
+/// Derives typed input `PortDescriptor`s directly from an operation's live JSON Schema,
+/// including key nested `spec.*` properties so users can wire directly into nested fields.
+fn op_input_ports(op: &ops::OpDef) -> (Vec<PortDescriptor>, Value) {
+    let schema = crate::bus::call_schema(op);
+    let mut ports = Vec::new();
+    let mut defaults = Map::new();
+    let required_set: HashSet<String> = schema
+        .get("required")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+
+    if let Some(props) = schema.get("properties").and_then(|v| v.as_object()) {
+        let mut keys: Vec<&String> = props.keys().collect();
+        keys.sort_by(|a, b| {
+            let ra = required_set.contains(a.as_str());
+            let rb = required_set.contains(b.as_str());
+            rb.cmp(&ra).then_with(|| a.cmp(b))
+        });
+        for k in keys {
+            let prop = &props[k];
+            let ptype = infer_port_type(k, prop);
+            let req = required_set.contains(k.as_str());
+            let desc = prop.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let def = prop.get("default").cloned();
+            let enums = extract_enum_values(prop);
+            if let Some(d) = &def {
+                if k != "mem_guard" {
+                    defaults.insert(k.clone(), d.clone());
+                }
+            }
+            ports.push(PortDescriptor {
+                name: k.clone(),
+                label: humanize_key(k),
+                port_type: ptype,
+                required: req,
+                description: desc,
+                default: def,
+                enum_values: enums,
+            });
+            if k == "spec" {
+                if let Some(sub_props) = prop.get("properties").and_then(|v| v.as_object()) {
+                    let sub_req: HashSet<String> = prop
+                        .get("required")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                        .unwrap_or_default();
+                    let mut sub_keys: Vec<&String> = sub_props.keys().collect();
+                    sub_keys.sort();
+                    for sk in sub_keys.into_iter().take(6) {
+                        let sp = &sub_props[sk];
+                        let full = format!("spec.{sk}");
+                        ports.push(PortDescriptor {
+                            name: full.clone(),
+                            label: humanize_key(&full),
+                            port_type: infer_port_type(sk, sp),
+                            required: sub_req.contains(sk.as_str()),
+                            description: sp.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            default: sp.get("default").cloned(),
+                            enum_values: extract_enum_values(sp),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    (ports, Value::Object(defaults))
+}
+
+/// Accurate typed output port descriptors for every registered operation in `ops::OPS`.
+fn op_output_ports(op_name: &str) -> Vec<PortDescriptor> {
+    let mut out = vec![port("", "result", "object", false, "Full operation result object")];
+    let specific: Vec<PortDescriptor> = match op_name {
+        "models" => vec![
+            port("models", "models", "array", false, "List of discovered model entries"),
+            port("root", "root", "string", false, "Models root directory"),
+        ],
+        "model_info" => vec![
+            port("id", "id", "model", false, "Resolved model identifier"),
+            port("config", "config", "object", false, "Architecture configuration"),
+            port("weights_sha256", "weights sha256", "string", false, "SHA-256 digest of weights"),
+        ],
+        "tokenize" => vec![
+            port("ids", "ids", "array", false, "Encoded token IDs"),
+            port("pieces", "pieces", "array", false, "Decoded token piece strings"),
+            port("text", "text", "string", false, "Reconstructed text"),
+        ],
+        "generate" => vec![
+            port("text", "text", "string", false, "Generated completion text"),
+            port("ids", "ids", "array", false, "Generated token IDs"),
+            port("tokens", "tokens", "array", false, "Per-token logprob & entropy rows"),
+            port("record", "record", "object", false, "Reusable generation record for flagging"),
+        ],
+        "compare" => vec![
+            port("sides", "sides", "array", false, "Per-side generated outputs and stats"),
+            port("agreement", "agreement", "object", false, "Pairwise token agreement summary"),
+            port("first_divergence", "first divergence", "number", false, "First diverging token index"),
+        ],
+        "score" => vec![
+            port("ce", "ce", "number", false, "Mean cross-entropy (nats)"),
+            port("ppl", "ppl", "number", false, "Perplexity"),
+            port("tokens", "tokens", "array", false, "Per-token cross-entropy breakdown"),
+        ],
+        "verify" => vec![
+            port("results", "results", "array", false, "Per-model golden verification results"),
+            port("all_passed", "all passed", "boolean", false, "Whether every tolerance gate passed"),
+        ],
+        "eval" => vec![
+            port("results", "results", "array", false, "Evaluation metrics per model and variant"),
+            port("out_dir", "out dir", "string", false, "Output directory containing report.md & result.json"),
+        ],
+        "bench" => vec![
+            port("results", "results", "array", false, "Prefill and decode throughput benchmarks"),
+            port("contended", "contended", "boolean", false, "Whether another op ran concurrently"),
+        ],
+        "chat_open" | "chat_load" => vec![
+            port("session_id", "session id", "string", false, "Opened chat session identifier"),
+            port("state", "state", "object", false, "Initial session state snapshot"),
+        ],
+        "chat_send" => vec![
+            port("reply", "reply", "string", false, "Assistant reply text"),
+            port("state", "state", "object", false, "Updated session state"),
+            port("tokens", "tokens", "array", false, "Generated token telemetry"),
+        ],
+        "chat_script" => vec![
+            port("turns", "turns", "array", false, "Multi-turn transcript rows"),
+            port("state", "state", "object", false, "Final session state"),
+        ],
+        "chat_state" | "chat_edit" | "chat_close" | "chat_save" => vec![
+            port("session_id", "session id", "string", false, "Target session identifier"),
+            port("state", "state", "object", false, "Session state payload"),
+        ],
+        "job_status" | "job_cancel" => vec![
+            port("job_id", "job id", "string", false, "Job identifier"),
+            port("state", "state", "string", false, "Lifecycle state (queued/running/done/failed)"),
+            port("result", "result", "any", false, "Finished job output payload"),
+        ],
+        "jobs" => vec![port("jobs", "jobs", "array", false, "List of tracked background jobs")],
+        "suite" | "suite_compare" | "precision_matrix" | "precision_whatif" | "precision_kv"
+        | "precision_report" | "prompt_matrix" | "bulk_run" | "distill_dump" | "model_diff"
+        | "watch" | "scenario" | "recall" | "gates" | "budget" | "rl_rollout"
+        | "corpus_stage" => vec![
+            port("report", "report", "object", false, "Structured suite/experiment report"),
+            port("out_dir", "out dir", "string", false, "Output directory when written to disk"),
+        ],
+        "rl_env_open" | "rl_env_reset" | "rl_env_step" | "rl_env_close" => vec![
+            port("env_id", "env id", "string", false, "RL environment identifier"),
+            port("observation", "observation", "object", false, "Environment observation / reward payload"),
+        ],
+        "probe_sites" => vec![
+            port("sites", "sites", "array", false, "List of probeable activation site names"),
+            port("n_layers", "n layers", "number", false, "Transformer layer count"),
+        ],
+        "trace_lens" => vec![
+            port("report", "report", "object", false, "Full Logit Lens report"),
+            port("report.layers", "layers", "array", false, "Per-layer token probability predictions"),
+            port("report.tokens", "tokens", "array", false, "Tokenized prompt pieces"),
+        ],
+        "trace_dla" => vec![
+            port("report", "report", "object", false, "Full Direct Logit Attribution report"),
+            port("report.layers", "layers", "array", false, "Per-component logit contributions"),
+        ],
+        "trace_attn" => vec![
+            port("report", "report", "object", false, "Attention head entropy & pattern report"),
+            port("report.layers", "layers", "array", false, "Per-layer attention summaries"),
+        ],
+        "trace_patch" => vec![
+            port("report", "report", "object", false, "Activation patching causal effect report"),
+            port("report.top", "top sites", "array", false, "Highest-impact causal sites"),
+        ],
+        "trace_flow" => vec![
+            port("report", "report", "object", false, "3D Observatory residual stream telemetry report"),
+            port("report.tokens", "tokens", "array", false, "Prompt tokens along the traversal"),
+            port("report.layers", "layers", "array", false, "Per-layer residual, neuron & attention telemetry"),
+        ],
+        "neuron_find" => vec![
+            port("report", "report", "object", false, "Neuron discovery & contrast report"),
+            port("report.units", "units", "array", false, "Top ranked neuron indices and scores"),
+        ],
+        "neuron_edit" => vec![
+            port("report", "report", "object", false, "Ablation/dosing intervention report"),
+            port("report.generations", "generations", "array", false, "Baseline vs edited generations"),
+        ],
+        "steer_fit" => vec![
+            port("report", "report", "object", false, "Fitted steering vector report"),
+            port("report.vector", "vector", "array", false, "Direction vector weights"),
+            port("path", "path", "string", false, "Saved vector JSON path"),
+        ],
+        "steer_apply" | "steer_sweep" => vec![
+            port("report", "report", "object", false, "Steering application/sweep report"),
+            port("report.generations", "generations", "array", false, "Steered outputs across scales"),
+        ],
+        "moe_router" => vec![
+            port("report", "report", "object", false, "MoE router utilization & health report"),
+            port("report.health", "health", "object", false, "Load balance health verdict (OK/COLLAPSE)"),
+            port("report.gear_agreement", "gear agreement", "object", false, "Dual-gear overlap metrics"),
+            port("report.gear_agreement.signal", "gearshift signal", "object", false, "Margin-to-gain correlation & upshift policy estimates"),
+        ],
+        "latent_capture" | "latent_stats" | "latent_project" | "latent_neighbors" | "latent_direction" => vec![
+            port("report", "report", "object", false, "Latent geometry / projection report"),
+            port("store", "store", "string", false, "Latent store directory path"),
+        ],
+        "flag_generation" | "flag_arena" | "chat_flag" | "flags_list" | "flags_get" | "flags_export" => vec![
+            port("report", "report", "object", false, "Flag ledger response payload"),
+            port("flags", "flags", "array", false, "Matching flag entries"),
+        ],
+        "resources" | "resources_policy" | "resources_preflight" => vec![
+            port("status", "status", "object", false, "Memory governor snapshot & headroom"),
+        ],
+        "models_loaded" | "model_unload" => vec![
+            port("models", "models", "array", false, "Resident models currently loaded in memory"),
+        ],
+        "adapters" | "adapter_load" | "adapter_unload" | "adapter_route" => vec![
+            port("adapters", "adapters", "array", false, "Loaded LoRA adapter entries or routing scores"),
+        ],
+        "settings_get" | "settings_set" | "settings_write" | "settings_profile" => vec![
+            port("values", "values", "object", false, "Effective settings map"),
+        ],
+        "run_plan" | "run_start" | "run_retune" | "run_stop" | "run_state" | "run_flag" | "run_close" => vec![
+            port("run_id", "run id", "string", false, "Interactive run identifier"),
+            port("state", "state", "object", false, "Run state & side snapshots"),
+        ],
+        "prompts" => vec![port("prompts", "prompts", "array", false, "Prompt library entries")],
+        "events" => vec![
+            port("events", "events", "array", false, "Bus event entries visible to caller"),
+            port("cursor", "cursor", "number", false, "Next sequence cursor"),
+        ],
+        "describe" => vec![
+            port("ops", "ops", "array", false, "Operation registry table"),
+            port("groups", "groups", "array", false, "Lab group names"),
+        ],
+        "result_view" => vec![
+            port("summary", "summary", "object", false, "Formatted summary fields"),
+            port("sections", "sections", "array", false, "Renderable table/plot/text sections"),
+        ],
+        "form_save" | "form_load" => vec![
+            port("path", "path", "string", false, "Form file path"),
+            port("arguments", "arguments", "object", false, "Loaded argument object"),
+        ],
+        "fs_list" => vec![
+            port("dir", "dir", "string", false, "Listed directory path"),
+            port("entries", "entries", "array", false, "Directory entries"),
+        ],
+        "workflow_run" | "workflow_status" => vec![
+            port("run", "run", "object", false, "Workflow run state and node results"),
+            port("run.outputs", "outputs", "object", false, "Named output sink map"),
+            port("run.artifacts", "artifacts", "array", false, "Artifact URIs emitted by the DAG"),
+        ],
+        "workflow_save" | "workflow_load" => vec![
+            port("workflow", "workflow", "object", false, "WorkflowGraph definition"),
+        ],
+        "workflow_list" => vec![
+            port("workflows", "workflows", "array", false, "Saved and built-in workflows"),
+            port("count", "count", "number", false, "Workflow count"),
+        ],
+        "workflow_validate" => vec![
+            port("report", "report", "object", false, "DAG validation report and parallel wave plan"),
+            port("report.valid", "valid", "boolean", false, "Whether the graph is a valid DAG"),
+        ],
+        "workflow_delete" => vec![port("deleted", "deleted", "boolean", false, "Whether the workflow was removed")],
+        "data_transform" => vec![
+            port("output", "output", "any", false, "Transformed JSON payload"),
+            port("mode", "mode", "string", false, "Transform mode applied"),
+        ],
+        "prompt_template" => vec![
+            port("text", "text", "string", false, "Rendered prompt string"),
+            port("prompts", "prompts", "array", false, "Swept prompt array when sweep_key is set"),
+        ],
+        "batch_fanout" => vec![
+            port("results", "results", "array", false, "Per-item parallel execution results"),
+            port("count", "count", "number", false, "Total items executed"),
+        ],
+        "auth_whoami" => vec![port("principal", "principal", "object", false, "Authenticated principal identity & role")],
+        "auth_users" | "auth_user_upsert" | "auth_user_delete" => vec![
+            port("users", "users", "array", false, "User account records"),
+        ],
+        "auth_keys" | "auth_key_create" | "auth_key_revoke" => vec![
+            port("keys", "keys", "array", false, "API key metadata records"),
+            port("token", "token", "string", false, "One-time plaintext Bearer token (create only)"),
+        ],
+        "audit_log" => vec![
+            port("entries", "entries", "array", false, "Structured audit entries"),
+            port("count", "count", "number", false, "Returned entry count"),
+        ],
+        "cluster_nodes" | "cluster_node_add" | "cluster_node_remove" => vec![
+            port("nodes", "nodes", "array", false, "Cluster node health & model snapshots"),
+            port("aggregate", "aggregate", "object", false, "Aggregate cluster capacity"),
+        ],
+        "cluster_dispatch" => vec![
+            port("node", "node", "string", false, "Resolved target node name"),
+            port("result", "result", "any", false, "Remote op result payload"),
+        ],
+        "cluster_broadcast" => vec![
+            port("results", "results", "array", false, "Per-node broadcast results and latencies"),
+            port("succeeded", "succeeded", "number", false, "Count of nodes that succeeded"),
+        ],
+        "harness_run" | "harness_status" | "harness_control" => vec![
+            port("run", "run", "object", false, "Harness playbook execution state"),
+        ],
+        "harness_list" => vec![port("runs", "runs", "array", false, "Tracked harness runs")],
+        "artifacts_list" => vec![port("artifacts", "artifacts", "array", false, "Indexed artifact records")],
+        "artifact_read" => vec![
+            port("artifact", "artifact", "object", false, "Full artifact metadata and payload"),
+            port("artifact.payload", "payload", "any", false, "Stored JSON payload"),
+        ],
+        "script_run" => vec![
+            port("value", "value", "any", false, "Final evaluated expression value"),
+            port("outputs", "outputs", "array", false, "Values emitted via emit()"),
+            port("variables", "variables", "object", false, "Kernel variable bindings after execution"),
+            port("artifacts", "artifacts", "array", false, "Artifact URIs created by the script"),
+        ],
+        "script_compile" => vec![
+            port("workflow", "workflow", "object", false, "Compiled WorkflowGraph (script -> DAG)"),
+            port("source", "source", "string", false, "Decompiled TachibanaScript source (DAG -> script)"),
+        ],
+        "notebook_list" => vec![
+            port("notebooks", "notebooks", "array", false, "Saved and starter notebooks"),
+            port("kernels", "kernels", "array", false, "Active stateful kernel IDs"),
+        ],
+        "notebook_save" | "notebook_load" => vec![port("notebook", "notebook", "object", false, "NotebookDoc payload")],
+        "schedule_create" | "schedule_control" => vec![
+            port("schedule", "schedule", "object", false, "Schedule record and next trigger timestamp"),
+        ],
+        "schedule_list" => vec![port("schedules", "schedules", "array", false, "Active and paused schedules")],
+        _ => vec![port("report", "report", "object", false, "Operation output payload")],
+    };
+    out.extend(specific);
+    out
+}
+
+/// Complete descriptor catalog for every built-in Flow & Control node plus all 128 registered ops.
+pub fn node_catalog() -> Vec<NodeDescriptor> {
+    let mut catalog = vec![
+        NodeDescriptor {
+            id: "kind:input".into(),
+            kind: NodeKind::Input,
+            op: None,
+            title: "Input Parameters".into(),
+            group: "Flow & Control".into(),
+            group_index: 0,
+            execution: "flow".into(),
+            role: "viewer".into(),
+            summary: "Typed workflow inputs and constants.".into(),
+            inputs: vec![
+                port("model", "model", "model", false, "Target model ID"),
+                port("prompt", "prompt", "string", false, "Input text or prompt"),
+            ],
+            outputs: vec![
+                port("", "all inputs", "object", false, "All defined input keys as an object"),
+                port("model", "model", "model", false, "Configured model ID"),
+                port("prompt", "prompt", "string", false, "Configured prompt string"),
+            ],
+            default_arguments: json!({"model": "tiny-dense", "prompt": "Explain residual streams concisely:"}),
+        },
+        NodeDescriptor {
+            id: "kind:transform".into(),
+            kind: NodeKind::Transform,
+            op: None,
+            title: "Data Transform".into(),
+            group: "Flow & Control".into(),
+            group_index: 0,
+            execution: "flow".into(),
+            role: "viewer".into(),
+            summary: "Pure JSON transform: extract, merge, template, math, filter, sort_top, diff_json or switch.".into(),
+            inputs: vec![
+                port_with_default(
+                    "mode",
+                    "mode",
+                    "string",
+                    true,
+                    "Transform operation mode",
+                    json!("merge"),
+                    Some(vec![
+                        "extract".into(), "merge".into(), "template".into(), "math".into(),
+                        "filter".into(), "sort_top".into(), "diff_json".into(), "switch".into(),
+                    ]),
+                ),
+                port("input", "input", "any", false, "Primary input payload (extract)"),
+                port("path", "json path", "string", false, "Dot-path or JSON pointer to extract"),
+                port("a", "a", "any", false, "Left operand (math / diff_json / merge)"),
+                port("b", "b", "any", false, "Right operand (math / diff_json / merge)"),
+                port("items", "items", "array", false, "Input array (filter / sort_top / merge)"),
+                port("template", "template", "string", false, "Template string using {{var}} placeholders"),
+            ],
+            outputs: vec![
+                port("", "output", "any", false, "Transformed output value"),
+                port("text", "text", "string", false, "Rendered text (template mode)"),
+                port("value", "value", "any", false, "Scalar result (math / switch mode)"),
+                port("items", "items", "array", false, "Filtered or sorted array (filter / sort_top)"),
+                port("changes", "changes", "array", false, "Diff rows (diff_json mode)"),
+            ],
+            default_arguments: json!({"mode": "merge"}),
+        },
+        NodeDescriptor {
+            id: "kind:fanout".into(),
+            kind: NodeKind::Fanout,
+            op: Some("tokenize".into()),
+            title: "Parallel Fanout".into(),
+            group: "Flow & Control".into(),
+            group_index: 0,
+            execution: "flow".into(),
+            role: "researcher".into(),
+            summary: "Maps an operation over an array, locally or across cluster peers.".into(),
+            inputs: vec![
+                port("items", "items", "array", true, "Array of values to map over in parallel"),
+                port_with_default("item_arg", "item arg", "string", true, "Target op argument name receiving each item", json!("text"), None),
+                port_with_default("base_arguments", "base arguments", "object", false, "Static arguments merged into every item call", json!({}), None),
+            ],
+            outputs: vec![
+                port("", "fanout result", "object", false, "Full fanout summary object"),
+                port("results", "results", "array", false, "Per-item {item, node, ok, result} rows"),
+                port("count", "count", "number", false, "Number of executed items"),
+            ],
+            default_arguments: json!({"item_arg": "text", "items": ["Alpha prompt", "Beta prompt"], "base_arguments": {"bos": true}}),
+        },
+        NodeDescriptor {
+            id: "kind:script".into(),
+            kind: NodeKind::Script,
+            op: None,
+            title: "TachibanaScript".into(),
+            group: "Flow & Control".into(),
+            group_index: 0,
+            execution: "flow".into(),
+            role: "researcher".into(),
+            summary: "Evaluates inline TachibanaScript with wired upstream values in scope.".into(),
+            inputs: vec![
+                port_with_default("source", "source", "string", true, "TachibanaScript source code", json!("emit(input)"), None),
+                port("input", "input", "any", false, "Primary wired input bound as `input` variable"),
+                port("a", "a", "any", false, "Secondary wired input bound as `a` variable"),
+                port("b", "b", "any", false, "Tertiary wired input bound as `b` variable"),
+            ],
+            outputs: vec![
+                port("", "eval result", "object", false, "Full script evaluation result"),
+                port("value", "value", "any", false, "Final evaluated expression value"),
+                port("outputs", "outputs", "array", false, "Array of emitted values"),
+                port("variables", "variables", "object", false, "Final variable bindings"),
+            ],
+            default_arguments: json!({"source": "let summary = {received: input}\nemit(summary)\nsummary"}),
+        },
+        NodeDescriptor {
+            id: "kind:branch".into(),
+            kind: NodeKind::Branch,
+            op: None,
+            title: "Conditional Branch".into(),
+            group: "Flow & Control".into(),
+            group_index: 0,
+            execution: "flow".into(),
+            role: "viewer".into(),
+            summary: "Tests a predicate on an input value and routes it to `true_out` or `false_out`.".into(),
+            inputs: vec![
+                port("value", "value", "any", true, "Value to test and route downstream"),
+                port_with_default(
+                    "op",
+                    "predicate",
+                    "string",
+                    true,
+                    "Comparison operator",
+                    json!("truthy"),
+                    Some(vec!["truthy".into(), "eq".into(), "ne".into(), "gt".into(), "gte".into(), "lt".into(), "lte".into(), "contains".into()]),
+                ),
+                port("compare_to", "compare to", "any", false, "Target threshold or literal for comparison"),
+            ],
+            outputs: vec![
+                port("", "branch result", "object", false, "Full branch evaluation object"),
+                port("matched", "matched", "boolean", false, "Whether the predicate evaluated to true"),
+                port("true_out", "true out", "any", false, "Payload when matched == true, else null"),
+                port("false_out", "false out", "any", false, "Payload when matched == false, else null"),
+            ],
+            default_arguments: json!({"op": "truthy", "compare_to": null}),
+        },
+        NodeDescriptor {
+            id: "kind:output".into(),
+            kind: NodeKind::Output,
+            op: None,
+            title: "Output Artifact".into(),
+            group: "Flow & Control".into(),
+            group_index: 0,
+            execution: "flow".into(),
+            role: "viewer".into(),
+            summary: "Collects wired values into a named output and saves a `tachibana://artifact/<id>` record.".into(),
+            inputs: vec![
+                port_with_default("name", "output name", "string", true, "Output slot & artifact name", json!("result"), None),
+                port("value", "value", "any", false, "Primary payload to archive"),
+            ],
+            outputs: vec![port("", "archived payload", "any", false, "Archived output payload")],
+            default_arguments: json!({"name": "lab_output"}),
+        },
+    ];
+
+    for op in ops::OPS {
+        let g_idx = crate::ui::group_of(op.name);
+        let group = crate::ui::GROUPS.get(g_idx).copied().unwrap_or("Other tools").to_string();
+        let role = crate::auth::required_role(op.name)
+            .map(|r| r.as_str().to_string())
+            .unwrap_or_else(|| "admin".into());
+        let (inputs, default_arguments) = op_input_ports(op);
+        let outputs = op_output_ports(op.name);
+        catalog.push(NodeDescriptor {
+            id: op.name.to_string(),
+            kind: NodeKind::Op,
+            op: Some(op.name.to_string()),
+            title: op.name.to_string(),
+            group,
+            group_index: g_idx + 1,
+            execution: if op.kind == ops::OpKind::Job { "job".into() } else { "sync".into() },
+            role,
+            summary: op.summary.to_string(),
+            inputs,
+            outputs,
+            default_arguments,
+        });
+    }
+
+    catalog
+}
+
 // ---- built-in reusable starter graphs ------------------------------------------------------
 
 pub fn builtin_workflows() -> Vec<WorkflowGraph> {
@@ -503,7 +1153,7 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
             schema: WORKFLOW_SCHEMA.into(),
             id: "tpl-circuit-observatory".into(),
             name: "Circuit Observatory 3D Pipeline".into(),
-            description: "Feeds a model and prompt into parallel Logit Lens + Direct Logit Attribution + 3D Trace Flow capture, then bundles the findings into an artifact.".into(),
+            description: "Runs probe sites, logit lens and 3D trace flow in parallel on one model and prompt, then merges the telemetry into an indexed artifact.".into(),
             tags: vec!["interpretability".into(), "3d".into(), "trace".into()],
             nodes: vec![
                 GraphNode {
@@ -512,8 +1162,8 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     kind: NodeKind::Input,
                     op: None,
                     node: None,
-                    arguments: json!({"model": "tiny-dense", "prompt": "Present day, present time. Who is Lain?"}),
-                    position: NodePos { x: 60.0, y: 170.0 },
+                    arguments: json!({"model": "tiny-dense", "text": "The residual stream carries information across transformer layers."}),
+                    position: NodePos { x: 40.0, y: 180.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
@@ -523,7 +1173,7 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     op: Some("probe_sites".into()),
                     node: Some("local".into()),
                     arguments: json!({}),
-                    position: NodePos { x: 340.0, y: 50.0 },
+                    position: NodePos { x: 350.0, y: 30.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
@@ -532,9 +1182,9 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     kind: NodeKind::Op,
                     op: Some("trace_lens".into()),
                     node: Some("local".into()),
-                    arguments: json!({"spec": {"top_k": 5}, "wait_ms": 20000}),
-                    position: NodePos { x: 340.0, y: 185.0 },
-                    continue_on_error: true,
+                    arguments: json!({"spec": {"k": 5}}),
+                    position: NodePos { x: 350.0, y: 190.0 },
+                    continue_on_error: false,
                 },
                 GraphNode {
                     id: "flow3d".into(),
@@ -542,8 +1192,8 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     kind: NodeKind::Op,
                     op: Some("trace_flow".into()),
                     node: Some("local".into()),
-                    arguments: json!({"spec": {"top_neurons": 16, "top_attn": 8, "top_k_logits": 5}, "wait_ms": 20000}),
-                    position: NodePos { x: 340.0, y: 325.0 },
+                    arguments: json!({"spec": {"top_neurons": 8, "lens_top_k": 3, "neuron_bins": 8, "embed_cloud": 8}}),
+                    position: NodePos { x: 350.0, y: 360.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
@@ -553,7 +1203,7 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     op: None,
                     node: None,
                     arguments: json!({"mode": "merge"}),
-                    position: NodePos { x: 650.0, y: 185.0 },
+                    position: NodePos { x: 690.0, y: 190.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
@@ -563,19 +1213,19 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     op: None,
                     node: None,
                     arguments: json!({"name": "circuit_bundle"}),
-                    position: NodePos { x: 920.0, y: 185.0 },
+                    position: NodePos { x: 990.0, y: 190.0 },
                     continue_on_error: false,
                 },
             ],
             edges: vec![
                 GraphEdge { id: "e1".into(), from_node: "in_params".into(), from_path: "model".into(), to_node: "sites".into(), to_arg: "model".into() },
                 GraphEdge { id: "e2".into(), from_node: "in_params".into(), from_path: "model".into(), to_node: "lens".into(), to_arg: "model".into() },
-                GraphEdge { id: "e3".into(), from_node: "in_params".into(), from_path: "prompt".into(), to_node: "lens".into(), to_arg: "spec.prompt".into() },
+                GraphEdge { id: "e3".into(), from_node: "in_params".into(), from_path: "text".into(), to_node: "lens".into(), to_arg: "text".into() },
                 GraphEdge { id: "e4".into(), from_node: "in_params".into(), from_path: "model".into(), to_node: "flow3d".into(), to_arg: "model".into() },
-                GraphEdge { id: "e5".into(), from_node: "in_params".into(), from_path: "prompt".into(), to_node: "flow3d".into(), to_arg: "spec.prompt".into() },
+                GraphEdge { id: "e5".into(), from_node: "in_params".into(), from_path: "text".into(), to_node: "flow3d".into(), to_arg: "text".into() },
                 GraphEdge { id: "e6".into(), from_node: "sites".into(), from_path: "".into(), to_node: "bundle".into(), to_arg: "sites".into() },
-                GraphEdge { id: "e7".into(), from_node: "lens".into(), from_path: "".into(), to_node: "bundle".into(), to_arg: "lens".into() },
-                GraphEdge { id: "e8".into(), from_node: "flow3d".into(), from_path: "".into(), to_node: "bundle".into(), to_arg: "flow3d".into() },
+                GraphEdge { id: "e7".into(), from_node: "lens".into(), from_path: "report".into(), to_node: "bundle".into(), to_arg: "lens".into() },
+                GraphEdge { id: "e8".into(), from_node: "flow3d".into(), from_path: "report".into(), to_node: "bundle".into(), to_arg: "flow3d".into() },
                 GraphEdge { id: "e9".into(), from_node: "bundle".into(), from_path: "".into(), to_node: "out_report".into(), to_arg: "value".into() },
             ],
             updated_utc: None,
@@ -583,9 +1233,9 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
         WorkflowGraph {
             schema: WORKFLOW_SCHEMA.into(),
             id: "tpl-ab-prompt-compare".into(),
-            name: "A/B Generation & Perplexity Diff".into(),
-            description: "Builds a formatted prompt, runs generation + logprob scoring in parallel, and diffs outputs.".into(),
-            tags: vec!["compare".into(), "generation".into()],
+            name: "A/B Precision Generation & Diff".into(),
+            description: "Formats a prompt, generates in FP32 and quantized form in parallel, and diffs the outputs.".into(),
+            tags: vec!["compare".into(), "generation".into(), "quant".into()],
             nodes: vec![
                 GraphNode {
                     id: "in_seed".into(),
@@ -593,8 +1243,8 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     kind: NodeKind::Input,
                     op: None,
                     node: None,
-                    arguments: json!({"model": "tiny-dense", "topic": "the Wired"}),
-                    position: NodePos { x: 60.0, y: 150.0 },
+                    arguments: json!({"model": "tiny-dense", "topic": "attention heads"}),
+                    position: NodePos { x: 40.0, y: 160.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
@@ -604,7 +1254,7 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     op: None,
                     node: None,
                     arguments: json!({"mode": "template", "template": "Explain {{topic}} in one crisp sentence:"}),
-                    position: NodePos { x: 310.0, y: 150.0 },
+                    position: NodePos { x: 320.0, y: 160.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
@@ -613,18 +1263,18 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     kind: NodeKind::Op,
                     op: Some("generate".into()),
                     node: Some("local".into()),
-                    arguments: json!({"max_new": 24, "seed": 7, "quant": "fp32"}),
-                    position: NodePos { x: 580.0, y: 70.0 },
+                    arguments: json!({"max_tokens": 12, "seed": 7, "variant": {"quant": "fp32"}}),
+                    position: NodePos { x: 630.0, y: 40.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
                     id: "gen_b".into(),
-                    label: "Generate (N64-QAT)".into(),
+                    label: "Generate (Quantized)".into(),
                     kind: NodeKind::Op,
                     op: Some("generate".into()),
                     node: Some("local".into()),
-                    arguments: json!({"max_new": 24, "seed": 7, "quant": "n64"}),
-                    position: NodePos { x: 580.0, y: 240.0 },
+                    arguments: json!({"max_tokens": 12, "seed": 7, "variant": {"quant": "n64"}}),
+                    position: NodePos { x: 630.0, y: 270.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
@@ -634,7 +1284,7 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     op: None,
                     node: None,
                     arguments: json!({"mode": "diff_json"}),
-                    position: NodePos { x: 860.0, y: 150.0 },
+                    position: NodePos { x: 960.0, y: 160.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
@@ -644,7 +1294,7 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     op: None,
                     node: None,
                     arguments: json!({"name": "ab_diff"}),
-                    position: NodePos { x: 1120.0, y: 150.0 },
+                    position: NodePos { x: 1250.0, y: 160.0 },
                     continue_on_error: false,
                 },
             ],
@@ -662,9 +1312,83 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
         },
         WorkflowGraph {
             schema: WORKFLOW_SCHEMA.into(),
+            id: "tpl-moe-gearshift-audit".into(),
+            name: "MoE Dual-Gear Margin Signal Audit".into(),
+            description: "Runs the MoE router at two gears, extracts the margin-to-gain upshift signal, checks router health and saves an audit artifact.".into(),
+            tags: vec!["moe".into(), "router".into(), "gearshift".into()],
+            nodes: vec![
+                GraphNode {
+                    id: "in_moe".into(),
+                    label: "MoE Model & Corpus".into(),
+                    kind: NodeKind::Input,
+                    op: None,
+                    node: None,
+                    arguments: json!({
+                        "model": "tiny-moe",
+                        "texts": [
+                            "Sparse mixture-of-experts routers allocate compute dynamically per token.",
+                            "Narrow router margins may signal tokens that benefit from higher top-k capacity."
+                        ]
+                    }),
+                    position: NodePos { x: 40.0, y: 150.0 },
+                    continue_on_error: false,
+                },
+                GraphNode {
+                    id: "router".into(),
+                    label: "MoE Router Analytics".into(),
+                    kind: NodeKind::Op,
+                    op: Some("moe_router".into()),
+                    node: Some("local".into()),
+                    arguments: json!({"spec": {"quant": "fp32", "gears": [1, 2]}}),
+                    position: NodePos { x: 360.0, y: 150.0 },
+                    continue_on_error: false,
+                },
+                GraphNode {
+                    id: "extract_sig".into(),
+                    label: "Extract Gear Signal".into(),
+                    kind: NodeKind::Transform,
+                    op: None,
+                    node: None,
+                    arguments: json!({"mode": "extract", "path": "report.gear_agreement.signal"}),
+                    position: NodePos { x: 690.0, y: 60.0 },
+                    continue_on_error: false,
+                },
+                GraphNode {
+                    id: "health_gate".into(),
+                    label: "Router Health Gate".into(),
+                    kind: NodeKind::Branch,
+                    op: None,
+                    node: None,
+                    arguments: json!({"op": "eq", "compare_to": "OK"}),
+                    position: NodePos { x: 690.0, y: 250.0 },
+                    continue_on_error: false,
+                },
+                GraphNode {
+                    id: "out_moe".into(),
+                    label: "Gearshift Report".into(),
+                    kind: NodeKind::Output,
+                    op: None,
+                    node: None,
+                    arguments: json!({"name": "moe_gearshift_audit"}),
+                    position: NodePos { x: 1020.0, y: 150.0 },
+                    continue_on_error: false,
+                },
+            ],
+            edges: vec![
+                GraphEdge { id: "e1".into(), from_node: "in_moe".into(), from_path: "model".into(), to_node: "router".into(), to_arg: "model".into() },
+                GraphEdge { id: "e2".into(), from_node: "in_moe".into(), from_path: "texts".into(), to_node: "router".into(), to_arg: "texts".into() },
+                GraphEdge { id: "e3".into(), from_node: "router".into(), from_path: "".into(), to_node: "extract_sig".into(), to_arg: "input".into() },
+                GraphEdge { id: "e4".into(), from_node: "router".into(), from_path: "report.health.verdict".into(), to_node: "health_gate".into(), to_arg: "value".into() },
+                GraphEdge { id: "e5".into(), from_node: "extract_sig".into(), from_path: "".into(), to_node: "out_moe".into(), to_arg: "signal".into() },
+                GraphEdge { id: "e6".into(), from_node: "health_gate".into(), from_path: "matched".into(), to_node: "out_moe".into(), to_arg: "healthy".into() },
+            ],
+            updated_utc: None,
+        },
+        WorkflowGraph {
+            schema: WORKFLOW_SCHEMA.into(),
             id: "tpl-cluster-fanout".into(),
-            name: "Cluster-Wide Health & Cognition Sweep".into(),
-            description: "Inspects online cluster nodes, broadcasts a synchronized generation across the mesh, and ranks outputs.".into(),
+            name: "Cluster Health & Generation Sweep".into(),
+            description: "Lists online cluster nodes, broadcasts one generation across them, and ranks nodes by latency.".into(),
             tags: vec!["cluster".into(), "broadcast".into()],
             nodes: vec![
                 GraphNode {
@@ -673,8 +1397,8 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     kind: NodeKind::Input,
                     op: None,
                     node: None,
-                    arguments: json!({"model": "tiny-dense", "prompt": "Present day, present time."}),
-                    position: NodePos { x: 60.0, y: 140.0 },
+                    arguments: json!({"model": "tiny-dense", "prompt": "Summarize neural network quantization in one sentence."}),
+                    position: NodePos { x: 40.0, y: 150.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
@@ -684,7 +1408,7 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     op: Some("cluster_nodes".into()),
                     node: Some("local".into()),
                     arguments: json!({"refresh": true}),
-                    position: NodePos { x: 340.0, y: 60.0 },
+                    position: NodePos { x: 350.0, y: 40.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
@@ -693,8 +1417,8 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     kind: NodeKind::Op,
                     op: Some("cluster_broadcast".into()),
                     node: Some("local".into()),
-                    arguments: json!({"op": "generate", "arguments": {"max_new": 16, "seed": 42}}),
-                    position: NodePos { x: 340.0, y: 220.0 },
+                    arguments: json!({"op": "generate", "arguments": {"max_tokens": 12, "seed": 42}}),
+                    position: NodePos { x: 350.0, y: 240.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
@@ -704,7 +1428,7 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     op: None,
                     node: None,
                     arguments: json!({"mode": "sort_top", "field": "latency_ms", "descending": false, "limit": 8}),
-                    position: NodePos { x: 640.0, y: 220.0 },
+                    position: NodePos { x: 680.0, y: 240.0 },
                     continue_on_error: false,
                 },
                 GraphNode {
@@ -714,7 +1438,7 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
                     op: None,
                     node: None,
                     arguments: json!({"name": "cluster_sweep"}),
-                    position: NodePos { x: 920.0, y: 140.0 },
+                    position: NodePos { x: 990.0, y: 150.0 },
                     continue_on_error: false,
                 },
             ],
@@ -1110,6 +1834,68 @@ fn run_single_node(
                     Ok((resolved_node, final_val, Some(art.uri)))
                 })
         }
+        NodeKind::Script => {
+            let source = args_val
+                .get("source")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mut vars = Map::new();
+            if let Some(m) = args_val.as_object() {
+                for (k, v) in m {
+                    if k != "source" {
+                        vars.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            ctx.scripts
+                .eval_script(ctx, caller, &source, None, false, Some(vars))
+                .map(|res| {
+                    let payload = json!({
+                        "value": res.value,
+                        "outputs": res.outputs,
+                        "variables": res.variables,
+                        "artifacts": res.artifacts,
+                    });
+                    ("local".into(), payload, None)
+                })
+        }
+        NodeKind::Branch => {
+            let val = args_val.get("value").cloned().unwrap_or(Value::Null);
+            let op = args_val.get("op").and_then(|v| v.as_str()).unwrap_or("truthy");
+            let cmp = args_val.get("compare_to").unwrap_or(&Value::Null);
+            let matched_res: Result<bool> = match op {
+                "truthy" => Ok(match &val {
+                    Value::Null => false,
+                    Value::Bool(b) => *b,
+                    Value::Number(n) => n.as_f64().unwrap_or(0.0) != 0.0,
+                    Value::String(s) => !s.is_empty(),
+                    Value::Array(a) => !a.is_empty(),
+                    Value::Object(o) => !o.is_empty(),
+                }),
+                "eq" => Ok(&val == cmp),
+                "ne" => Ok(&val != cmp),
+                "gt" => Ok(val.as_f64().zip(cmp.as_f64()).map(|(a, b)| a > b).unwrap_or(false)),
+                "gte" => Ok(val.as_f64().zip(cmp.as_f64()).map(|(a, b)| a >= b).unwrap_or(false)),
+                "lt" => Ok(val.as_f64().zip(cmp.as_f64()).map(|(a, b)| a < b).unwrap_or(false)),
+                "lte" => Ok(val.as_f64().zip(cmp.as_f64()).map(|(a, b)| a <= b).unwrap_or(false)),
+                "contains" => Ok(match (&val, cmp) {
+                    (Value::String(hay), Value::String(needle)) => hay.contains(needle.as_str()),
+                    (Value::Array(arr), target) => arr.contains(target),
+                    _ => false,
+                }),
+                other => Err(ops::bad(format!("unknown branch predicate {other:?}"))),
+            };
+            matched_res.map(|matched| {
+                let out = json!({
+                    "matched": matched,
+                    "value": val,
+                    "true_out": if matched { val.clone() } else { Value::Null },
+                    "false_out": if !matched { val } else { Value::Null },
+                });
+                ("local".into(), out, None)
+            })
+        }
         NodeKind::Fanout => {
             let op_name = node.op.as_deref().unwrap_or("").to_string();
             let items = args_val
@@ -1215,6 +2001,26 @@ mod tests {
         };
         let rep = validate_graph(&cyclic);
         assert!(!rep.valid);
+    }
+
+    #[test]
+    fn every_registered_op_has_complete_workflow_descriptor() {
+        let cat = node_catalog();
+        assert!(cat.iter().any(|d| d.kind == NodeKind::Input));
+        assert!(cat.iter().any(|d| d.kind == NodeKind::Transform));
+        assert!(cat.iter().any(|d| d.kind == NodeKind::Fanout));
+        assert!(cat.iter().any(|d| d.kind == NodeKind::Script));
+        assert!(cat.iter().any(|d| d.kind == NodeKind::Branch));
+        assert!(cat.iter().any(|d| d.kind == NodeKind::Output));
+        for op in ops::OPS {
+            let desc = cat
+                .iter()
+                .find(|d| d.kind == NodeKind::Op && d.op.as_deref() == Some(op.name))
+                .unwrap_or_else(|| panic!("missing workflow NodeDescriptor for op `{}`", op.name));
+            assert!(!desc.summary.is_empty(), "empty summary for {}", op.name);
+            assert!(!desc.group.is_empty(), "empty group for {}", op.name);
+            assert!(desc.outputs.len() >= 2, "op `{}` must declare typed output ports beyond root", op.name);
+        }
     }
 
     #[test]

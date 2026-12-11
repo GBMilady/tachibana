@@ -299,7 +299,7 @@ function onResult(op: OpName, result: unknown): void {
     }, 0);
   } else if (r.replaced) {
     setMessage("");
-    setTimeout(() => status("scripted reply in place, its tags ran. F3 records the reply it replaced and yours as a pair."), 0);
+    setTimeout(() => status("scripted reply in place; its tags ran. F3 records the pair"), 0);
   } else if (r.turn) {
     // a regenerated reply: how it ended
     const turn = r.turn;
@@ -368,7 +368,7 @@ function flagDialog(): void {
     made here with it until the row carries it.) */
 function recordPair(): void {
   const m = chat.get();
-  if (!m.state?.panel?.replaced) return status("Nothing to pair: Send as Lain replaces a reply first.");
+  if (!m.state?.panel?.replaced) return status("Nothing to pair: replace a reply with a scripted one first");
   const ledger = ledgerOf(settings.get());
   if (!ledger) return status("Record the pair: no flag ledger is set.");
   call(OP.chat_flag, { session_id: m.sessionId, scope: "replaced", label: "bad", ledger })
@@ -924,7 +924,7 @@ function Transcript({ m, raw }: { m: ChatMirror; raw: boolean }) {
                 <span className="said">{t.user}</span>
               </div>
               <div className="said-row">
-                <span className="muted">lain ▸</span>
+                <span className="muted">model ▸</span>
                 <Reply text={raw ? t.raw : t.visible} mood={t.mood} raw={raw} streaming={t.open} />
               </div>
               <div className="under">{under}</div>
@@ -1169,7 +1169,7 @@ export function Chat() {
           data-pane={PANE.prompt}
           data-first=""
           aria-label="Message"
-          data-tip={tip.text("Message", "What you say to Lain. Enter sends it; Shift-Enter starts a new line.")}
+          data-tip={tip.text("Message", "What you say to the model. Enter sends it; Shift-Enter starts a new line.")}
           onFocus={(e) => {
             // the pane is its text box: the keyboard goes straight into it, unless it has
             // just left the box (Esc: the keys are the table's again)

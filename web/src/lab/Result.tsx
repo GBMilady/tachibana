@@ -438,7 +438,7 @@ export function ResultBody({ shown, tab }: { shown: Shown; tab: number }) {
         ))}
         {shown.view.op && OPS_3D.has(shown.view.op) ? (
           <TextButton className="small" onPress={() => openResultIn3D(shown)}>
-            3D Observatory ↗
+            Observatory
           </TextButton>
         ) : null}
       </div>

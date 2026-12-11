@@ -230,20 +230,20 @@ pub fn builtin_templates() -> Value {
     json!([
         {
             "id": "circuit_discovery",
-            "title": "Autonomous Circuit Discovery & 3D Flow Capture",
+            "title": "Circuit Discovery",
             "description": "Probes model sites, runs logit lens, direct logit attribution, and captures a full 3D residual-stream flow trace.",
             "inputs": ["model", "prompt"]
         },
         {
             "id": "steering_calibration",
-            "title": "Autonomous Steering Vector Calibration",
+            "title": "Steering Calibration",
             "description": "Fits a steering direction from contrastive prompts, sweeps scales, and captures a 3D baseline trace.",
             "inputs": ["model", "prompt", "positive_prompts", "negative_prompts"]
         },
         {
             "id": "cluster_eval_matrix",
-            "title": "Cluster-Wide Health & Inference Broadcast",
-            "description": "Discovers all online cluster nodes and broadcasts a synchronized probe/generation across the lab mesh.",
+            "title": "Cluster Health Broadcast",
+            "description": "Lists online cluster nodes and broadcasts a probe or generation across them.",
             "inputs": ["model", "prompt"]
         }
     ])
@@ -255,7 +255,7 @@ fn expand_template(spec: &PlaybookSpec, default_model: &str) -> Result<(String, 
         .prompt
         .as_deref()
         .filter(|s| !s.is_empty())
-        .unwrap_or("Present day, present time. Who is Lain?");
+        .unwrap_or("Map the residual-stream circuit for the attention layers.");
 
     match spec.template.as_deref() {
         Some("circuit_discovery") => {
@@ -304,8 +304,8 @@ fn expand_template(spec: &PlaybookSpec, default_model: &str) -> Result<(String, 
         Some("steering_calibration") => {
             let name = spec.name.clone().unwrap_or_else(|| format!("steering_calibration:{model}"));
             let goal = spec.goal.clone().unwrap_or_else(|| format!("Calibrate steering vector and capture baseline 3D flow for {model}"));
-            let pos = spec.positive_prompts.clone().unwrap_or_else(|| vec!["The Wired is real and connected.".into(), "Present day, present time.".into()]);
-            let neg = spec.negative_prompts.clone().unwrap_or_else(|| vec!["The weather today is mild.".into(), "A quiet wooden chair in an empty room.".into()]);
+            let pos = spec.positive_prompts.clone().unwrap_or_else(|| vec!["The network carries every signal.".into(), "Every node forwards the message.".into()]);
+            let neg = spec.negative_prompts.clone().unwrap_or_else(|| vec!["The room was quiet.".into(), "A wooden chair stood by the window.".into()]);
             let steps = vec![
                 PlaybookStep {
                     id: "sites".into(),
@@ -379,7 +379,7 @@ fn expand_template(spec: &PlaybookSpec, default_model: &str) -> Result<(String, 
                 return Err(ops::bad("give either `template` or at least one entry in `steps`"));
             }
             let name = spec.name.clone().unwrap_or_else(|| "custom-playbook".into());
-            let goal = spec.goal.clone().unwrap_or_else(|| "Execute custom autonomous playbook".into());
+            let goal = spec.goal.clone().unwrap_or_else(|| "Run a custom playbook".into());
             Ok((name, goal, spec.steps.clone()))
         }
     }

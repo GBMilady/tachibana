@@ -55,7 +55,7 @@ export function About({ sources }: { sources: Sources }) {
         </Row>
       ))}
       <Row label="built with">React</Row>
-      <Row label="this page">served by {about.name} web on this machine only; it makes no request to any other host</Row>
+      <Row label="this page">served by {about.name} web on this machine only; no other host is contacted</Row>
       {problems.length ? (
         <Row label="settings" className="warn">
           {problems.join("; ")}

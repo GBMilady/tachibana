@@ -85,7 +85,7 @@ function Form({ form, windowTurns, onChange }: { form: FlagForm; windowTurns: nu
       <span className="muted">rating</span>
       <ChoiceRow values={[0, 1, 2, 3, 4, 5] as const} value={f.rating} show={(v) => (v === 0 ? "none" : String(v))} onPick={(rating) => set({ rating })} />
       <span className="muted">corrected reply</span>
-      <textarea className="field" rows={3} spellCheck={false} placeholder="what Lain should have said (optional)" aria-label="Corrected reply" value={f.corrected} onChange={(e) => set({ corrected: e.target.value })} />
+      <textarea className="field" rows={3} spellCheck={false} placeholder="the reply it should have been (optional)" aria-label="Corrected reply" value={f.corrected} onChange={(e) => set({ corrected: e.target.value })} />
       <span className="muted">ledger</span>
       <input className="field" type="text" spellCheck={false} aria-label="Flag ledger directory" value={f.ledger} onChange={(e) => set({ ledger: e.target.value })} />
     </div>

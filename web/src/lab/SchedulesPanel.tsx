@@ -43,7 +43,7 @@ export function SchedulesPanel({
   const [cronExpr, setCronExpr] = useState("*/15 * * * *");
   const [kind, setKind] = useState<"workflow" | "script">(draft?.kind ?? "script");
   const [workflowId, setWorkflowId] = useState(draft?.workflow?.id ?? "tpl-circuit-observatory");
-  const [scriptSource, setScriptSource] = useState(draft?.scriptSource ?? "let t = @tokenize(text: \"Present day, present time.\", bos: true)\nemit(len(t.ids))");
+  const [scriptSource, setScriptSource] = useState(draft?.scriptSource ?? "let t = @tokenize(text: \"Hello, world.\", bos: true)\nemit(len(t.ids))");
 
   useEffect(() => {
     if (draft) {
@@ -102,8 +102,8 @@ export function SchedulesPanel({
     <div className="plat-view">
       <div className="plat-head">
         <div>
-          <div className="plat-title">Workflow &amp; Script Scheduler</div>
-          <div className="plat-sub">Put any Visual DAG Workflow or TachibanaScript Notebook on a recurring interval, 5-field cron, or one-shot timer.</div>
+          <div className="plat-title">Schedules</div>
+          <div className="plat-sub">Run a workflow or script on an interval, a 5-field cron, or once after a delay.</div>
         </div>
         <button type="button" className="plat-btn" onClick={() => void refresh()}>Refresh</button>
       </div>
