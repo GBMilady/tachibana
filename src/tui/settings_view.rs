@@ -803,7 +803,7 @@ fn draw_left(f: &mut Frame, app: &App, got: &Got, g: &Geo) {
                     put(f, end.saturating_sub(c.width() as u16), y, &c, st(if empty { Role::Faint } else { Role::Muted }), end);
                 }
                 let n_all = DEFS.iter().filter(|d| group_of(d) == i).count();
-                let words = if i < N { format!("{}: {}.\n{}, listed at the right.", group_label(i), blurb(i), count(n_all, "setting")) } else { "About: the version, the models root in force and where it comes from, the settings file, the size of the registry, and a line of every glyph the screen uses.".to_string() };
+                let words = if i < N { format!("{}: {}.\n{}, listed at the right.", group_label(i), blurb(i), count(n_all, "setting")) } else { "About: version, models root and its source, settings file, registry size, and the glyphs the screen uses.".to_string() };
                 regions.push((row, Hit::SettingGroup(i), None, Tip::Text(words)));
             }
             LeftItem::Profile(p) => {

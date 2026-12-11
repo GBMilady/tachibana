@@ -311,7 +311,7 @@ export function App() {
     return (
       <div className="app">
         <p className={failed ? "empty error" : "empty"} role="status">
-          {failed ? `× tachibana could not start this page: ${failed}` : "tachibana: reading the tables of the server"}
+          {failed ? `× Tachibana could not start this page: ${failed}` : "Tachibana: reading the server's tables"}
         </p>
       </div>
     );
@@ -320,9 +320,9 @@ export function App() {
   const View = VIEWS[view];
   const activeAreaLabel =
     webTab === "explore"
-      ? "3D Observatory"
+      ? "Observatory"
       : webTab === "cluster"
-        ? "Cluster Mesh"
+        ? "Cluster"
         : webTab === "harness"
           ? "Agent Harness"
           : webTab === "security"
@@ -336,7 +336,7 @@ export function App() {
         <Tabs sources={sources} />
         <main className="body" role="tabpanel" aria-label={activeAreaLabel} data-view={webTab ?? view} data-inspect={String(!webTab && sources.shell.inspect)}>
           {webTab === "explore" ? (
-            <Suspense fallback={<p className="empty">Loading 3D Observatory…</p>}>
+            <Suspense fallback={<p className="empty">Loading Observatory…</p>}>
               <LazyExplorer />
             </Suspense>
           ) : webTab === "cluster" ? (

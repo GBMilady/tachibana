@@ -98,7 +98,7 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 .lamp { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); margin: 0 var(--s2) 0 var(--s1); flex: none; }
 .lamp[data-on="true"] { background: var(--busy); animation: lamp 1s steps(2, jump-none) infinite; }
 @keyframes lamp { 50% { opacity: 0.35; } }
-.wordmark { font-weight: 700; letter-spacing: 0.08em; color: var(--accent); margin-right: var(--s1); }
+.wordmark { font-weight: 700; letter-spacing: 0.08em; color: var(--accent); margin-right: var(--s3); }
 .wordmark-sub { color: var(--text); margin-right: var(--s3); }
 .menus { display: flex; align-items: stretch; height: 100%; }
 .menu-name {

@@ -165,16 +165,37 @@ pub fn workflow_load(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
 
 // ---- workflow_list -------------------------------------------------------------------------
 
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct WorkflowListArgs {
+    #[serde(default)]
+    include_catalog: bool,
+}
+
 pub fn workflow_list_schema() -> Value {
-    json!({"type": "object", "properties": {}, "additionalProperties": false})
+    json!({
+        "type": "object",
+        "properties": {
+            "include_catalog": {
+                "type": "boolean",
+                "default": false,
+                "description": "Include the full typed descriptor catalog (inputs, outputs, defaults, groups, RBAC roles) for all flow nodes and every registered operation."
+            }
+        },
+        "additionalProperties": false
+    })
 }
 
 pub fn workflow_list(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
-    if a.as_object().map(|o| !o.is_empty()).unwrap_or(!a.is_null()) {
-        return Err(bad("workflow_list takes no arguments (besides mem_guard)"));
-    }
+    let a: WorkflowListArgs = if a.is_null() { WorkflowListArgs::default() } else { args(a)? };
     let items = ctx.workflows.list();
-    Ok(ctx.finish("workflow_list", json!({"count": items.len(), "workflows": items}), &[]))
+    let mut out = json!({"count": items.len(), "workflows": items});
+    if a.include_catalog {
+        let catalog = crate::workflow::node_catalog();
+        out["catalog_count"] = json!(catalog.len());
+        out["catalog"] = json!(catalog);
+    }
+    Ok(ctx.finish("workflow_list", out, &[]))
 }
 
 // ---- workflow_delete -----------------------------------------------------------------------

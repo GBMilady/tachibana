@@ -45,9 +45,9 @@ export function SurgeryDock() {
 
   // Contrastive steering vector fitter state
   const [doseSite, setDoseSite] = useState("resid_post.4");
-  const [doseLabel, setDoseLabel] = useState("Wired vs Real");
-  const [posText, setPosText] = useState("<|lain|>The Wired is everywhere. Bodies are unnecessary.<|end|>");
-  const [negText, setNegText] = useState("<|lain|>I walked to school and ate breakfast.<|end|>");
+  const [doseLabel, setDoseLabel] = useState("Real vs Contrast");
+  const [posText, setPosText] = useState("<|lain|>The network carries every signal.<|end|>");
+  const [negText, setNegText] = useState("<|lain|>The room was quiet.<|end|>");
   const [showFitForm, setShowFitForm] = useState(false);
 
   // Recipe JSON box
@@ -301,7 +301,7 @@ export function SurgeryDock() {
 
             {/* Active Interventions List */}
             {s.interventions.length === 0 ? (
-              <p className="faint x3d-hint">Click any neuron pillar or expert pod in 3D to stage surgical edits.</p>
+              <p className="faint x3d-hint">Click a neuron or expert in 3D to stage an edit.</p>
             ) : (
               <ul className="x3d-edit-list">
                 {s.interventions.map((iv) => (
@@ -450,7 +450,7 @@ export function SurgeryDock() {
                 ))}
               </ul>
             ) : (
-              <p className="faint x3d-hint">Fit a contrastive vector or add a PC direction to steer the residual stream.</p>
+              <p className="faint x3d-hint">Fit a contrastive vector, or add a PC direction.</p>
             )}
 
             {/* Dose Sweep Telemetry Table */}

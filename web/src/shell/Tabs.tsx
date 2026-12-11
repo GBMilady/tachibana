@@ -34,7 +34,7 @@ export function Tabs({ sources }: { sources: Sources }) {
         type="button"
         className="tab web-only"
         aria-pressed={webTab === "explore"}
-        data-tip={tip.text("3D Observatory", "Web-only Three.js explorer: Holo Lattice, 3rd-person chase camera, neuron surgery, 12-slot bank & A/B compare (key 7).")}
+        data-tip={tip.text("Observatory", "3D explorer of a trace: layers, neurons and steering, with a save-slot bank and A/B compare (7).")}
         onClick={openExplore}
       >
         <span className="digit">7</span>
@@ -45,7 +45,7 @@ export function Tabs({ sources }: { sources: Sources }) {
         type="button"
         className="tab web-only"
         aria-pressed={webTab === "cluster"}
-        data-tip={tip.text("Cluster Mesh", "Multi-node lab & homelab cluster topology, target routing, and parallel broadcast sweeps (key 8).")}
+        data-tip={tip.text("Cluster", "Cluster nodes, call routing and parallel broadcast (8).")}
         onClick={() => openWebTab("cluster")}
       >
         <span className="digit">8</span>
@@ -56,7 +56,7 @@ export function Tabs({ sources }: { sources: Sources }) {
         type="button"
         className="tab web-only"
         aria-pressed={webTab === "harness"}
-        data-tip={tip.text("Agent Harness", "Autonomous research playbooks, approval gates, structured artifacts, and remote MCP configs (key 9).")}
+        data-tip={tip.text("Agent Harness", "Research playbooks with approval gates, their artifacts, and MCP setup (9).")}
         onClick={() => openWebTab("harness")}
       >
         <span className="digit">9</span>
@@ -67,7 +67,7 @@ export function Tabs({ sources }: { sources: Sources }) {
         type="button"
         className="tab web-only"
         aria-pressed={webTab === "security"}
-        data-tip={tip.text("Security & RBAC", "Users, scoped Bearer API keys, budgets, and live audit log (key 0).")}
+        data-tip={tip.text("Security & Access", "Users, scoped API keys, budgets and the audit log (0).")}
         onClick={() => openWebTab("security")}
       >
         <span className="digit">0</span>

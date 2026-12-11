@@ -56,7 +56,7 @@ export function ModelsPanel({ first, marks, onRun }: ModelsPanelProps) {
 
   return (
     <div className="col pick">
-      <Pane id={PANE.normal} first={first} grow label="Models" tip={tip.text("Models", "The models under the models root. Up and Down move, Enter runs the highlighted one, Space opens its actions.")} onKeyDown={key}>
+      <Pane id={PANE.normal} first={first} grow label="Models" tip={tip.text("Models", "The models under the models root. ↑↓ move, Enter runs, Space opens actions.")} onKeyDown={key}>
         <Title name="Models" meta={String(state.list.length)} />
         {state.list.length === 0 ? <p className="empty">No models under {state.root || "the models root"}.</p> : null}
         <List label="Models">

@@ -21,6 +21,7 @@ import { ACTION, GUARD_DIALOG, LOCAL, OP, PANE, VIEW } from "../gen/ids";
 import type { OpName } from "../gen/ops";
 import { Compositor } from "../lab/Compositor";
 import type { WorkflowGraph } from "../lab/Compositor";
+import { formatScriptOpCall } from "../lab/catalog";
 import { browseField, formKey, FormView, RawForm, toggleRawField } from "../lab/Form";
 import { Notebook } from "../lab/Notebook";
 import type { NotebookDoc } from "../lab/Notebook";
@@ -29,7 +30,7 @@ import type { ScheduleDraft } from "../lab/SchedulesPanel";
 import { FormError, load } from "../lab/draft";
 import { addSite, nextOfGroup, ResultBody, resultKey } from "../lab/Result";
 import { isLive, jobs } from "../store/jobs";
-import { argumentsOf, cancelCall, cancelJob, closeResult, followLab, formOf, lab, loadForm, loadFormFile, openJob, openResultFile, opKind, runCall, saveForm, selectOp, toggleRawAll, touch } from "../store/lab";
+import { argumentsOf, cancelCall, cancelJob, closeResult, fillForm, followLab, formOf, lab, loadForm, loadFormFile, openJob, openResultFile, opKind, runCall, saveForm, selectOp, showResult, toggleRawAll, touch } from "../store/lab";
 import type { LabState } from "../store/lab";
 import { registerView, setViewShell, status, ui, useStore } from "../store/store";
 import { tables } from "../store/tables";
@@ -336,13 +337,13 @@ function Jobs({ l, list }: { l: LabState; list: JobStatus[] }) {
 
 const INITIAL_GRAPH: WorkflowGraph = {
   id: "custom-lab-dag",
-  name: "Custom Interp Pipeline",
-  description: "Drag nodes and click-drag wires from right sockets to left sockets to shuttle data.",
+  name: "Interpretability Pipeline",
+  description: "Wire typed node sockets to pass model parameters, telemetry and artifacts between parallel waves.",
   nodes: [
-    { id: "in_1", label: "Model & Prompt", kind: "input", arguments: { model: "tiny-dense", prompt: "Present day, present time." }, position: { x: 40, y: 120 } },
-    { id: "tok_1", label: "Tokenize", kind: "op", op: OP.tokenize, node: "local", arguments: { bos: true }, position: { x: 320, y: 60 } },
-    { id: "gen_1", label: "Generate", kind: "op", op: OP.generate, node: "local", arguments: { max_new: 16, seed: 42 }, position: { x: 320, y: 190 } },
-    { id: "out_1", label: "Lab Artifact", kind: "output", arguments: { name: "lab_bundle" }, position: { x: 610, y: 120 } },
+    { id: "in_1", label: "Model & Prompt", kind: "input", arguments: { model: "tiny-dense", prompt: "Explain residual streams concisely:" }, position: { x: 40, y: 110 } },
+    { id: "tok_1", label: "tokenize", kind: "op", op: OP.tokenize, node: "local", arguments: { bos: true }, position: { x: 350, y: 30 } },
+    { id: "gen_1", label: "generate", kind: "op", op: OP.generate, node: "local", arguments: { max_tokens: 16, seed: 42 }, position: { x: 350, y: 220 } },
+    { id: "out_1", label: "Lab Artifact", kind: "output", arguments: { name: "lab_bundle" }, position: { x: 680, y: 120 } },
   ],
   edges: [
     { id: "e1", from_node: "in_1", from_path: "prompt", to_node: "tok_1", to_arg: "text" },
@@ -355,17 +356,22 @@ const INITIAL_GRAPH: WorkflowGraph = {
 
 const INITIAL_NOTEBOOK: NotebookDoc = {
   id: "lab-notebook",
-  name: "Interactive Interpretability Notebook",
+  name: "Interpretability Notebook",
   cells: [
+    {
+      id: "c0",
+      kind: "markdown",
+      source: "# Tachibana Lab Notebook\nRun TachibanaScript cells with Ctrl/Cmd+Enter, inspect kernel variables, or compile to a DAG.",
+    },
     {
       id: "c1",
       kind: "code",
-      source: "# TachibanaScript — stateful Jupyter-style cell\nlet model = \"tiny-dense\"\nlet prompt = \"Present day, present time.\"\nlet tok = @tokenize(text: prompt, bos: true)\nemit(\"Tokens: ${len(tok.ids)}\")",
+      source: "let model = \"tiny-dense\"\nlet prompt = \"Explain residual streams concisely:\"\nlet tok = @tokenize(text: prompt, bos: true)\nemit(\"Tokens: ${len(tok.ids)}\")",
     },
     {
       id: "c2",
       kind: "code",
-      source: "# Reuse variables from Cell 1 and archive an artifact\nlet gen = @generate(model: model, prompt: prompt, max_new: 16, seed: 42)\nemit(gen.text)\nartifact(\"notebook_gen\", {model: model, text: gen.text})",
+      source: "let gen = @generate(model: model, prompt: prompt, max_tokens: 16, seed: 42)\nemit(gen.text)\nartifact(\"notebook_gen\", {model: model, text: gen.text})",
     },
   ],
 };
@@ -399,6 +405,58 @@ export function Lab() {
     lab.set((last) => ({ ...last, tab: last.tab - 1 }));
   };
 
+  function sendCurrentOpToDag(): void {
+    if (!op) return;
+    let args: Record<string, unknown> = {};
+    try {
+      args = argumentsOf(op);
+    } catch {
+      args = {};
+    }
+    const n = graph.nodes.length + 1;
+    const id = `${op.slice(0, 12)}_${n}`;
+    setGraph({
+      ...graph,
+      nodes: [
+        ...graph.nodes,
+        { id, label: op, kind: "op", op, node: "local", arguments: args, position: { x: 180 + (n % 4) * 60, y: 80 + (n % 4) * 55 } },
+      ],
+    });
+    setMode("compositor");
+    status(`added @${op} to the DAG`);
+  }
+
+  function sendCurrentOpToNotebook(): void {
+    if (!op) return;
+    let args: Record<string, unknown> = {};
+    try {
+      args = argumentsOf(op);
+    } catch {
+      args = {};
+    }
+    const id = `c_${Date.now().toString(36)}_${notebook.cells.length + 1}`;
+    setNotebook({
+      ...notebook,
+      cells: [...notebook.cells, { id, kind: "code", source: formatScriptOpCall(op, args, `out_${op}`) }],
+    });
+    setMode("notebook");
+    status(`appended @${op} to the notebook`);
+  }
+
+  function openOpInForm(targetOp: string, args: Record<string, unknown>): void {
+    setMode("form");
+    void selectOp(targetOp as OpName)
+      .then(() => fillForm(targetOp as OpName, args))
+      .then(() => status(`loaded ${targetOp} into the form`));
+  }
+
+  function inspectInLabResult(targetOp: string, raw: unknown): void {
+    setMode("form");
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      void showResult({ kind: "result", op: targetOp as OpName, result: raw as Record<string, unknown>, arguments: {} });
+    }
+  }
+
   return (
     <div className="lab-studio-wrap">
       <div className="lab-modebar">
@@ -418,9 +476,9 @@ export function Lab() {
         </div>
         <span className="plat-sub">
           {mode === "form" && `${d.ops.length} operations`}
-          {mode === "compositor" && "Visual Node-Graph DAG · drag wires to shuttle data"}
-          {mode === "notebook" && "TachibanaScript Jupyter Kernel · bi-directional DAG compiler"}
-          {mode === "schedules" && "Cron / Interval / One-Shot Workflow & Script Timers"}
+          {mode === "compositor" && `${graph.nodes.length} nodes · ${graph.edges.length} wires`}
+          {mode === "notebook" && `${notebook.cells.length} cells`}
+          {mode === "schedules" && "Cron, interval or one-shot triggers"}
         </span>
       </div>
 
@@ -440,9 +498,21 @@ export function Lab() {
                   </>
                 }
                 actions={
-                  <TextButton className="only-narrow" tip={tip.action(ACTION.lab_ops)} onPress={() => focusSection(PANE.normal)}>
-                    operations
-                  </TextButton>
+                  <>
+                    {op && (
+                      <>
+                        <TextButton className="small" label="Add operation to DAG Compositor" onPress={sendCurrentOpToDag}>
+                          + DAG
+                        </TextButton>
+                        <TextButton className="small" label="Insert operation into Notebook" onPress={sendCurrentOpToNotebook}>
+                          + Script
+                        </TextButton>
+                      </>
+                    )}
+                    <TextButton className="only-narrow" tip={tip.action(ACTION.lab_ops)} onPress={() => focusSection(PANE.normal)}>
+                      operations
+                    </TextButton>
+                  </>
                 }
               />
               {op ? form?.rawAll ? <RawForm op={op} /> : <FormView op={op} /> : <p className="empty">Pick an operation.</p>}
@@ -474,6 +544,8 @@ export function Lab() {
             setSchedDraft({ name: wf.name, kind: "workflow", workflow: wf });
             setMode("schedules");
           }}
+          onOpenInForm={openOpInForm}
+          onInspectResult={inspectInLabResult}
         />
       )}
 
@@ -489,6 +561,7 @@ export function Lab() {
             setSchedDraft({ name, kind: "script", scriptSource: source });
             setMode("schedules");
           }}
+          onInspectResult={inspectInLabResult}
         />
       )}
 

@@ -50,7 +50,7 @@ export function HarnessView() {
   // Launch form
   const [template, setTemplate] = useState<"circuit_discovery" | "steering_calibration" | "cluster_eval_matrix">("circuit_discovery");
   const [model, setModel] = useState(modelList[0]?.id ?? "tiny-dense");
-  const [prompt, setPrompt] = useState("Present day, present time. Who is Lain?");
+  const [prompt, setPrompt] = useState("Map the residual-stream circuit for the attention layers.");
   const [policy, setPolicy] = useState<"auto" | "gate_destructive" | "gate_each">("gate_destructive");
   const [maxCalls, setMaxCalls] = useState("20");
   const [launching, setLaunching] = useState(false);
@@ -84,7 +84,7 @@ export function HarnessView() {
         wait_ms: 1500,
       });
       await refresh();
-      status(`Launched autonomous playbook: ${template}`);
+      status(`Launched playbook: ${template}`);
     } catch (e) {
       status(`Launch failed: ${errorText(e)}`, "error");
     } finally {
@@ -142,16 +142,16 @@ export function HarnessView() {
     <div className="plat-view">
       <div className="plat-head">
         <div>
-          <div className="plat-title">Autonomous Agent Harness &amp; MCP Control Plane</div>
+          <div className="plat-title">Agent Harness</div>
           <div className="plat-sub">
-            Launch self-driving research playbooks with budgets &amp; approval gates, inspect `tachibana://artifact/*` outputs, and connect external AI agents via Streamable HTTP `/mcp`.
+            Run research playbooks with budgets and approval gates, inspect their artifacts, and connect external agents over <code>/mcp</code>.
           </div>
         </div>
         <button type="button" className="plat-btn" onClick={() => void refresh()}>Refresh</button>
       </div>
 
       <div className="plat-card">
-        <div className="plat-title">Launch Autonomous Research Playbook</div>
+        <div className="plat-title">Launch Playbook</div>
         <div className="plat-form-row">
           <label className="login-field">
             <span>Recipe Template</span>
@@ -170,7 +170,7 @@ export function HarnessView() {
             <select className="plat-select" value={policy} onChange={(e) => setPolicy(e.target.value as typeof policy)}>
               <option value="gate_destructive">Gate Destructive Ops</option>
               <option value="gate_each">Gate Every Step</option>
-              <option value="auto">Fully Autonomous</option>
+              <option value="auto">Auto (No Gates)</option>
             </select>
           </label>
           <label className="login-field">
@@ -178,7 +178,7 @@ export function HarnessView() {
             <input className="plat-input" type="number" min={1} value={maxCalls} onChange={(e) => setMaxCalls(e.target.value)} />
           </label>
           <button type="button" className="plat-btn primary" disabled={launching} onClick={() => void launch()}>
-            {launching ? "Starting…" : "▶ Launch Playbook"}
+            {launching ? "Starting…" : "▸ Launch Playbook"}
           </button>
         </div>
         <label className="login-field">
@@ -191,7 +191,7 @@ export function HarnessView() {
         <div className="plat-card">
           <div className="plat-title">Playbook Runs ({runs.length})</div>
           {runs.length === 0 ? (
-            <div className="plat-sub">No autonomous runs yet. Launch a recipe above or via MCP `harness_run`.</div>
+            <div className="plat-sub">No runs yet. Launch a recipe above, or call <code>harness_run</code> over MCP.</div>
           ) : (
             runs.map((r) => (
               <div key={r.run_id} className="plat-card">

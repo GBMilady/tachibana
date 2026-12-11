@@ -103,7 +103,7 @@ export function ClusterView() {
       const parsed = JSON.parse(bcastArgs) as Record<string, unknown>;
       const res = await call(OP.cluster_broadcast, { op: bcastOp, arguments: parsed }, { node: "local" });
       setBcastOut(res);
-      status(`Cluster broadcast of ${bcastOp} finished.`);
+      status(`Cluster broadcast of ${bcastOp} finished`);
     } catch (e) {
       status(`Broadcast failed: ${errorText(e)}`, "error");
     }
@@ -113,23 +113,23 @@ export function ClusterView() {
     <div className="plat-view">
       <div className="plat-head">
         <div>
-          <div className="plat-title">Tachibana Cluster Mesh</div>
+          <div className="plat-title">Cluster</div>
           <div className="plat-sub">
-            Federate lab &amp; homelab Tachibana daemons into one multi-node cognition mesh. Target any node for Playground, Lab, or 3D Observatory calls.
+            Connect Tachibana daemons into one cluster. Target any node for Playground, Lab or Observatory calls.
           </div>
         </div>
         <div className="plat-actions">
           <button
             type="button"
             className={`plat-btn${auth.targetNode === "" ? " primary" : ""}`}
-            onClick={() => { setTargetNode(""); status("UI routed to local daemon."); }}
+            onClick={() => { setTargetNode(""); status("routed to local daemon"); }}
           >
             Route: Local
           </button>
           <button
             type="button"
             className={`plat-btn${auth.targetNode === "auto" ? " primary" : ""}`}
-            onClick={() => { setTargetNode("auto"); status("UI routed to cluster auto-placement (best free RAM)."); }}
+            onClick={() => { setTargetNode("auto"); status("routed to auto (the node with the most free RAM)"); }}
           >
             Route: Auto
           </button>

@@ -559,8 +559,8 @@ pub fn draw_dialog(f: &mut Frame, app: &App, area: Rect) {
     let key_w = 6 + 2;
     let room = tw.saturating_sub(2 + key_w);
     let choices = [
-        Choice { key: "Ctrl-S".into(), label: fit(&format!("Save flag   to {} in the ledger ({} there)", flag::LEDGER_FILE, app.flag.count), room).trim_end().to_string(), on: d.sel == R_SAVE },
-        Choice { key: "F8".into(), label: fit("Export training files   to <ledger>/export", room).trim_end().to_string(), on: d.sel == R_EXPORT },
+        Choice { key: "Ctrl-S".into(), label: fit(&format!("Save flag → ledger ({})", app.flag.count), room).trim_end().to_string(), on: d.sel == R_SAVE },
+        Choice { key: "F8".into(), label: fit("Export training files → <ledger>/export", room).trim_end().to_string(), on: d.sel == R_EXPORT },
         Choice { key: "Esc".into(), label: "Cancel".into(), on: d.sel == R_CANCEL },
     ];
     let rect = widgets::dialog(f, area, "Flag", &lines, &choices);

@@ -141,7 +141,7 @@ const INITIAL: ExploreState = {
   model: "",
   quant: "fp32",
   topK: null,
-  prompt: "<|sys|>You are Lain Iwakura speaking directly through your NAVI terminal.<|end|>\n<|user|>Where does the Wired begin?<|end|>\n<|lain|>",
+  prompt: "<|sys|>You are a helpful assistant.<|end|>\n<|user|>Explain residual streams.<|end|>\n<|lain|>",
   maxTokens: 16,
   temperature: 0.7,
   topP: 0.9,
@@ -286,11 +286,11 @@ export async function runFlow(): Promise<void> {
   const model = ensureExploreModel();
   const s = explore.get();
   if (!model) {
-    status("3D Observatory: pick a model first.", "warn");
+    status("Observatory: pick a model first", "warn");
     return;
   }
   if (!s.prompt.trim()) {
-    status("3D Observatory: enter a prompt first.", "warn");
+    status("Observatory: enter a prompt first", "warn");
     return;
   }
   if (s.running && s.callId) {
@@ -333,7 +333,7 @@ export async function runFlow(): Promise<void> {
     embed_cloud: 256,
   };
 
-  status(`3D Observatory: tracing ${model} (${s.quant.toUpperCase()})${interventions.length + doses.length ? ` with ${interventions.length + doses.length} edit(s)` : ""}...`);
+  status(`Observatory: tracing ${model} (${s.quant.toUpperCase()})${interventions.length + doses.length ? ` with ${interventions.length + doses.length} edit(s)` : ""}…`);
   try {
     const answer = (await call(
       OP.trace_flow,
@@ -378,7 +378,7 @@ export async function runFlow(): Promise<void> {
   } catch (e) {
     const msg = errorText(e);
     patchExplore({ running: false, callId: "", progress: null, error: msg });
-    status(`3D Observatory: ${msg}`, "error");
+    status(`Observatory: ${msg}`, "error");
   }
 }
 
@@ -387,7 +387,7 @@ export function stopFlow(): void {
   if (s.running && s.callId) {
     void cancel(s.callId);
     patchExplore({ running: false, callId: "", progress: null });
-    status("3D Observatory: trace cancelled.");
+    status("Observatory: trace cancelled");
   }
 }
 

@@ -172,7 +172,7 @@ export function TimelineBar() {
             </button>
           ))
         ) : (
-          <span className="faint x3d-ribbon-empty">Run a trace to scrub tokens, glide neuron-by-neuron front-to-back, or pin save slots for A/B comparison.</span>
+          <span className="faint x3d-ribbon-empty">Run a trace to scrub tokens or glide front-to-back.</span>
         )}
       </div>
     </div>

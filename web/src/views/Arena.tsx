@@ -291,7 +291,7 @@ function readCompare(): void {
 
 // ---- running ---------------------------------------------------------------------------------------
 
-const NEEDS = "the arena needs runnable models in every slot (+ adds the highlighted one, - removes the focused slot)";
+const NEEDS = "every slot needs a runnable model (+ adds, - removes)";
 
 function sidesOf(plan: RunPlan | null): PlanSide[] | null {
   if (!plan || !Array.isArray(plan.sides) || plan.sides.length === 0 || (plan.problems?.length ?? 0) > 0) return null;

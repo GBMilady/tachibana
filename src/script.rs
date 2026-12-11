@@ -5,7 +5,7 @@
 //! Example:
 //! ```tscript
 //! let model = "tiny-dense"
-//! let prompts = ["Present day, present time.", "The Wired is everywhere."]
+//! let prompts = ["Hello.", "Explain residual streams."]
 //! let results = []
 //! for p in prompts {
 //!     let tok = @tokenize(text: p, bos: true)
@@ -32,6 +32,13 @@ const MAX_KERNELS: usize = 64;
 
 fn now_utc() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Syntax-checks TachibanaScript source without executing any operations.
+pub fn validate_source(source: &str) -> Result<()> {
+    let mut parser = Parser { toks: lex(source)?, pos: 0 };
+    let _ = parser.parse_program()?;
+    Ok(())
 }
 
 // ---- Lexer ---------------------------------------------------------------------------------
@@ -852,6 +859,94 @@ impl<'a> EvalCtx<'a> {
                 let f = 10f64.powi(places);
                 Ok(num_val((x * f).round() / f))
             }
+            "floor" => Ok(num_val(args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).floor())),
+            "ceil" => Ok(num_val(args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).ceil())),
+            "sum" => {
+                let arr = args.first().and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let s: f64 = arr.iter().filter_map(|v| v.as_f64()).sum();
+                Ok(num_val(s))
+            }
+            "mean" => {
+                let arr = args.first().and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let nums: Vec<f64> = arr.iter().filter_map(|v| v.as_f64()).collect();
+                Ok(if nums.is_empty() { json!(0.0) } else { num_val(nums.iter().sum::<f64>() / nums.len() as f64) })
+            }
+            "slice" => {
+                let arr = args.first().and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let start = args.get(1).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let end = args.get(2).and_then(|v| v.as_u64()).map(|e| e as usize).unwrap_or(arr.len());
+                let s = start.min(arr.len());
+                let e = end.min(arr.len()).max(s);
+                Ok(Value::Array(arr[s..e].to_vec()))
+            }
+            "pluck" => {
+                let arr = args.first().and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let field = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
+                Ok(Value::Array(
+                    arr.iter()
+                        .map(|item| crate::workflow::extract_path(item, field).unwrap_or(Value::Null))
+                        .collect(),
+                ))
+            }
+            "sort_by" => {
+                let mut arr = args.first().and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let field = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
+                let desc = args.get(2).and_then(|v| v.as_bool()).unwrap_or(true);
+                arr.sort_by(|a, b| {
+                    let va = crate::workflow::extract_path(a, field).and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
+                    let vb = crate::workflow::extract_path(b, field).and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
+                    if desc { vb.total_cmp(&va) } else { va.total_cmp(&vb) }
+                });
+                Ok(Value::Array(arr))
+            }
+            "get" => {
+                let target = args.first().unwrap_or(&Value::Null);
+                let path = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
+                Ok(crate::workflow::extract_path(target, path)
+                    .unwrap_or_else(|| args.get(2).cloned().unwrap_or(Value::Null)))
+            }
+            "merge" => {
+                let mut out = Map::new();
+                for a in args {
+                    if let Value::Object(m) = a {
+                        for (k, v) in m {
+                            out.insert(k, v);
+                        }
+                    }
+                }
+                Ok(Value::Object(out))
+            }
+            "contains" => {
+                let hay = args.first().unwrap_or(&Value::Null);
+                let needle = args.get(1).unwrap_or(&Value::Null);
+                let ok = match (hay, needle) {
+                    (Value::String(s), Value::String(n)) => s.contains(n.as_str()),
+                    (Value::Array(a), n) => a.contains(n),
+                    (Value::Object(o), Value::String(k)) => o.contains_key(k),
+                    _ => false,
+                };
+                Ok(Value::Bool(ok))
+            }
+            "replace" => {
+                let s = args.first().and_then(|v| v.as_str()).unwrap_or("");
+                let from = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
+                let to = args.get(2).and_then(|v| v.as_str()).unwrap_or("");
+                Ok(Value::String(s.replace(from, to)))
+            }
+            "lower" => Ok(Value::String(args.first().and_then(|v| v.as_str()).unwrap_or("").to_lowercase())),
+            "upper" => Ok(Value::String(args.first().and_then(|v| v.as_str()).unwrap_or("").to_uppercase())),
+            "typeof" => {
+                let t = match args.first().unwrap_or(&Value::Null) {
+                    Value::Null => "null",
+                    Value::Bool(_) => "boolean",
+                    Value::Number(_) => "number",
+                    Value::String(_) => "string",
+                    Value::Array(_) => "array",
+                    Value::Object(_) => "object",
+                };
+                Ok(Value::String(t.into()))
+            }
+            "is_null" => Ok(Value::Bool(args.first().map(|v| v.is_null()).unwrap_or(true))),
             "join" => {
                 let arr = args.first().and_then(|v| v.as_array()).cloned().unwrap_or_default();
                 let sep = args.get(1).and_then(|v| v.as_str()).unwrap_or(", ");
@@ -1151,7 +1246,72 @@ pub fn workflow_to_script(graph: &WorkflowGraph) -> String {
             }
             NodeKind::Fanout => {
                 let op = node.op.as_deref().unwrap_or("tokenize");
-                lines.push(format!("let {safe_var} = @batch_fanout(op: \"{op}\", items: [])"));
+                let item_arg = node.arguments.get("item_arg").and_then(|v| v.as_str()).unwrap_or("text");
+                let items_expr = incoming
+                    .iter()
+                    .find(|e| e.to_arg == "items")
+                    .map(|e| {
+                        let src_var = e.from_node.replace('-', "_");
+                        if e.from_path.trim().is_empty() {
+                            src_var
+                        } else {
+                            format!("{src_var}.{}", e.from_path.trim_start_matches('/').replace('/', "."))
+                        }
+                    })
+                    .unwrap_or_else(|| {
+                        serde_json::to_string(node.arguments.get("items").unwrap_or(&json!([]))).unwrap_or_else(|_| "[]".into())
+                    });
+                let base = serde_json::to_string(node.arguments.get("base_arguments").unwrap_or(&json!({}))).unwrap_or_else(|_| "{}".into());
+                lines.push(format!(
+                    "let {safe_var} = @batch_fanout(op: \"{op}\", items: {items_expr}, item_arg: \"{item_arg}\", base_arguments: {base})"
+                ));
+            }
+            NodeKind::Script => {
+                let src = node.arguments.get("source").and_then(|v| v.as_str()).unwrap_or("null");
+                lines.push(format!("# Script node: {}", node.label));
+                for e in &incoming {
+                    let src_var = e.from_node.replace('-', "_");
+                    let expr = if e.from_path.trim().is_empty() {
+                        src_var
+                    } else {
+                        format!("{src_var}.{}", e.from_path.trim_start_matches('/').replace('/', "."))
+                    };
+                    let key = if e.to_arg.is_empty() { "input" } else { &e.to_arg };
+                    if !key.contains('.') {
+                        lines.push(format!("let {key} = {expr}"));
+                    }
+                }
+                for line in src.lines() {
+                    lines.push(line.to_string());
+                }
+                lines.push(format!("let {safe_var} = null"));
+            }
+            NodeKind::Branch => {
+                let op = node.arguments.get("op").and_then(|v| v.as_str()).unwrap_or("truthy");
+                let cmp = serde_json::to_string(node.arguments.get("compare_to").unwrap_or(&Value::Null)).unwrap_or_else(|_| "null".into());
+                let val_expr = incoming
+                    .iter()
+                    .find(|e| e.to_arg == "value" || e.to_arg.is_empty())
+                    .map(|e| {
+                        let src_var = e.from_node.replace('-', "_");
+                        if e.from_path.trim().is_empty() {
+                            src_var
+                        } else {
+                            format!("{src_var}.{}", e.from_path.trim_start_matches('/').replace('/', "."))
+                        }
+                    })
+                    .unwrap_or_else(|| "null".into());
+                let cond = match op {
+                    "eq" => format!("{val_expr} == {cmp}"),
+                    "ne" => format!("{val_expr} != {cmp}"),
+                    "gt" => format!("{val_expr} > {cmp}"),
+                    "gte" => format!("{val_expr} >= {cmp}"),
+                    "lt" => format!("{val_expr} < {cmp}"),
+                    "lte" => format!("{val_expr} <= {cmp}"),
+                    "contains" => format!("contains({val_expr}, {cmp})"),
+                    _ => format!("!is_null({val_expr})"),
+                };
+                lines.push(format!("let {safe_var} = {{matched: ({cond}), value: {val_expr}}}"));
             }
             NodeKind::Output => {
                 let out_name = node.arguments.get("name").and_then(|v| v.as_str()).unwrap_or(&nid);
@@ -1210,18 +1370,23 @@ pub fn builtin_notebooks() -> Vec<NotebookDoc> {
             schema: default_nb_schema(),
             id: "nb-circuit-interp".into(),
             name: "Circuit Interpretability Notebook".into(),
-            description: "Interactive multi-cell notebook: probe model sites, inspect token lengths, and capture a 3D residual flow artifact.".into(),
+            description: "Multi-cell notebook: probe sites, inspect tokenization, run generation and archive an artifact.".into(),
             tags: vec!["interpretability".into(), "3d".into()],
             cells: vec![
                 NotebookCell {
+                    id: "c0".into(),
+                    kind: "markdown".into(),
+                    source: "# Circuit Interpretability Workbench\nProbe activation sites, verify tokenization, run a deterministic forward pass, and capture reusable artifacts in persistent kernel scope.".into(),
+                },
+                NotebookCell {
                     id: "c1".into(),
                     kind: "code".into(),
-                    source: "# Cell 1: Target model & prompt\nlet model = \"tiny-dense\"\nlet prompt = \"Present day, present time. Who is Lain?\"\nlet sites = @probe_sites(model: model)\nemit(\"Model \" + model + \" probed\")".into(),
+                    source: "# Cell 1: Target model & prompt\nlet model = \"tiny-dense\"\nlet prompt = \"The residual stream carries information across transformer layers.\"\nlet sites = @probe_sites(model: model)\nemit(\"Model \" + model + \" probed\")".into(),
                 },
                 NotebookCell {
                     id: "c2".into(),
                     kind: "code".into(),
-                    source: "# Cell 2: Tokenize and run generation\nlet tok = @tokenize(text: prompt, bos: true)\nlet gen = @generate(model: model, prompt: prompt, max_new: 16, seed: 42)\nemit({tokens: len(tok.ids), text: gen.text})".into(),
+                    source: "# Cell 2: Tokenize and run deterministic generation\nlet tok = @tokenize(text: prompt, bos: true)\nlet gen = @generate(model: model, prompt: prompt, max_tokens: 16, seed: 42)\nemit({tokens: len(tok.ids), text: gen.text})".into(),
                 },
                 NotebookCell {
                     id: "c3".into(),
@@ -1235,13 +1400,13 @@ pub fn builtin_notebooks() -> Vec<NotebookDoc> {
             schema: default_nb_schema(),
             id: "nb-prompt-sweep".into(),
             name: "Prompt & Precision Sweep Loop".into(),
-            description: "Loops over multiple prompts with TachibanaScript `for`, compares FP32 vs N64-QAT, and archives a summary artifact.".into(),
+            description: "Loops over prompts, aggregates token statistics and archives a summary artifact.".into(),
             tags: vec!["sweep".into(), "quant".into()],
             cells: vec![
                 NotebookCell {
                     id: "c1".into(),
                     kind: "code".into(),
-                    source: "let model = \"tiny-dense\"\nlet prompts = [\"The Wired is\", \"Present day, present time.\", \"No matter where you go\"]\nlet rows = []\nfor p in prompts {\n  let t = @tokenize(text: p, bos: true)\n  let g = @generate(model: model, prompt: p, max_new: 10, seed: 7)\n  rows = push(rows, {prompt: p, prompt_toks: len(t.ids), text: g.text})\n}\nemit(rows)".into(),
+                    source: "let model = \"tiny-dense\"\nlet prompts = [\"Attention heads route information between positions.\", \"Quantization compresses weights into low-bit representations.\", \"Mixture-of-experts layers activate sparse subnetworks.\"]\nlet rows = []\nfor p in prompts {\n  let t = @tokenize(text: p, bos: true)\n  let g = @generate(model: model, prompt: p, max_tokens: 10, seed: 7)\n  rows = push(rows, {prompt: p, prompt_toks: len(t.ids), text: g.text})\n}\nemit(rows)\nemit(\"Mean prompt tokens: \" + str(round(mean(pluck(rows, \"prompt_toks\")), 2)))".into(),
                 },
                 NotebookCell {
                     id: "c2".into(),
@@ -1253,9 +1418,34 @@ pub fn builtin_notebooks() -> Vec<NotebookDoc> {
         },
         NotebookDoc {
             schema: default_nb_schema(),
+            id: "nb-moe-gearshift".into(),
+            name: "MoE Dual-Gear Margin Signal Study".into(),
+            description: "Runs the MoE router at two gears and checks whether narrow router margins predict where a higher top-k lowers cross-entropy.".into(),
+            tags: vec!["moe".into(), "router".into(), "gearshift".into()],
+            cells: vec![
+                NotebookCell {
+                    id: "c0".into(),
+                    kind: "markdown".into(),
+                    source: "# MoE Dual-Gear Signal Study\nEvaluates whether the low gear's top-k margin predicts positions where shifting up to the high gear lowers cross-entropy.".into(),
+                },
+                NotebookCell {
+                    id: "c1".into(),
+                    kind: "code".into(),
+                    source: "let texts = [\n  \"Sparse mixture-of-experts models select a subset of experts per token.\",\n  \"Router margin measures the gap between the k-th and (k+1)-th expert scores.\"\n]\nlet res = @moe_router(model: \"tiny-moe\", texts: texts, spec: {quant: \"fp32\", gears: [1, 2]})\nlet sig = res.report.gear_agreement.signal\nemit({health: res.report.health.verdict, mean_gain: sig.mean_gain, pooled_corr: sig.pooled_rank_corr})\nemit(sig.upshift)".into(),
+                },
+                NotebookCell {
+                    id: "c2".into(),
+                    kind: "code".into(),
+                    source: "artifact(\"moe_gearshift_study\", {health: res.report.health, signal: sig})".into(),
+                },
+            ],
+            updated_utc: None,
+        },
+        NotebookDoc {
+            schema: default_nb_schema(),
             id: "nb-cluster-scout".into(),
-            name: "Cluster Mesh Scout & Broadcast".into(),
-            description: "Inspects online cluster peers and fans out a synchronized probe across the homelab mesh.".into(),
+            name: "Cluster Scout & Broadcast".into(),
+            description: "Lists online cluster peers and fans one probe out across them.".into(),
             tags: vec!["cluster".into(), "mesh".into()],
             cells: vec![
                 NotebookCell {
@@ -1266,7 +1456,7 @@ pub fn builtin_notebooks() -> Vec<NotebookDoc> {
                 NotebookCell {
                     id: "c2".into(),
                     kind: "code".into(),
-                    source: "let sweep = @cluster_broadcast(op: \"tokenize\", arguments: {text: \"Present day, present time.\"}, nodes: [\"local\"])\nemit(sweep)\nartifact(\"cluster_scout\", sweep)".into(),
+                    source: "let sweep = @cluster_broadcast(op: \"tokenize\", arguments: {text: \"Cluster health probe\"}, nodes: [\"local\"])\nemit(sweep)\nartifact(\"cluster_scout\", sweep)".into(),
                 },
             ],
             updated_utc: None,
@@ -1301,6 +1491,11 @@ pub fn default_notebooks_dir() -> Option<PathBuf> {
 }
 
 impl ScriptManager {
+    pub fn set_dir(&self, dir: Option<PathBuf>) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.dir = dir;
+    }
+
     pub fn eval_script(
         &self,
         ctx: &Arc<Ctx>,

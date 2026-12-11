@@ -16,8 +16,7 @@ export function MenuBar({ sources }: { sources: Sources }) {
   return (
     <header className="menubar" role="menubar" aria-label="Menus">
       <span className="lamp" data-on={String(running)} role="img" aria-label={running ? "running" : "idle"} />
-      <span className="wordmark">NAVI</span>
-      <span className="wordmark-sub">{sources.describe.about.name}</span>
+      <span className="wordmark">TACHIBANA</span>
       <div className="menus">
         {def.menus.map((name, i) => (
           <button
