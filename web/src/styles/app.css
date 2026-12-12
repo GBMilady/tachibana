@@ -32,6 +32,13 @@
   --bar-h: 32px;        /* the height of a bar; `--bar` itself is a colour role (the filled part of a meter) */
   --gutter: 20px;       /* the caret column: holds the focus caret of a title or a cursor row */
 
+  /* unified control rhythm: forms (30px), toolbars (26px), micro actions (24px) */
+  --ctl-h: 30px;
+  --ctl-h-sm: 26px;
+  --ctl-h-xs: 24px;
+  --ctl-r: 4px;
+  --card-r: 6px;
+
   --pick: 320px;
   --inspect: 344px;
   --measure: 100ch;     /* the "Longest output line" setting */
@@ -109,12 +116,13 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 .menu-fold { display: none; }
 
 .primary {
-  margin-left: var(--s3);
   height: 24px; padding: 0 14px 0 10px;
   background: var(--accent); color: var(--onprimary);
-  font-weight: 700; border-radius: 2px;
+  font-weight: 700; border-radius: var(--ctl-r);
+  line-height: 1;
   display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap;
 }
+.menubar .primary { margin-left: var(--s3); }
 .primary:hover { background: color-mix(in srgb, var(--accent) 86%, var(--text)); }
 .primary:disabled { background: var(--raised); color: var(--faint); cursor: default; box-shadow: inset 0 0 0 1px var(--rule); }
 .primary .glyph { font-family: var(--mono); font-size: var(--t-small); }
@@ -282,7 +290,7 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 .item[aria-selected="true"] { background: var(--raised); }
 .pane:focus .item[aria-selected="true"], .pane:focus-within .item[aria-selected="true"] { background: var(--sel); }
 .pane:focus .item[aria-selected="true"]::before, .pane:focus-within .item[aria-selected="true"]::before { content: "\25B8"; }
-.item .line2 { grid-column: 2 / -1; color: var(--muted); font-size: var(--t-small); font-family: var(--mono); line-height: 18px; padding-bottom: 4px; display: flex; gap: var(--s3); white-space: nowrap; overflow: hidden; }
+.item .line2 { grid-column: 2 / -1; color: var(--muted); font-size: var(--t-key); font-family: var(--mono); line-height: 18px; padding-bottom: 4px; display: flex; gap: var(--s2); white-space: nowrap; overflow: hidden; }
 .item .line2 > * { flex: none; }
 .item .line2 b { font-weight: 400; color: var(--text); }
 .item[aria-disabled="true"] { color: var(--faint); }

@@ -38,8 +38,9 @@
 
 .x3d-run-btn {
   margin-left: 0;
-  height: 22px;
+  height: var(--ctl-h-xs);
   padding: 0 10px 0 8px;
+  border-radius: var(--ctl-r);
   font-size: var(--t-small);
 }
 
@@ -73,19 +74,20 @@
 .x3d-select {
   flex: 1 1 auto;
   min-width: 0;
-  height: 24px;
+  height: var(--ctl-h-xs);
+  line-height: 1;
   background: var(--raised);
   color: var(--text);
   border: 1px solid var(--rule);
-  border-radius: 2px;
+  border-radius: var(--ctl-r);
   padding: 0 var(--s2);
   font-size: var(--t-small);
 }
 
 .x3d-select.small {
   flex: 0 1 auto;
-  height: 22px;
-  padding: 0 var(--s1);
+  height: var(--ctl-h-xs);
+  padding: 0 6px;
 }
 
 .x3d-nums {
@@ -107,11 +109,12 @@
 
 .x3d-num-input {
   width: 54px;
-  height: 22px;
+  height: var(--ctl-h-xs);
+  line-height: 1;
   background: var(--raised);
   border: 1px solid var(--rule);
-  border-radius: 2px;
-  padding: 0 var(--s1);
+  border-radius: var(--ctl-r);
+  padding: 0 6px;
   font-size: var(--t-small);
   text-align: right;
 }

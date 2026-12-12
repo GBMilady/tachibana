@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
+import { CodeEditor } from "../components/ui/CodeEditor";
 import { OP } from "../gen/ids";
 import { status } from "../store/store";
 import type { WorkflowGraph } from "./Compositor";
@@ -163,10 +164,10 @@ export function SchedulesPanel({
             </label>
           )
         ) : (
-          <label className="login-field">
+          <div className="login-field">
             <span>TachibanaScript Source</span>
-            <textarea className="plat-textarea" value={scriptSource} onChange={(e) => setScriptSource(e.target.value)} />
-          </label>
+            <CodeEditor language="tachibanascript" ariaLabel="Scheduled TachibanaScript source" minRows={4} value={scriptSource} onChange={(next) => setScriptSource(next)} />
+          </div>
         )}
       </div>
 

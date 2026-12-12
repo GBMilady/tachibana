@@ -272,7 +272,7 @@ export function SecurityView() {
       <div className="plat-card">
         <div className="plat-card-head">
           <span className="plat-title">Structured Audit Log ({audit.length})</span>
-          <label className="plat-actions">
+          <label className="plat-check">
             <input
               type="checkbox"
               checked={deniedOnly}
@@ -281,7 +281,7 @@ export function SecurityView() {
                 void refresh(e.target.checked);
               }}
             />
-            <span className="plat-sub">Denied / Forbidden only</span>
+            <span>Denied / Forbidden only</span>
           </label>
         </div>
         <table className="plat-table">
