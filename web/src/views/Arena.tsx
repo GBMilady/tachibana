@@ -30,7 +30,7 @@ import type { ActionId } from "../gen/ids";
 import type { OpName } from "../gen/ops";
 import { RunSettings } from "../panels/Inspector";
 import { ModelsPanel } from "../panels/ModelsPanel";
-import { currentModel, models, runnable } from "../store/models";
+import { currentModel, models, modelSupportsFp32, runnable } from "../store/models";
 import { createRunSlice, firstPrompt, isLive, letter, modelName, planDefaults, presets, prompt, samplingOf, setPrompt } from "../store/runs";
 import type { RunMirror, Side } from "../store/runs";
 import { rowOf, settings } from "../store/settings";
@@ -220,15 +220,21 @@ function move(at: number, by: 1 | -1): void {
   status(`slot moved to ${letter(to)}`);
 }
 
-/** `Q`: the focused slot's own precision: auto (it follows the strip), FP32, N64-QAT. */
+/** `Q`: the focused slot's own precision: auto, or any precision supported by that model. */
 function cyclePrecision(by: 1 | -1): void {
   const { slots, focus } = arena.get();
   const slot = slots[focus];
   if (!slot) return;
-  const all: Slot["quant"][] = [null, "fp32", "n64"];
+  const model = models.get().list.find((m) => m.id === slot.model);
+  const fp32Ok = modelSupportsFp32(model);
+  const all: Slot["quant"][] = fp32Ok ? [null, "fp32", "n64"] : [null, "n64"];
   const quant = all[(all.indexOf(slot.quant) + by + all.length) % all.length] ?? null;
   edit(slots.map((s, i) => (i === focus ? { ...s, quant } : s)));
-  sayPlanned(focus, (side) => `slot ${letter(focus)} quant: ${quant === null ? "auto (follows q)" : side.variant.label}`);
+  if (!fp32Ok) {
+    sayPlanned(focus, (side) => `slot ${letter(focus)} quant: ${side.variant.label} (QAT-only checkpoint — pair with an FP32 model to compare)`);
+  } else {
+    sayPlanned(focus, (side) => `slot ${letter(focus)} quant: ${quant === null ? "auto (follows q)" : side.variant.label}`);
+  }
 }
 
 /** `K`: the focused slot's own MoE top-k: auto, then 1 to the model's number of experts. */

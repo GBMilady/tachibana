@@ -103,6 +103,8 @@ struct ManifestEntry {
     rdram_mb: Option<f64>,
     #[serde(default)]
     val_ce: Option<f64>,
+    #[serde(default)]
+    fp_counterpart: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -133,6 +135,7 @@ pub struct Entry {
     pub plain_lain_ce: Option<f64>,
     pub notes: String,
     pub params: Option<u64>,
+    pub fp_counterpart: Option<String>,
     pub cfg: Option<ModelConfig>,
     pub support: Support,
 }
@@ -140,6 +143,9 @@ pub struct Entry {
 impl Entry {
     pub fn is_moe(&self) -> bool {
         self.cfg.as_ref().map(|c| c.is_moe()).unwrap_or(false)
+    }
+    pub fn precision(&self) -> Option<crate::config::PrecisionCapabilities> {
+        self.cfg.as_ref().map(|c| c.precision_capabilities(self.fp_counterpart.clone()))
     }
     pub fn runnable(&self) -> bool {
         !matches!(self.support, Support::Unsupported(_))
@@ -224,6 +230,7 @@ pub fn inspect_dir(dir: &Path, tok_vocab: Option<usize>) -> Entry {
         plain_lain_ce: m.and_then(|m| m.plain_lain_ce),
         notes: m.and_then(|m| m.notes.clone()).unwrap_or_default(),
         params: m.and_then(|m| m.param_count),
+        fp_counterpart: non_empty(m.and_then(|m| m.fp_counterpart.clone())),
         cfg,
         support,
         id,
@@ -264,6 +271,10 @@ pub fn scan(root: &Path, tok_vocab: Option<usize>) -> Result<Vec<Entry>> {
             plain_lain_ce: m.and_then(|m| m.plain_lain_ce),
             notes: m.and_then(|m| m.notes.clone()).unwrap_or_default(),
             params: m.and_then(|m| m.param_count),
+            fp_counterpart: m
+                .and_then(|m| m.fp_counterpart.clone())
+                .or_else(|| me.and_then(|e| e.fp_counterpart.clone()))
+                .filter(|s| !s.is_empty()),
             cfg,
             support,
             id,

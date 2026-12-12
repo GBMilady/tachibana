@@ -112,6 +112,16 @@ export function ModelsPanel({ first, marks, onRun }: ModelsPanelProps) {
               </Row>
               <Row label="shape">{current.geometry}</Row>
               {current.quant_line ? <Row label="quant">{current.quant_line}</Row> : null}
+              {current.precision ? (
+                <Row label="precision" mono className={current.precision.supports_fp32 ? "fp32" : "n64"}>
+                  {current.precision.quant_scheme} ({current.precision.supported_precisions.join(" / ").toUpperCase()})
+                </Row>
+              ) : null}
+              {current.precision?.fp_counterpart ? (
+                <Row label="FP32 pair" mono>
+                  {current.precision.fp_counterpart}
+                </Row>
+              ) : null}
               <Row label="on the N64" className="n64">
                 {figure(current.n64_tps, 1, "tok/s")}, {figure(current.rdram_mb, 2, "MB")} of RDRAM
               </Row>

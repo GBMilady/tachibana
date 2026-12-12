@@ -80,6 +80,7 @@ pub fn model_json(e: &Entry) -> Value {
         "plain_lain_ce": e.plain_lain_ce,
         "notes": e.notes,
         "support": support,
+        "precision": e.precision().and_then(|p| serde_json::to_value(p).ok()).unwrap_or(Value::Null),
     })
 }
 

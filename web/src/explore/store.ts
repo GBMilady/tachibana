@@ -8,7 +8,7 @@ import { call, cancel, clientId } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { listen } from "../bus/events";
 import { OP } from "../gen/ids";
-import { models } from "../store/models";
+import { modelNativeQuant, models, modelSupportsFp32 } from "../store/models";
 import { createStore, status } from "../store/store";
 import { TOPIC } from "../types/events";
 import type {
@@ -217,11 +217,20 @@ export function patchExplore(part: Partial<ExploreState>): void {
 
 export function ensureExploreModel(): string {
   const s = explore.get();
-  if (s.model) return s.model;
   const m = models.get();
-  const picked = m.current || m.list.find((e) => e.support.status !== "unsupported")?.id || m.list[0]?.id || "";
-  if (picked) patchExplore({ model: picked });
-  return picked;
+  if (s.model) {
+    const found = m.list.find((e) => e.id === s.model);
+    if (found && s.quant === "fp32" && !modelSupportsFp32(found)) {
+      patchExplore({ quant: "n64" });
+    }
+    return s.model;
+  }
+  const picked = m.list.find((e) => e.id === m.current) ?? m.list.find((e) => e.support.status !== "unsupported") ?? m.list[0];
+  if (picked) {
+    patchExplore({ model: picked.id, quant: modelNativeQuant(picked) });
+    return picked.id;
+  }
+  return "";
 }
 
 // Subscribe once to live `call:` events so `trace_flow` animates in real time!

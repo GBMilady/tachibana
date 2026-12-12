@@ -342,7 +342,15 @@ function modelActions(): void {
 function whatIsScored(): string {
   const list = models.get().list.filter((m) => m.support.status === "ok");
   const moe = list.some((m) => m.is_moe);
-  return `${list.length} model${list.length === 1 ? "" : "s"} in FP32 and N64-QAT${moe ? ", a MoE also at other top-k" : ""}`;
+  const qatOnly = list.filter((m) => m.precision && !m.precision.supports_fp32).length;
+  const fpCapable = list.length - qatOnly;
+  const modeText =
+    qatOnly === list.length && list.length > 0
+      ? "native N64-QAT"
+      : fpCapable === list.length
+        ? "FP32 and N64-QAT"
+        : `${qatOnly} QAT-only (N64-QAT) and ${fpCapable} FP32-capable`;
+  return `${list.length} model${list.length === 1 ? "" : "s"} in ${modeText}${moe ? ", MoE also at alternate top-k" : ""}`;
 }
 
 function Bars({ title, note, labels, values, shownAs, full }: { title: string; note: string; labels: (i: number) => string; values: number[]; shownAs: (v: number) => string; full?: number }) {
