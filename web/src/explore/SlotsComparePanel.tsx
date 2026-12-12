@@ -8,6 +8,7 @@
 //     * Ranked top neuron activation shifts with one-click Ablate / Boost
 
 import { useState } from "react";
+import { LineChart } from "../components/ui/MetricChart";
 import { Meter } from "../controls/Meter";
 import { Ruled } from "../controls/Ruled";
 import { TextButton } from "../controls/TextButton";
@@ -276,6 +277,27 @@ export function ComparePanel() {
                 </span>
               </div>
 
+              {cmp.perStep.length >= 2 ? (
+                <LineChart
+                  title="KL(A ‖ B) across steps"
+                  height={112}
+                  xLabel="step"
+                  yLabel="KL"
+                  series={[
+                    {
+                      id: "kl-ab",
+                      label: "KL(A‖B)",
+                      tone: "warn",
+                      points: cmp.perStep.map((row) => ({
+                        x: row.step + 1,
+                        y: row.klAB,
+                        label: `${row.pieceA.trim() || "·"} → ${row.pieceB.trim() || "·"}`,
+                      })),
+                    },
+                  ]}
+                />
+              ) : null}
+
               {/* Per-step clickable divergence table */}
               <div className="x3d-cmp-steps">
                 {cmp.perStep.map((row) => (
@@ -298,6 +320,26 @@ export function ComparePanel() {
           <section className="x3d-group">
             <Ruled name="Layer Residual Drift & Router" meta={`step ${s.step + 1}`} />
             <div className="x3d-pad x3d-lens-list">
+              {cmp.perLayer.length >= 2 ? (
+                <LineChart
+                  title="Residual Coordinate Drift"
+                  height={112}
+                  xLabel="depth"
+                  yLabel="‖Δh‖"
+                  series={[
+                    {
+                      id: "drift",
+                      label: "‖h_B − h_A‖",
+                      tone: "accent",
+                      points: cmp.perLayer.map((row, idx) => ({
+                        x: idx,
+                        y: row.coordDist,
+                        label: row.depth.replace("resid_post.", "L"),
+                      })),
+                    },
+                  ]}
+                />
+              ) : null}
               {cmp.perLayer.map((row, i) => (
                 <div key={i} className="x3d-cmp-layer-row">
                   <span className="mono muted x3d-lens-d">{row.depth.replace("resid_post.", "L")}</span>

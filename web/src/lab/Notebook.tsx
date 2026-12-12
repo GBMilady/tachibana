@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { openExplore } from "../actions/effects";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
+import { CodeEditor } from "../components/ui/CodeEditor";
 import { OP } from "../gen/ids";
 import { status, useStore } from "../store/store";
 import { tables } from "../store/tables";
@@ -435,10 +436,20 @@ export function Notebook({
                   <div onDoubleClick={() => setEditingMd((prev) => ({ ...prev, [cell.id]: true }))}>
                     <MarkdownPreview text={cell.source} />
                   </div>
+                ) : cell.kind === "code" ? (
+                  <CodeEditor
+                    language="tachibanascript"
+                    ariaLabel={`Code cell ${idx + 1}`}
+                    minRows={Math.max(3, Math.min(18, cell.source.split("\n").length))}
+                    value={cell.source}
+                    onChange={(next) => updateCell(cell.id, next)}
+                    onRunShortcut={() => void runCell(cell)}
+                    placeholder="# Write TachibanaScript (Shift+Enter to run)…"
+                  />
                 ) : (
                   <textarea
                     className="nb-editor"
-                    spellCheck={cell.kind === "markdown"}
+                    spellCheck={true}
                     rows={Math.max(3, Math.min(18, cell.source.split("\n").length + 1))}
                     value={cell.source}
                     onFocus={() => setActiveCellId(cell.id)}
@@ -446,8 +457,7 @@ export function Notebook({
                     onKeyDown={(e) => {
                       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                         e.preventDefault();
-                        if (cell.kind === "code") void runCell(cell);
-                        else setEditingMd((prev) => ({ ...prev, [cell.id]: false }));
+                        setEditingMd((prev) => ({ ...prev, [cell.id]: false }));
                       }
                     }}
                   />

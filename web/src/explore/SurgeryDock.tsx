@@ -5,6 +5,8 @@
 // - Recipe JSON import/export
 
 import { useEffect, useState } from "react";
+import { CodeEditor } from "../components/ui/CodeEditor";
+import { LineChart } from "../components/ui/MetricChart";
 import { Ruled } from "../controls/Ruled";
 import { TextButton } from "../controls/TextButton";
 import { Title } from "../controls/Title";
@@ -573,10 +575,27 @@ export function SurgeryDock() {
               <p className="faint x3d-hint">Fit a contrastive vector, or add a PC direction.</p>
             )}
 
-            {/* Dose Sweep Telemetry Table */}
+            {/* Dose Sweep Telemetry Chart + Table */}
             {s.doseSweep.length > 0 ? (
               <div className="x3d-sweep">
-                <div className="muted x3d-sweep-head">Dose Sweep (scale → KL · top-1)</div>
+                <LineChart
+                  title="Dose Sweep (Scale → KL)"
+                  height={118}
+                  xLabel="scale"
+                  yLabel="KL"
+                  series={[
+                    {
+                      id: "kl",
+                      label: "KL(steered‖base)",
+                      tone: "warn",
+                      points: s.doseSweep.map((row) => ({
+                        x: row.scale,
+                        y: row.kl,
+                        label: row.top1 || row.sample,
+                      })),
+                    },
+                  ]}
+                />
                 {s.doseSweep.map((row, idx) => (
                   <div key={idx} className="x3d-sweep-row mono">
                     <span>{row.scale >= 0 ? `+${row.scale.toFixed(2)}` : row.scale.toFixed(2)}</span>
@@ -608,12 +627,12 @@ export function SurgeryDock() {
           />
           {recipeOpen ? (
             <div className="x3d-pad">
-              <textarea
-                className="field x3d-recipe"
-                rows={6}
-                spellCheck={false}
+              <CodeEditor
+                language="json"
+                ariaLabel="Recipe JSON"
+                minRows={6}
                 value={recipeText}
-                onChange={(e) => setRecipeText(e.target.value)}
+                onChange={(next) => setRecipeText(next)}
               />
               <div className="x3d-row">
                 <TextButton className="small" onPress={() => setRecipeText(exportRecipeJson())}>

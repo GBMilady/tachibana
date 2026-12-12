@@ -9,6 +9,7 @@ import { perform } from "../actions/effects";
 import { isControl } from "../actions/focus";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
+import { HorizontalBarChart } from "../components/ui/MetricChart";
 import { Meter } from "../controls/Meter";
 import { Pane } from "../controls/Pane";
 import { Ruled } from "../controls/Ruled";
@@ -521,6 +522,21 @@ export function Eval() {
         />
         <div className="scroll">
           <Table label="Eval results" columns={columns} rows={rows} selected={current ? String(current.index) : ""} onSelect={(key) => select(Number(key))} onOpen={(key) => (select(Number(key)), modelActions())} sort={sort ? { key: sort.column, descending: sort.descending } : undefined} onSort={sortBy} />
+          {list.length > 1 ? (
+            <div className="eval-chart-wrap">
+              <HorizontalBarChart
+                title="Cross-Entropy Comparison"
+                lowerIsBetter
+                formatValue={(v) => v.toFixed(3)}
+                items={list.slice(0, 16).map(({ row, index }) => ({
+                  id: `${index}-${row.model_id}-${row.variant}`,
+                  label: `${row.model_id} · ${row.variant}`,
+                  value: row.ce,
+                  tone: row.variant.startsWith("FP32") ? "fp32" : "n64",
+                }))}
+              />
+            </div>
+          ) : null}
           {m.phase === "failed" ? <p className="empty error">{`× ${m.error || "the eval job failed"}`}</p> : null}
           {list.length === 0 && m.phase !== "failed" ? <p className="empty">{isLive(m) ? "Scoring the first row." : "Press Run eval to score every model."}</p> : null}
         </div>

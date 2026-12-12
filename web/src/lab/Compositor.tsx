@@ -8,6 +8,8 @@ import type { MouseEvent as ReactMouseEvent, WheelEvent as ReactWheelEvent } fro
 import { openExplore } from "../actions/effects";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
+import { CodeEditor } from "../components/ui/CodeEditor";
+import { ResizableSplit } from "../components/ui/ResizableSplit";
 import { vars } from "../controls/vars";
 import { OP } from "../gen/ids";
 import { models } from "../store/models";
@@ -551,8 +553,18 @@ export function Compositor({
   const selectedLayout = selectedNode ? nodeLayouts.get(selectedNode.id) : undefined;
 
   return (
-    <div className="comp-shell">
-      {/* Left Palette: Flow & Control + Categorized 128-Op Registry */}
+    <ResizableSplit
+      dockId="lab-compositor"
+      className="comp-shell"
+      defaultLeft={262}
+      defaultRight={336}
+      minLeft={210}
+      maxLeft={420}
+      minRight={260}
+      maxRight={520}
+      leftLabel="Node palette"
+      rightLabel="Node inspector"
+      left={
       <aside className="comp-palette">
         <div className="comp-palette-head">
           <div className="plat-card-head">
@@ -611,8 +623,8 @@ export function Compositor({
           {groupedOps.length === 0 && <div className="plat-sub">No operation matches.</div>}
         </div>
       </aside>
-
-      {/* Center Canvas */}
+      }
+      center={
       <div className="comp-stage-col">
         <div className="comp-toolbar">
           <select className="plat-select" value="" onChange={(e) => void loadById(e.target.value)} aria-label="Load workflow template">
@@ -832,8 +844,8 @@ export function Compositor({
           </div>
         </div>
       </div>
-
-      {/* Right Schema-Driven Inspector */}
+      }
+      right={
       <aside className="comp-inspector">
         {selectedNode ? (
           <>
@@ -1236,11 +1248,12 @@ export function Compositor({
               <strong>Workflow JSON</strong>
               <button type="button" className="plat-btn" onClick={() => setBundleModal(null)}>Close</button>
             </div>
-            <textarea
-              className="plat-textarea"
-              spellCheck={false}
+            <CodeEditor
+              language="json"
+              ariaLabel="Workflow JSON"
+              minRows={10}
               value={bundleModal.text}
-              onChange={(e) => setBundleModal({ ...bundleModal, text: e.target.value })}
+              onChange={(next) => setBundleModal({ ...bundleModal, text: next })}
             />
             <div className="plat-actions">
               <button
@@ -1278,6 +1291,7 @@ export function Compositor({
           </div>
         )}
       </aside>
-    </div>
+      }
+    />
   );
 }

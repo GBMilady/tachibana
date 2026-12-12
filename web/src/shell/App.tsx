@@ -48,6 +48,7 @@ import { useLayoutStore } from "../store/layout";
 import { problemsOf } from "../types/settings";
 import "../styles/views-platform.css";
 import "../styles/views-studio.css";
+import "../styles/views-workbench.css";
 
 const LazyExplorer = lazy(() => import("../explore/Explorer"));
 
