@@ -151,17 +151,21 @@
 .tab-pill-group {
   display: flex;
   align-items: center;
-  gap: var(--s2);
-  margin-left: auto;
-  padding-right: var(--s2);
+  gap: 6px;
+  padding: 0 var(--s2);
+  flex: none;
 }
 
 .nav-pill {
+  display: inline-flex;
+  align-items: center;
+  height: var(--ctl-h-xs);
   font-family: var(--mono);
   font-size: var(--t-key);
-  padding: 2px 8px;
+  line-height: 1;
+  padding: 0 8px;
   border: 1px solid var(--rule);
-  border-radius: 3px;
+  border-radius: var(--ctl-r);
   color: var(--muted);
   white-space: nowrap;
 }
@@ -309,7 +313,7 @@
   gap: var(--s4);
 }
 
-@media (max-width: 1024px) {
+@media (max-width: 1120px) {
   .plat-two {
     grid-template-columns: 1fr;
   }
@@ -323,6 +327,8 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  overflow-x: auto;
 }
 
 .plat-card.active {

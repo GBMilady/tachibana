@@ -2,7 +2,7 @@
 // Uses CSS custom properties (`--split-left`, `--split-right`) via `vars(...)` so zero
 // non-custom inline styles are ever emitted. Widths and collapse states persist per `dockId`.
 
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { vars } from "../../controls/vars";
@@ -45,12 +45,36 @@ export function ResizableSplit({
   const setDock = useLayoutStore((s) => s.setDock);
   const resetDock = useLayoutStore((s) => s.resetDock);
 
-  const focusCenter = Boolean(dock?.focusCenter);
-  const leftCollapsed = focusCenter || Boolean(dock?.leftCollapsed);
-  const rightCollapsed = focusCenter || Boolean(dock?.rightCollapsed);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [containerW, setContainerW] = useState(0);
 
-  const leftPx = Math.max(minLeft, Math.min(maxLeft, dock?.left ?? defaultLeft));
-  const rightPx = Math.max(minRight, Math.min(maxRight, dock?.right ?? defaultRight));
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? el.clientWidth;
+      if (w > 0) setContainerW(Math.round(w));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const isNarrow = containerW > 0 && containerW < 880;
+  const isVeryNarrow = containerW > 0 && containerW < 640;
+
+  const focusCenter = Boolean(dock?.focusCenter);
+  const leftCollapsed = focusCenter || (dock?.leftCollapsed !== undefined ? dock.leftCollapsed : isVeryNarrow);
+  const rightCollapsed = focusCenter || (dock?.rightCollapsed !== undefined ? dock.rightCollapsed : isNarrow);
+
+  const rawLeft = Math.max(minLeft, Math.min(maxLeft, dock?.left ?? defaultLeft));
+  const rawRight = Math.max(minRight, Math.min(maxRight, dock?.right ?? defaultRight));
+
+  // Keep the center stage usable on nonstandard / split-screen window sizes
+  const bothOpen = Boolean(left) && !leftCollapsed && Boolean(right) && !rightCollapsed;
+  const leftCap = containerW > 0 ? Math.max(188, bothOpen ? Math.floor((containerW - 320) / 2) : Math.floor(containerW * 0.42)) : maxLeft;
+  const rightCap = containerW > 0 ? Math.max(188, bothOpen ? Math.floor((containerW - 320) / 2) : Math.floor(containerW * 0.42)) : maxRight;
+  const leftPx = Math.min(rawLeft, leftCap);
+  const rightPx = Math.min(rawRight, rightCap);
 
   const dragRef = useRef<{ side: "left" | "right"; startX: number; startW: number } | null>(null);
 
@@ -114,6 +138,7 @@ export function ResizableSplit({
 
   return (
     <div
+      ref={rootRef}
       className={`rsplit ${hasLeft ? "has-left" : ""} ${hasRight ? "has-right" : ""} ${leftCollapsed ? "left-collapsed" : ""} ${rightCollapsed ? "right-collapsed" : ""} ${className}`.trim()}
       data-mode={dataMode}
       style={vars({

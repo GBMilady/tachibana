@@ -364,8 +364,10 @@
 .x3d-subhud {
   pointer-events: auto;
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
+  max-width: 100%;
   padding: 2px var(--s1);
   background: color-mix(in srgb, var(--raised) 86%, transparent);
   border: 1px solid var(--rule);
