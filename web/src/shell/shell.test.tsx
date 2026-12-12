@@ -9,6 +9,7 @@ import { fakeServer, fixtures } from "../bus/fake";
 import type { FakeServer } from "../bus/fake";
 import { LOCAL, MENU, OP, SETTING, VIEW } from "../gen/ids";
 import { models } from "../store/models";
+import { useLayoutStore } from "../store/layout";
 import { resources } from "../store/resources";
 import { settings } from "../store/settings";
 import { status, ui } from "../store/store";
@@ -44,6 +45,7 @@ beforeEach(() => {
   ui.set({ ready: false, failed: "", view: VIEW.playground, message: "", messageKind: "", pane: null, menu: null, balloon: null, dialog: null, lab: null });
   history.replaceState(null, "", "#/");
   localStorage.clear();
+  useLayoutStore.getState().resetAll("classic");
 });
 
 afterEach(() => {

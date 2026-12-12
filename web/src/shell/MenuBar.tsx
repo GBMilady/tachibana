@@ -1,7 +1,9 @@
 // The menu bar: the lamp, the wordmark, the seven menus (the fourth is named after the
 // view), then Run and its live readout. Below 700 px the names fold into one button.
 
+import { LayoutDashboard, Search } from "lucide-react";
 import { closeFloats } from "../actions/effects";
+import { useLayoutStore } from "../store/layout";
 import { ui, useStore } from "../store/store";
 import { viewDef } from "../store/tables";
 import { openMenu, openMenuList } from "./menus";
@@ -10,6 +12,8 @@ import { RunButton } from "./RunButton";
 
 export function MenuBar({ sources }: { sources: Sources }) {
   const menu = useStore(ui, (u) => u.menu);
+  const setMode = useLayoutStore((s) => s.setMode);
+  const openCommand = useLayoutStore((s) => s.openCommand);
   const def = viewDef(sources.describe, sources.view);
   const open = menu && menu.list.kind !== "fold" ? menu.index : -1;
   const running = sources.shell.running;
@@ -43,6 +47,16 @@ export function MenuBar({ sources }: { sources: Sources }) {
       </button>
       <RunButton sources={sources} />
       <span className="readout">{sources.shell.readout}</span>
+      <span className="bar-util-group">
+        <button type="button" className="bar-util" title="Open Command Palette (⌘K)" onClick={() => openCommand("")}>
+          <Search size={12} aria-hidden="true" />
+          <span>⌘K</span>
+        </button>
+        <button type="button" className="bar-util" title="Switch to modern Studio workbench layout" onClick={() => setMode("studio")}>
+          <LayoutDashboard size={12} aria-hidden="true" />
+          <span>Studio</span>
+        </button>
+      </span>
     </header>
   );
 }

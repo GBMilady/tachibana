@@ -4,6 +4,7 @@
 
 import { useEffect } from "react";
 import { isTextBox } from "../actions/focus";
+import { ResizableSplit } from "../components/ui/ResizableSplit";
 import { loadPresets } from "../store/runs";
 import { useStore, webTabRunner } from "../store/store";
 import "../styles/views-explore.css";
@@ -135,13 +136,26 @@ export default function Explorer() {
   }, []);
 
   return (
-    <div className="x3d-shell" data-mode={s.mode}>
-      <SurgeryDock />
-      <div className="col x3d-center">
-        <Viewport3D />
-        <TimelineBar />
-      </div>
-      <TelemetryInspector />
-    </div>
+    <ResizableSplit
+      dockId="observatory"
+      className="x3d-shell"
+      dataMode={s.mode}
+      defaultLeft={312}
+      defaultRight={316}
+      minLeft={240}
+      maxLeft={480}
+      minRight={240}
+      maxRight={500}
+      leftLabel="Surgery dock"
+      rightLabel="Telemetry inspector"
+      left={<SurgeryDock />}
+      center={
+        <div className="col x3d-center">
+          <Viewport3D />
+          <TimelineBar />
+        </div>
+      }
+      right={<TelemetryInspector />}
+    />
   );
 }
