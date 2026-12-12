@@ -33,6 +33,7 @@ import { Playground } from "../views/Playground";
 import { SecurityView } from "../views/SecurityView";
 import { Settings } from "../views/Settings";
 import { Balloon } from "./Balloon";
+import { CommandPalette } from "../components/ui/CommandPalette";
 import { Dialog } from "./Dialog";
 import { LoginGate } from "./LoginGate";
 import { Menu } from "./Menu";
@@ -40,10 +41,13 @@ import { MenuBar } from "./MenuBar";
 import { entriesOf, menuKey, openMenu, openMenuList } from "./menus";
 import { StatusLine } from "./StatusLine";
 import { Strip } from "./Strip";
+import { StudioShell } from "./StudioShell";
 import { Tabs } from "./Tabs";
 import { sourcesNow, useSources } from "./useSources";
+import { useLayoutStore } from "../store/layout";
 import { problemsOf } from "../types/settings";
 import "../styles/views-platform.css";
+import "../styles/views-studio.css";
 
 const LazyExplorer = lazy(() => import("../explore/Explorer"));
 
@@ -101,6 +105,13 @@ async function boot(): Promise<void> {
 /** Before any pane sees a key: the keys the page claims everywhere never reach the
     browser's own commands, and an open menu has the keyboard to itself. */
 function onKeyFirst(e: KeyboardEvent): void {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    e.stopPropagation();
+    useLayoutStore.getState().toggleCommand();
+    return;
+  }
+  if (useLayoutStore.getState().commandOpen) return;
   const state = ui.get();
   const s = sourcesNow();
   const key = keyOf(e);
@@ -113,6 +124,7 @@ function onKeyFirst(e: KeyboardEvent): void {
 
 /** After the pane and the control under the keyboard had their say: the action table. */
 function onKey(e: KeyboardEvent): void {
+  if (useLayoutStore.getState().commandOpen) return;
   const state = ui.get();
   const s = sourcesNow();
   if (!state.ready || !s) return;
@@ -244,6 +256,7 @@ export function App() {
   const failed = useStore(ui, (u) => u.failed);
   const view = useStore(ui, (u) => u.view);
   const webTab = useStore(ui, (u) => u.webTab ?? (u.exploreOpen ? "explore" : null));
+  const layoutMode = useLayoutStore((s) => s.mode);
   const sources = useSources();
 
   useEffect(() => {
@@ -329,33 +342,43 @@ export function App() {
             ? "Security"
             : view;
 
+  const viewContent =
+    webTab === "explore" ? (
+      <Suspense fallback={<p className="empty">Loading Observatory…</p>}>
+        <LazyExplorer />
+      </Suspense>
+    ) : webTab === "cluster" ? (
+      <ClusterView />
+    ) : webTab === "harness" ? (
+      <HarnessView />
+    ) : webTab === "security" ? (
+      <SecurityView />
+    ) : (
+      <View />
+    );
+
   return (
     <>
-      <div className="app">
-        <MenuBar sources={sources} />
-        <Tabs sources={sources} />
-        <main className="body" role="tabpanel" aria-label={activeAreaLabel} data-view={webTab ?? view} data-inspect={String(!webTab && sources.shell.inspect)}>
-          {webTab === "explore" ? (
-            <Suspense fallback={<p className="empty">Loading Observatory…</p>}>
-              <LazyExplorer />
-            </Suspense>
-          ) : webTab === "cluster" ? (
-            <ClusterView />
-          ) : webTab === "harness" ? (
-            <HarnessView />
-          ) : webTab === "security" ? (
-            <SecurityView />
-          ) : (
-            <View />
-          )}
-        </main>
-        {!webTab ? <Strip sources={sources} /> : null}
-        <StatusLine sources={sources} />
-      </div>
+      {layoutMode === "studio" ? (
+        <StudioShell sources={sources} activeAreaLabel={activeAreaLabel}>
+          {viewContent}
+        </StudioShell>
+      ) : (
+        <div className="app">
+          <MenuBar sources={sources} />
+          <Tabs sources={sources} />
+          <main className="body" role="tabpanel" aria-label={activeAreaLabel} data-view={webTab ?? view} data-inspect={String(!webTab && sources.shell.inspect)}>
+            {viewContent}
+          </main>
+          {!webTab ? <Strip sources={sources} /> : null}
+          <StatusLine sources={sources} />
+        </div>
+      )}
       <div className="layer">
         <Menu sources={sources} />
         <Balloon sources={sources} />
         <Dialog sources={sources} />
+        <CommandPalette />
       </div>
     </>
   );
