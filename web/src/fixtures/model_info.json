@@ -62,6 +62,19 @@
   "notes": "Random-init test fixture copied from tests/fixtures/tiny/tiny-l1; numbers are placeholders.",
   "params": 180803,
   "plain_lain_ce": null,
+  "precision": {
+    "can_compare_fp32_same_model": true,
+    "is_qat_trained": false,
+    "is_scalefree_ternary": false,
+    "native_quant": "fp32",
+    "quant_scheme": "FP32",
+    "supported_precisions": [
+      "fp32",
+      "n64"
+    ],
+    "supports_fp32": true,
+    "supports_n64": true
+  },
   "quant_line": "sliding KV",
   "quant_summary": null,
   "rdram_mb": 0.5,

@@ -246,6 +246,53 @@ describe("3D Observatory", () => {
     expect(lum).toBeLessThan(0.05);
   });
 
+  it("enforces native N64-QAT precision and disables FP32 on QAT-only checkpoints", () => {
+    models.set({
+      root: "/tmp/models",
+      current: "qat-sf-moe",
+      list: [
+        {
+          id: "qat-sf-moe",
+          display_name: "ScaleFree MoE",
+          arch: "MoE",
+          tag: "MoE",
+          family: "MoE",
+          stage: "phase2",
+          geometry: "10L d320",
+          quant_line: "T3 scale-free, BF8 act",
+          notes: "",
+          dir: "/tmp/models/qat-sf-moe",
+          params: 16_000_000,
+          n64_tps: 45,
+          rdram_mb: 4.9,
+          val_ce: 3.08,
+          seq_len: 512,
+          is_moe: true,
+          n_experts: 10,
+          native_top_k: 4,
+          support: { status: "ok" },
+          precision: {
+            native_quant: "n64",
+            quant_scheme: "T3-SF + BF8 + KV8",
+            is_qat_trained: true,
+            is_scalefree_ternary: true,
+            supports_fp32: false,
+            supports_n64: true,
+            supported_precisions: ["n64"],
+            can_compare_fp32_same_model: false,
+            note: "QAT-only checkpoint",
+          },
+        },
+      ],
+    });
+    patchExplore({ model: "", quant: "fp32" });
+    render(<Explorer />);
+    expect(explore.get().quant).toBe("n64");
+    const fpBtn = screen.getByRole("button", { name: "FP32" }) as HTMLButtonElement;
+    expect(fpBtn.disabled).toBe(true);
+    expect(screen.getByText(/QAT-only checkpoint/i)).toBeTruthy();
+  });
+
   it("parses multi-unit lists and ranges and stages batch neuron surgery", () => {
     expect(parseUnitIndices("12, 45, 60..62")).toEqual([12, 45, 60, 61, 62]);
     expect(parseUnitIndices("5-3, 5")).toEqual([3, 4, 5]);

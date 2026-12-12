@@ -32,6 +32,19 @@ export function runnable(m: Model): boolean {
   return m.support.status === "ok";
 }
 
+export function modelSupportsFp32(m: Model | undefined): boolean {
+  return m?.precision ? m.precision.supports_fp32 : true;
+}
+
+export function modelNativeQuant(m: Model | undefined): "fp32" | "n64" {
+  if (!m?.precision) return "fp32";
+  return m.precision.native_quant === "n64" ? "n64" : "fp32";
+}
+
+export function modelCanCompareSameModel(m: Model | undefined): boolean {
+  return m?.precision ? m.precision.can_compare_fp32_same_model : true;
+}
+
 export function currentModel(state: ModelsState = models.get()): Model | undefined {
   return state.list.find((m) => m.id === state.current);
 }

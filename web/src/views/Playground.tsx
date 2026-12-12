@@ -22,7 +22,7 @@ import type { ActionId } from "../gen/ids";
 import type { OpName } from "../gen/ops";
 import { FlagButtons, PlaygroundInspector } from "../panels/Inspector";
 import { ModelsPanel } from "../panels/ModelsPanel";
-import { currentModel, models } from "../store/models";
+import { currentModel, models, modelSupportsFp32 } from "../store/models";
 import { createRunSlice, firstPrompt, isLive, modelName, planDefaults, presets, prompt, samplingOf, setPrompt } from "../store/runs";
 import type { RunMirror } from "../store/runs";
 import { rowOf, settings } from "../store/settings";
@@ -119,6 +119,10 @@ function stop(): void {
 function retune(key: string, value: unknown): void {
   const run = playgroundRun.store.get();
   if (!isLive(run)) return;
+  if (key === SETTING.sampling_precision && value === "fp32" && !modelSupportsFp32(currentModel())) {
+    status("QAT-only checkpoint: runs natively in N64-QAT (FP32 not supported on STE shadow weights).", "warn");
+    return;
+  }
   const variant = key === SETTING.sampling_precision ? { quant: value === "fp32" ? ("fp32" as const) : ("n64" as const) } : key === SETTING.sampling_top_k ? { top_k: typeof value === "number" ? value : (currentModel()?.native_top_k ?? undefined) } : null;
   if (!variant && key !== SETTING.tui_pace) return;
   if (run.phase === "starting") {

@@ -270,8 +270,28 @@ pub(crate) fn plan(slots: &[Slot], defaults: &Defaults, entry: &dyn Fn(&str) -> 
             continue;
         }
         let (moe, n_experts, native) = moe_of(&e);
+        let caps = e.precision();
+        let supports_fp32 = caps.as_ref().map(|c| c.supports_fp32).unwrap_or(true);
+        let can_twin_quant = caps.as_ref().map(|c| c.can_compare_fp32_same_model).unwrap_or(true);
+
+        if matches!(s.quant, Some(QuantMode::FP32)) && !supports_fp32 {
+            let scheme = caps.as_ref().map(|c| c.quant_scheme.as_str()).unwrap_or("QAT");
+            out.problems.push((
+                i,
+                format!(
+                    "{} is a quantized QAT checkpoint ({scheme}) and cannot run at full FP32 precision; pair with an FP32 model to compare quantization",
+                    e.id
+                ),
+            ));
+            continue;
+        }
+
         let mut quant = s.quant.unwrap_or(defaults.quant);
         let mut resolved = if s.is_auto() { "default" } else { "explicit" };
+        if s.quant.is_none() && quant == QuantMode::FP32 && !supports_fp32 {
+            quant = QuantMode::N64;
+            resolved = "native";
+        }
         let mut top_k = None;
         if moe {
             top_k = match (s.top_k, defaults.top_k) {
@@ -292,10 +312,11 @@ pub(crate) fn plan(slots: &[Slot], defaults: &Defaults, entry: &dyn Fn(&str) -> 
                 if moe && n_experts >= 4 {
                     let ks: Vec<usize> = TWIN_TOP_K.into_iter().filter(|k| *k <= n_experts).collect();
                     top_k = Some(ks[nth % ks.len()]);
-                } else {
+                    resolved = "twin";
+                } else if can_twin_quant {
                     quant = if nth % 2 == 0 { QuantMode::FP32 } else { QuantMode::N64 };
+                    resolved = "twin";
                 }
-                resolved = "twin";
             }
         }
         out.sides.push(PlanSide { slot: i, entry: e, quant, top_k, own: !s.is_auto(), resolved });
@@ -1270,7 +1291,31 @@ mod tests {
     fn entry(id: &str, moe: Option<(usize, usize)>) -> Entry {
         let (n_experts, active) = moe.unwrap_or((0, 0));
         let cfg: crate::config::ModelConfig = serde_json::from_value(json!({"arch_type": if moe.is_some() { "rdram-moe" } else { "gqa" }, "dim": 8, "n_layers": 1, "n_heads": 1, "n_kv_heads": 1, "vocab_size": 16, "n_experts": n_experts, "n_experts_active": active})).unwrap();
-        Entry { id: id.into(), dir: PathBuf::from(id), display_name: id.into(), family: String::new(), stage: String::new(), n64_tps: None, rdram_mb: None, val_ce: None, plain_lain_ce: None, notes: String::new(), params: None, cfg: Some(cfg), support: Support::Ok }
+        Entry { id: id.into(), dir: PathBuf::from(id), display_name: id.into(), family: String::new(), stage: String::new(), n64_tps: None, rdram_mb: None, val_ce: None, plain_lain_ce: None, notes: String::new(), params: None, fp_counterpart: None, cfg: Some(cfg), support: Support::Ok }
+    }
+
+    #[test]
+    fn qat_only_models_refuse_explicit_fp32_and_never_fabricate_fp32_twins() {
+        let mut qat_entry = entry("qat-dense", None);
+        qat_entry.cfg.as_mut().unwrap().qat_q4 = true;
+        qat_entry.cfg.as_mut().unwrap().ternary_scalefree = true;
+        let find = |id: &str| match id {
+            "qat-dense" => Ok(qat_entry.clone()),
+            _ => anyhow::bail!("missing"),
+        };
+
+        // Explicit FP32 on a QAT-only model is rejected as a plan problem
+        let p_bad = plan(&[Slot { quant: Some(QuantMode::FP32), ..Slot::auto("qat-dense") }], &Defaults { quant: QuantMode::N64, top_k: None }, &find).unwrap();
+        assert!(p_bad.sides.is_empty());
+        assert_eq!(p_bad.problems.len(), 1);
+        assert!(p_bad.problems[0].1.contains("cannot run at full FP32 precision"));
+
+        // Auto slots clamp FP32 default to native N64 and never fabricate a bogus FP32 twin
+        let p_auto = plan(&[Slot::auto("qat-dense"), Slot::auto("qat-dense")], &Defaults { quant: QuantMode::FP32, top_k: None }, &find).unwrap();
+        assert!(p_auto.problems.is_empty());
+        assert_eq!(p_auto.sides.len(), 2);
+        assert!(p_auto.sides.iter().all(|s| s.quant == QuantMode::N64));
+        assert!(p_auto.sides.iter().all(|s| s.resolved == "native"));
     }
 
     #[test]

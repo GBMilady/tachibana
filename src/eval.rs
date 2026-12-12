@@ -122,14 +122,29 @@ impl Variant {
     }
 }
 
-/// FP32 and N64-QAT at the model's own top-k; for a MoE with at least four experts also
-/// N64-QAT at k=2 and k=4 (whichever is not the native k).
+/// Valid default precision variants for a model based on its detected architecture/QAT capabilities.
+///
+/// Full-precision models (`!is_qat_trained`) evaluate in both FP32 and N64 (PTQ); QAT-trained
+/// quantized checkpoints (including scale-free ternary) evaluate natively in N64-QAT only so
+/// bogus unquantized STE shadow-weight comparisons are never generated automatically. For MoE
+/// models with at least four experts, N64 at k=2 and k=4 (whichever is not native) are included.
 pub fn default_variants(model: &Model) -> Vec<Variant> {
-    let mut v = vec![Variant { quant: QuantMode::FP32, top_k: None }, Variant { quant: QuantMode::N64, top_k: None }];
+    let caps = model.cfg.precision_capabilities(None);
+    let mut v = Vec::new();
+    if caps.supports_fp32 {
+        v.push(Variant { quant: QuantMode::FP32, top_k: None });
+    }
+    if caps.supports_n64 {
+        v.push(Variant { quant: QuantMode::N64, top_k: None });
+    }
+    if v.is_empty() {
+        v.push(Variant { quant: QuantMode::N64, top_k: None });
+    }
     if model.cfg.is_moe() && model.cfg.n_experts >= 4 {
+        let base_q = if caps.supports_n64 { QuantMode::N64 } else { QuantMode::FP32 };
         for k in [2usize, 4] {
             if k != model.native_top_k() {
-                v.push(Variant { quant: QuantMode::N64, top_k: Some(k) });
+                v.push(Variant { quant: base_q, top_k: Some(k) });
             }
         }
     }

@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { Ruled } from "../controls/Ruled";
 import { TextButton } from "../controls/TextButton";
 import { Title } from "../controls/Title";
-import { models } from "../store/models";
+import { modelNativeQuant, models, modelSupportsFp32 } from "../store/models";
 import { presets } from "../store/runs";
 import { status, useStore } from "../store/store";
 import {
@@ -64,9 +64,19 @@ export function SurgeryDock() {
 
   const runnableModels = modList.list.filter((m) => m.support.status !== "unsupported");
   const activeModel = runnableModels.find((m) => m.id === s.model) ?? runnableModels[0];
+  const fp32Allowed = modelSupportsFp32(activeModel);
+  const precisionScheme = activeModel?.precision?.quant_scheme ?? (fp32Allowed ? "FP32" : "N64-QAT");
+  const precisionNote = activeModel?.precision?.note ?? undefined;
   const isMoe = s.report?.arch.is_moe ?? activeModel?.is_moe ?? false;
   const nLayers = s.report?.arch.n_layers ?? 10;
   const nExperts = s.report?.arch.n_experts ?? activeModel?.n_experts ?? 10;
+
+  // Enforce valid precision when switching to a QAT-only checkpoint
+  useEffect(() => {
+    if (activeModel && s.quant === "fp32" && !fp32Allowed) {
+      patchExplore({ quant: "n64" });
+    }
+  }, [activeModel, s.quant, fp32Allowed]);
 
   const sites = [
     "embed",
@@ -133,11 +143,18 @@ export function SurgeryDock() {
                 id="x3d-model"
                 className="x3d-select mono"
                 value={s.model || activeModel?.id || ""}
-                onChange={(e) => patchExplore({ model: e.target.value, topK: null })}
+                onChange={(e) => {
+                  const nextModel = runnableModels.find((m) => m.id === e.target.value);
+                  patchExplore({
+                    model: e.target.value,
+                    topK: null,
+                    ...(nextModel ? { quant: modelNativeQuant(nextModel) } : {}),
+                  });
+                }}
               >
                 {runnableModels.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.id} ({m.arch})
+                    {m.id} ({m.arch}{m.precision ? ` · ${m.precision.quant_scheme}` : ""})
                   </option>
                 ))}
               </select>
@@ -145,11 +162,17 @@ export function SurgeryDock() {
 
             <div className="x3d-row x3d-row-wrap">
               <span className="x3d-lbl muted">quant</span>
-              <TextButton className="small" pressed={s.quant === "fp32"} onPress={() => patchExplore({ quant: "fp32" })}>
+              <TextButton
+                className="small"
+                pressed={s.quant === "fp32"}
+                disabled={!fp32Allowed}
+                tip={fp32Allowed ? "Run in native full-precision FP32" : (precisionNote ?? "Quantized QAT checkpoint — native inference runs in N64-QAT only.")}
+                onPress={() => patchExplore({ quant: "fp32" })}
+              >
                 FP32
               </TextButton>
               <TextButton className="small" pressed={s.quant === "n64"} onPress={() => patchExplore({ quant: "n64" })}>
-                N64-QAT
+                {fp32Allowed ? "N64-QAT" : precisionScheme}
               </TextButton>
               <TextButton className="small" pressed={s.compareBase} onPress={() => patchExplore({ compareBase: !s.compareBase })}>
                 Compare Base
@@ -158,6 +181,11 @@ export function SurgeryDock() {
                 Auto-run
               </TextButton>
             </div>
+            {!fp32Allowed ? (
+              <p className="faint x3d-hint">
+                QAT-only checkpoint ({precisionScheme}): runs natively in N64-QAT. Pair with an FP32 model in Slots/Compare A/B for quant diffs.
+              </p>
+            ) : null}
 
             <div className="x3d-row x3d-nums">
               <label className="x3d-num-field">

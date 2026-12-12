@@ -131,6 +131,37 @@ pub struct ModelConfig {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Detected precision and quantization capabilities of a model checkpoint.
+///
+/// QAT-trained and scale-free ternary checkpoints store STE shadow weights in `model.safetensors`,
+/// not a valid full-precision model; full-precision comparisons require a genuine FP32 model
+/// (either linked via `fp_counterpart` or selected explicitly alongside the quantized model).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrecisionCapabilities {
+    /// Native runtime precision (`"n64"` for QAT/hardware-quantized models, `"fp32"` for full-precision).
+    pub native_quant: String,
+    /// Human-readable quantization scheme (e.g. `"T3-SF + BF8 + KV8"`, `"T3-g64 + KV8"`, `"FP32"`).
+    pub quant_scheme: String,
+    /// Whether the checkpoint was trained with quantization-aware training (STE fake-quant).
+    pub is_qat_trained: bool,
+    /// Whether the checkpoint uses scale-free ternary weights (`{-1, 0, +1}` with no per-group scale).
+    pub is_scalefree_ternary: bool,
+    /// Whether native full-precision FP32 inference is valid for this checkpoint.
+    pub supports_fp32: bool,
+    /// Whether N64-QAT / quantized inference is valid for this checkpoint.
+    pub supports_n64: bool,
+    /// Valid inference precisions for this checkpoint (`["n64"]` or `["fp32", "n64"]`).
+    pub supported_precisions: Vec<String>,
+    /// Whether a same-model FP32 vs N64 comparison is scientifically valid on this checkpoint.
+    pub can_compare_fp32_same_model: bool,
+    /// Optional ID of a paired full-precision model in the same library for honest quant comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fp_counterpart: Option<String>,
+    /// Advisory note surfaced in UI/API when full-precision inference is unavailable on this checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 impl ModelConfig {
     pub fn head_dim(&self) -> usize {
         self.dim / self.n_heads
@@ -147,6 +178,62 @@ impl ModelConfig {
     }
     pub fn is_moe(&self) -> bool {
         self.arch_type == "rdram-moe"
+    }
+    /// Detect this checkpoint's native precision, quantization scheme, and valid inference modes.
+    pub fn precision_capabilities(&self, fp_counterpart: Option<String>) -> PrecisionCapabilities {
+        let is_scalefree_ternary = self.ternary_scalefree;
+        let is_qat_trained = self.qat_q4 || is_scalefree_ternary || self.act_bf8_qat || self.router_qat_q4 || self.ternary_qk;
+        let mut parts: Vec<String> = Vec::new();
+        if is_qat_trained {
+            if self.q2_alphabet == "ternary3" && self.qat_bits_ffn == 2 {
+                parts.push(if is_scalefree_ternary { "T3-SF".into() } else { format!("T3-g{}", self.qat_group_size) });
+            } else if self.qat_q4 {
+                parts.push(format!("Q{}-g{}", self.qat_bits_ffn.max(self.qat_bits_attn), self.qat_group_size));
+            }
+            if self.act_bf8_qat {
+                parts.push("BF8".into());
+            }
+            if self.qat_kv_int8 {
+                parts.push("KV8".into());
+            }
+        }
+        let quant_scheme = if parts.is_empty() { "FP32".to_string() } else { parts.join(" + ") };
+        if is_qat_trained {
+            let note = if is_scalefree_ternary {
+                format!(
+                    "Scale-free ternary QAT checkpoint ({quant_scheme}). Native inference runs in N64-QAT only — unquantized STE shadow weights are not a full-precision model; pair with a full-precision FP32 model to compare quantization."
+                )
+            } else {
+                format!(
+                    "QAT-trained quantized checkpoint ({quant_scheme}). Native inference runs in N64-QAT only; pair with a full-precision FP32 model for quantization comparisons."
+                )
+            };
+            PrecisionCapabilities {
+                native_quant: "n64".into(),
+                quant_scheme,
+                is_qat_trained: true,
+                is_scalefree_ternary,
+                supports_fp32: false,
+                supports_n64: true,
+                supported_precisions: vec!["n64".into()],
+                can_compare_fp32_same_model: false,
+                fp_counterpart,
+                note: Some(note),
+            }
+        } else {
+            PrecisionCapabilities {
+                native_quant: "fp32".into(),
+                quant_scheme,
+                is_qat_trained: false,
+                is_scalefree_ternary: false,
+                supports_fp32: true,
+                supports_n64: true,
+                supported_precisions: vec!["fp32".into(), "n64".into()],
+                can_compare_fp32_same_model: true,
+                fp_counterpart,
+                note: None,
+            }
+        }
     }
     /// Layers with `(idx % period) == period - 1` attend globally; so does every layer when
     /// the sliding window is off.
@@ -207,7 +294,51 @@ pub struct ModelMeta {
     pub plain_lain_ce: Option<f64>,
     #[serde(default)]
     pub notes: Option<String>,
+    #[serde(default)]
+    pub fp_counterpart: Option<String>,
     pub model_config: ModelConfig,
     #[serde(default)]
     pub tensor_keys: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_cfg() -> ModelConfig {
+        serde_json::from_value(serde_json::json!({
+            "dim": 320,
+            "hidden_dim": 640,
+            "n_layers": 8,
+            "n_heads": 5,
+            "n_kv_heads": 1,
+            "vocab_size": 1024
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn detects_scalefree_qat_vs_standard_qat_vs_fp32_capabilities() {
+        let fp = base_cfg().precision_capabilities(None);
+        assert_eq!(fp.native_quant, "fp32");
+        assert!(fp.supports_fp32);
+        assert!(fp.can_compare_fp32_same_model);
+        assert_eq!(fp.quant_scheme, "FP32");
+
+        let mut sf = base_cfg();
+        sf.qat_q4 = true;
+        sf.qat_bits_ffn = 2;
+        sf.q2_alphabet = "ternary3".into();
+        sf.ternary_scalefree = true;
+        sf.act_bf8_qat = true;
+        sf.qat_kv_int8 = true;
+        let sf_caps = sf.precision_capabilities(Some("fp32-baseline".into()));
+        assert_eq!(sf_caps.native_quant, "n64");
+        assert!(!sf_caps.supports_fp32);
+        assert!(sf_caps.is_scalefree_ternary);
+        assert!(!sf_caps.can_compare_fp32_same_model);
+        assert_eq!(sf_caps.quant_scheme, "T3-SF + BF8 + KV8");
+        assert_eq!(sf_caps.fp_counterpart.as_deref(), Some("fp32-baseline"));
+        assert!(sf_caps.note.as_deref().unwrap().contains("Scale-free ternary"));
+    }
 }

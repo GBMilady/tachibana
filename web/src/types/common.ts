@@ -237,6 +237,19 @@ export interface SettingsSet extends Envelope {
 
 // ---- models ------------------------------------------------------------------------------
 
+export interface PrecisionCapabilities {
+  native_quant: "fp32" | "n64" | string;
+  quant_scheme: string;
+  is_qat_trained: boolean;
+  is_scalefree_ternary: boolean;
+  supports_fp32: boolean;
+  supports_n64: boolean;
+  supported_precisions: string[];
+  can_compare_fp32_same_model: boolean;
+  fp_counterpart?: string | null;
+  note?: string | null;
+}
+
 export interface Model {
   id: string;
   display_name: string;
@@ -257,6 +270,7 @@ export interface Model {
   n_experts: number;
   native_top_k: number | null;
   support: { status: string; reason?: string };
+  precision?: PrecisionCapabilities | null;
 }
 
 export interface Models extends Envelope {

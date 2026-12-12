@@ -1029,11 +1029,22 @@ fn bench_variants(model: &Model, requested: &Option<Vec<VariantArg>>) -> Result<
         }
         return Ok(out);
     }
-    let mut out = vec![(QuantMode::FP32, None), (QuantMode::N64, None)];
+    let caps = model.cfg.precision_capabilities(None);
+    let mut out = Vec::new();
+    if caps.supports_fp32 {
+        out.push((QuantMode::FP32, None));
+    }
+    if caps.supports_n64 {
+        out.push((QuantMode::N64, None));
+    }
+    if out.is_empty() {
+        out.push((QuantMode::N64, None));
+    }
     if model.cfg.is_moe() && model.cfg.n_experts >= 4 {
+        let base_q = if caps.supports_n64 { QuantMode::N64 } else { QuantMode::FP32 };
         for k in [2usize, 4] {
             if k != model.native_top_k() {
-                out.push((QuantMode::N64, Some(k)));
+                out.push((base_q, Some(k)));
             }
         }
     }
