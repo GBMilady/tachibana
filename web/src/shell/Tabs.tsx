@@ -5,6 +5,7 @@
 
 import { openExplore, openWebTab, perform, setView } from "../actions/effects";
 import { authState, signOut } from "../bus/auth";
+import { ScrollCue } from "../components/ui/ScrollCue";
 import { tip } from "../controls/tip";
 import { ACTION } from "../gen/ids";
 import { memoryReadout } from "../store/resources";
@@ -21,7 +22,7 @@ export function Tabs({ sources }: { sources: Sources }) {
   const memory = memoryReadout(sources.resources);
   return (
     <nav className="tabs" role="tablist" aria-label="Views">
-      <div className="tabs-scroll">
+      <ScrollCue trackClassName="tabs-scroll" surface="surface">
         {describe.views.map((v) => (
           <button key={v.id} type="button" className="tab" role="tab" tabIndex={!webTab && v.id === view ? 0 : -1} aria-selected={!webTab && v.id === view} data-tip={tip.view(v.id)} onClick={() => setView(v.id)}>
             <span className="digit">{v.key}</span>
@@ -75,7 +76,7 @@ export function Tabs({ sources }: { sources: Sources }) {
           <span className="name">Security</span>
           <span className="info">{auth.principal?.role ?? "local"}</span>
         </button>
-      </div>
+      </ScrollCue>
       <div className="tabs-tail">
         {auth.mode === "auth" && auth.principal && (
           <div className="tab-pill-group">

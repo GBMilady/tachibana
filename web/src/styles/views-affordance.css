@@ -1,0 +1,451 @@
+/* Subtle, intuitive visual affordances for every UI control & scrollable surface.
+   100% theme-role CSS variables (`var(--*)` / `color-mix`), zero raw colour literals. */
+
+/* ---- 1. Thin, calm theme-aware scrollbars across all scrollable panes ---- */
+
+.scroll,
+.studio-nav,
+.plat-view,
+.plat-pre,
+.plat-card,
+.nb-cells,
+.nb-output,
+.comp-palette-list,
+.comp-inspector,
+.cmdk-list,
+.x3d-dock-scroll,
+.dialog .body-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 38%, transparent) transparent;
+}
+
+.scroll::-webkit-scrollbar,
+.studio-nav::-webkit-scrollbar,
+.plat-view::-webkit-scrollbar,
+.plat-pre::-webkit-scrollbar,
+.plat-card::-webkit-scrollbar,
+.nb-cells::-webkit-scrollbar,
+.nb-output::-webkit-scrollbar,
+.comp-palette-list::-webkit-scrollbar,
+.comp-inspector::-webkit-scrollbar,
+.cmdk-list::-webkit-scrollbar,
+.x3d-dock-scroll::-webkit-scrollbar,
+.dialog .body-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scroll::-webkit-scrollbar-track,
+.studio-nav::-webkit-scrollbar-track,
+.plat-view::-webkit-scrollbar-track,
+.plat-pre::-webkit-scrollbar-track,
+.plat-card::-webkit-scrollbar-track,
+.nb-cells::-webkit-scrollbar-track,
+.nb-output::-webkit-scrollbar-track,
+.comp-palette-list::-webkit-scrollbar-track,
+.comp-inspector::-webkit-scrollbar-track,
+.cmdk-list::-webkit-scrollbar-track,
+.x3d-dock-scroll::-webkit-scrollbar-track,
+.dialog .body-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scroll::-webkit-scrollbar-thumb,
+.studio-nav::-webkit-scrollbar-thumb,
+.plat-view::-webkit-scrollbar-thumb,
+.plat-pre::-webkit-scrollbar-thumb,
+.plat-card::-webkit-scrollbar-thumb,
+.nb-cells::-webkit-scrollbar-thumb,
+.nb-output::-webkit-scrollbar-thumb,
+.comp-palette-list::-webkit-scrollbar-thumb,
+.comp-inspector::-webkit-scrollbar-thumb,
+.cmdk-list::-webkit-scrollbar-thumb,
+.x3d-dock-scroll::-webkit-scrollbar-thumb,
+.dialog .body-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted) 34%, transparent);
+  border-radius: 99px;
+}
+
+.scroll:hover::-webkit-scrollbar-thumb,
+.studio-nav:hover::-webkit-scrollbar-thumb,
+.plat-view:hover::-webkit-scrollbar-thumb,
+.plat-pre:hover::-webkit-scrollbar-thumb,
+.nb-cells:hover::-webkit-scrollbar-thumb,
+.comp-palette-list:hover::-webkit-scrollbar-thumb,
+.comp-inspector:hover::-webkit-scrollbar-thumb,
+.cmdk-list:hover::-webkit-scrollbar-thumb,
+.x3d-dock-scroll:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted) 56%, transparent);
+}
+
+.scroll::-webkit-scrollbar-thumb:hover,
+.studio-nav::-webkit-scrollbar-thumb:hover,
+.plat-view::-webkit-scrollbar-thumb:hover,
+.nb-cells::-webkit-scrollbar-thumb:hover,
+.comp-palette-list::-webkit-scrollbar-thumb:hover,
+.comp-inspector::-webkit-scrollbar-thumb:hover,
+.x3d-dock-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--accent) 68%, var(--muted));
+}
+
+/* Pure-CSS vertical scroll shadows: subtle top/bottom edge cues appear ONLY when more
+   content extends above or below the visible area. */
+.scroll,
+.comp-palette-list,
+.comp-inspector,
+.x3d-dock-scroll,
+.nb-cells,
+.plat-view {
+  background-image:
+    linear-gradient(to bottom, var(--surface) 30%, transparent),
+    linear-gradient(to top, var(--surface) 30%, transparent),
+    linear-gradient(to bottom, color-mix(in srgb, var(--text) 14%, transparent), transparent),
+    linear-gradient(to top, color-mix(in srgb, var(--text) 14%, transparent), transparent);
+  background-position: top center, bottom center, top center, bottom center;
+  background-repeat: no-repeat;
+  background-size: 100% 18px, 100% 18px, 100% 8px, 100% 8px;
+  background-attachment: local, local, scroll, scroll;
+}
+
+/* ---- 2. Horizontal ScrollCue: edge fade masks + clickable chevron nudges ---- */
+
+.scroll-cue-wrap {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  --cue-bg: var(--surface);
+}
+
+.scroll-cue-wrap[data-surface="raised"] {
+  --cue-bg: var(--raised);
+}
+
+.scroll-cue-track {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.scroll-cue-track::-webkit-scrollbar {
+  display: none;
+}
+
+.scroll-cue-wrap::before,
+.scroll-cue-wrap::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 34px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity var(--quick);
+}
+
+.scroll-cue-wrap::before {
+  left: 0;
+  background: linear-gradient(to right, var(--cue-bg) 35%, transparent);
+}
+
+.scroll-cue-wrap::after {
+  right: 0;
+  background: linear-gradient(to left, var(--cue-bg) 35%, transparent);
+}
+
+.scroll-cue-wrap[data-can-left="true"]::before {
+  opacity: 1;
+}
+
+.scroll-cue-wrap[data-can-right="true"]::after {
+  opacity: 1;
+}
+
+.scroll-cue-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 3;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--raised) 92%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--rule));
+  color: var(--text);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--surface) 70%, transparent);
+  transition: border-color var(--quick), background var(--quick), color var(--quick), transform var(--quick);
+}
+
+.scroll-cue-btn.left {
+  left: 4px;
+}
+
+.scroll-cue-btn.right {
+  right: 4px;
+}
+
+.scroll-cue-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--raised);
+  transform: translateY(-50%) scale(1.06);
+}
+
+.scroll-cue-wrap.strip-cue {
+  flex: none;
+  width: 100%;
+  background: var(--raised);
+  border-top: 1px solid var(--rule);
+}
+
+.scroll-cue-wrap.strip-cue .strip {
+  border-top: 0;
+}
+
+/* ---- 3. ResizableSplit Drag Handle Grip Pill ---- */
+
+.rsplit-sash::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 30px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--muted) 42%, transparent);
+  transition: background var(--quick), height var(--quick);
+}
+
+.rsplit-sash:hover::before,
+.rsplit-sash:focus-visible::before {
+  background: var(--accent);
+  height: 44px;
+}
+
+/* ---- 4. Interactive Control Affordances (Steppers, Buttons, Inputs, Selects, Toggles) ---- */
+
+/* Inspector stepper rows: show subtle resting ◂ ▸ arrows so users immediately see
+   they are interactive steppers rather than static readouts! */
+.ctl.wide-row {
+  cursor: pointer;
+  border-radius: 3px;
+  padding: 0 4px;
+  transition: background var(--quick);
+}
+
+.ctl.wide-row:hover {
+  background: var(--hover);
+}
+
+.ctl.wide-row .step {
+  visibility: visible;
+  opacity: 0.34;
+  transition: opacity var(--quick), color var(--quick);
+}
+
+.ctl.wide-row:hover .step,
+.ctl.wide-row:focus-within .step {
+  opacity: 1;
+  color: var(--accent);
+}
+
+/* Strip controls & text buttons: subtle border/hover lift + pressed clarity */
+.strip .btn,
+.strip .ctl {
+  border-radius: var(--ctl-r);
+  transition: background var(--quick), color var(--quick), border-color var(--quick);
+}
+
+.btn {
+  border-radius: 3px;
+  transition: background var(--quick), color var(--quick), opacity var(--quick);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.btn:active:not(:disabled),
+.plat-btn:active:not(:disabled),
+.primary:active:not(:disabled),
+.x3d-mode-btn:active:not(:disabled),
+.x3d-epill:active:not(:disabled),
+.rail-item:active,
+.studio-model-pill:active,
+.studio-cmdk-btn:active,
+.studio-icon-btn:active,
+.bar-util:active,
+.rsplit-toggle:active {
+  transform: translateY(0.5px);
+}
+
+.btn[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+/* Unmistakable disabled styling everywhere (e.g. disabled FP32 on QAT-only models) */
+button:disabled,
+select:disabled,
+input:disabled {
+  cursor: not-allowed;
+}
+
+.btn:disabled,
+.plat-btn:disabled,
+.x3d-mode-btn:disabled,
+.x3d-epill:disabled {
+  opacity: 0.42;
+}
+
+/* Inputs, selects, textareas: clear hover brightening + soft focus ring */
+.plat-input,
+.plat-select,
+.plat-textarea,
+.login-field input:not([type="checkbox"]),
+.login-field select,
+.x3d-select,
+.x3d-num-input {
+  transition: border-color var(--quick), box-shadow var(--quick), background var(--quick);
+}
+
+.plat-select,
+.login-field select,
+.x3d-select {
+  cursor: pointer;
+}
+
+.plat-input:hover:not(:disabled):not(:focus),
+.plat-select:hover:not(:disabled):not(:focus),
+.plat-textarea:hover:not(:disabled):not(:focus),
+.login-field input:not([type="checkbox"]):hover:not(:disabled):not(:focus),
+.login-field select:hover:not(:disabled):not(:focus),
+.x3d-select:hover:not(:disabled):not(:focus),
+.x3d-num-input:hover:not(:disabled):not(:focus) {
+  border-color: color-mix(in srgb, var(--muted) 65%, var(--rule));
+}
+
+.plat-input:focus,
+.plat-select:focus,
+.plat-textarea:focus,
+.login-field input:not([type="checkbox"]):focus,
+.login-field select:focus,
+.x3d-select:focus,
+.x3d-num-input:focus,
+.codeed:focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 24%, transparent);
+}
+
+/* Collapsible accordion headers (Chat State, etc.) */
+.ruled.fold {
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background var(--quick), color var(--quick);
+}
+
+.ruled.fold:hover::before {
+  color: var(--accent);
+}
+
+/* Sortable table headers: pointer cursor + subtle hover sort cue */
+.table th {
+  cursor: pointer;
+  transition: color var(--quick), background var(--quick);
+}
+
+.table th:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--raised) 65%, var(--surface));
+}
+
+.table th:not([aria-sort]):hover::after {
+  content: " ↕";
+  color: var(--faint);
+  font-size: 10px;
+}
+
+/* ---- 5. DAG Canvas & Socket Affordances ---- */
+
+.comp-node-head {
+  cursor: grab;
+}
+
+.comp-node-head:active {
+  cursor: grabbing;
+}
+
+.comp-node-head::before {
+  content: "⋮⋮";
+  color: var(--faint);
+  font-size: 10px;
+  letter-spacing: -1px;
+  margin-right: 4px;
+  flex: none;
+  opacity: 0.6;
+  transition: opacity var(--quick), color var(--quick);
+}
+
+.comp-node-head:hover::before {
+  opacity: 1;
+  color: var(--accent);
+}
+
+.comp-socket {
+  transition: transform var(--quick), box-shadow var(--quick), border-color var(--quick);
+}
+
+.comp-socket:hover {
+  transform: scale(1.28);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.comp-socket.target {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 40%, transparent);
+}
+
+/* ---- 6. CodeEditor Focused Shortcut Hint ---- */
+
+.codeed {
+  position: relative;
+}
+
+.codeed-hint {
+  position: absolute;
+  right: 8px;
+  bottom: 5px;
+  z-index: 2;
+  pointer-events: none;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 14px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--raised) 88%, transparent);
+  border: 1px solid var(--rule);
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity var(--quick);
+}
+
+.codeed:focus-within .codeed-hint {
+  opacity: 0.92;
+}
+
+/* ---- 7. Interactive Range Sliders (Observatory Stream Z & Bloom) ---- */
+
+input[type="range"] {
+  cursor: pointer;
+  accent-color: var(--accent);
+}

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodeEditor } from "./CodeEditor";
 import { HorizontalBarChart, LineChart } from "./MetricChart";
+import { ScrollCue } from "./ScrollCue";
 
 afterEach(cleanup);
 
@@ -59,5 +60,18 @@ describe("CodeEditor & MetricChart workbench primitives", () => {
     fireEvent.mouseEnter(hits[1]!);
     expect(document.querySelector(".mchart-tip")?.textContent).toContain("0.420");
     expect(document.querySelectorAll(".mchart-bar-fill.best").length).toBe(1);
+  });
+
+  it("renders ScrollCue wrapper with horizontal track and clean data attributes", () => {
+    render(
+      <ScrollCue trackClassName="sample-track" role="toolbar" ariaLabel="Sample strip">
+        <button type="button">A</button>
+        <button type="button">B</button>
+      </ScrollCue>,
+    );
+    const wrap = document.querySelector(".scroll-cue-wrap");
+    expect(wrap?.getAttribute("data-can-left")).toBe("false");
+    expect(wrap?.getAttribute("data-can-right")).toBe("false");
+    expect(screen.getByRole("toolbar", { name: "Sample strip" })).toBeTruthy();
   });
 });

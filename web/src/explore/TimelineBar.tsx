@@ -6,6 +6,7 @@
 // - Interactive Token Ribbon colored by prompt / generated / base-vs-steered divergence
 
 import { useEffect } from "react";
+import { ScrollCue } from "../components/ui/ScrollCue";
 import { TextButton } from "../controls/TextButton";
 import { useStore } from "../store/store";
 import { explore, patchExplore } from "./store";
@@ -132,7 +133,7 @@ export function TimelineBar() {
       </div>
 
       {/* Interactive Token Ribbon */}
-      <div className="x3d-ribbon" role="listbox" aria-label="Token timeline">
+      <ScrollCue trackClassName="x3d-ribbon" surface="surface" role="listbox" ariaLabel="Token timeline">
         {steps.length > 0 ? (
           steps.map((st, idx) => {
             const active = idx === clampedStep;
@@ -174,7 +175,7 @@ export function TimelineBar() {
         ) : (
           <span className="faint x3d-ribbon-empty">Run a trace to scrub tokens or glide front-to-back.</span>
         )}
-      </div>
+      </ScrollCue>
     </div>
   );
 }
