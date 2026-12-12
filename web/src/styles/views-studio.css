@@ -331,13 +331,14 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: var(--ctl-h-sm);
   max-width: 340px;
-  padding: 0 8px;
-  border-radius: 4px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--ctl-r);
   background: var(--surface);
   border: 1px solid var(--rule);
   font-size: var(--t-small);
+  line-height: 1;
   color: var(--text);
   min-width: 0;
 }
@@ -347,8 +348,12 @@
 }
 
 .studio-prec-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
   font-size: 10px;
-  padding: 1px 5px;
+  line-height: 1;
+  padding: 0 5px;
   border-radius: 3px;
   background: color-mix(in srgb, var(--raised) 80%, var(--surface));
   border: 1px solid var(--rule);
@@ -363,13 +368,14 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: var(--ctl-h-sm);
   padding: 0 8px;
-  border-radius: 4px;
+  border-radius: var(--ctl-r);
   background: var(--surface);
   border: 1px solid var(--rule);
   color: var(--muted);
   font-size: var(--t-small);
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -390,8 +396,9 @@
 .layout-switch {
   display: inline-flex;
   align-items: center;
+  height: var(--ctl-h-sm);
   padding: 2px;
-  border-radius: 4px;
+  border-radius: var(--ctl-r);
   background: var(--surface);
   border: 1px solid var(--rule);
   gap: 2px;
@@ -405,6 +412,7 @@
   padding: 0 7px;
   border-radius: 3px;
   font-size: 11px;
+  line-height: 1;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -420,9 +428,9 @@
 }
 
 .studio-icon-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 4px;
+  width: var(--ctl-h-sm);
+  height: var(--ctl-h-sm);
+  border-radius: var(--ctl-r);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -437,7 +445,10 @@
 }
 
 .studio-bar .primary {
-  margin-left: 2px;
+  margin-left: 0;
+  height: var(--ctl-h-sm);
+  padding: 0 12px 0 10px;
+  border-radius: var(--ctl-r);
 }
 
 /* Classic MenuBar utility buttons (Cmd+K + Studio switch) */
@@ -692,22 +703,23 @@
 
 .rsplit-controls {
   position: absolute;
-  top: 8px;
+  top: 7px;
   right: 8px;
   z-index: 12;
+  height: var(--ctl-h-sm);
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   padding: 2px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--raised) 82%, transparent);
+  border-radius: var(--ctl-r);
+  background: color-mix(in srgb, var(--raised) 86%, transparent);
   border: 1px solid var(--rule);
   backdrop-filter: blur(4px);
 }
 
 .rsplit-toggle {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: 3px;
   display: inline-flex;
   align-items: center;

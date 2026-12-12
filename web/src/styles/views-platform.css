@@ -75,20 +75,46 @@
   flex-direction: column;
   gap: 4px;
   font-size: var(--t-small);
+  line-height: 16px;
   color: var(--muted);
 }
 
-.login-field input {
+.login-field input:not([type="checkbox"]),
+.login-field select {
   background: var(--surface);
   border: 1px solid var(--rule);
-  border-radius: 4px;
-  padding: 6px 10px;
+  border-radius: var(--ctl-r);
+  height: var(--ctl-h);
+  line-height: 1;
+  padding: 0 10px;
   color: var(--text);
+  font-size: var(--t-small);
 }
 
-.login-field input:focus {
+.login-field input:not([type="checkbox"]):focus,
+.login-field select:focus {
   outline: none;
   border-color: var(--focus);
+}
+
+.plat-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--ctl-h);
+  padding: 0 4px;
+  font-size: var(--t-small);
+  line-height: 1;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.plat-check input[type="checkbox"] {
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
 }
 
 .login-error {
@@ -198,12 +224,21 @@
 }
 
 .plat-btn {
-  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--ctl-h);
+  padding: 0 12px;
+  margin: 0;
   border: 1px solid var(--rule);
-  border-radius: 3px;
+  border-radius: var(--ctl-r);
   font-size: var(--t-small);
+  line-height: 1;
+  white-space: nowrap;
   color: var(--text);
   background: var(--raised);
+  transition: border-color var(--quick), background var(--quick);
 }
 
 .plat-btn:hover {
@@ -211,10 +246,18 @@
 }
 
 .plat-btn.primary {
+  height: var(--ctl-h);
+  padding: 0 12px;
+  margin: 0;
+  border-radius: var(--ctl-r);
   background: var(--accent);
   color: var(--onprimary);
   border-color: var(--accent);
   font-weight: 600;
+}
+
+.plat-btn.primary:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
 }
 
 .plat-btn.good {
@@ -275,11 +318,11 @@
 .plat-card {
   background: var(--raised);
   border: 1px solid var(--rule);
-  border-radius: 4px;
-  padding: var(--s3);
+  border-radius: var(--card-r);
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: var(--s2);
+  gap: 10px;
 }
 
 .plat-card.active {
@@ -325,38 +368,54 @@
 
 .plat-form-row {
   display: flex;
-  gap: var(--s2);
+  gap: 10px;
   flex-wrap: wrap;
   align-items: flex-end;
 }
 
 .plat-input,
-.plat-select,
-.plat-textarea {
+.plat-select {
+  height: var(--ctl-h);
+  line-height: 1;
   background: var(--surface);
   border: 1px solid var(--rule);
-  border-radius: 3px;
-  padding: 4px 8px;
+  border-radius: var(--ctl-r);
+  padding: 0 10px;
   color: var(--text);
   font-size: var(--t-small);
 }
 
 .plat-textarea {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r);
+  padding: 8px 10px;
+  color: var(--text);
+  font-size: var(--t-small);
+  line-height: 1.45;
   font-family: var(--mono);
   width: 100%;
   min-height: 96px;
   resize: vertical;
 }
 
+.plat-input:focus,
+.plat-select:focus,
+.plat-textarea:focus {
+  outline: none;
+  border-color: var(--focus);
+}
+
 .plat-pre {
   background: var(--surface);
   border: 1px solid var(--rule);
-  border-radius: 3px;
-  padding: var(--s2);
+  border-radius: var(--ctl-r);
+  padding: 10px 12px;
   font-family: var(--mono);
   font-size: var(--t-key);
+  line-height: 1.45;
   overflow-x: auto;
-  max-height: 260px;
+  max-height: 180px;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -380,6 +439,13 @@
   padding: 5px 6px;
   font-family: var(--mono);
   font-size: var(--t-key);
+  vertical-align: middle;
+}
+
+.plat-table .plat-btn {
+  height: var(--ctl-h-xs);
+  padding: 0 8px;
+  font-size: 11px;
 }
 
 .plat-secret-banner {

@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { authState, setTargetNode } from "../bus/auth";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
+import { CodeEditor } from "../components/ui/CodeEditor";
 import { OP } from "../gen/ids";
 import { status, useStore } from "../store/store";
 
@@ -218,9 +219,9 @@ export function ClusterView() {
               <span>Tags (csv)</span>
               <input className="plat-input" value={peerTags} onChange={(e) => setPeerTags(e.target.value)} />
             </label>
-            <label className="login-field">
-              <span>Self-signed TLS</span>
+            <label className="plat-check">
               <input type="checkbox" checked={insecureTls} onChange={(e) => setInsecureTls(e.target.checked)} />
+              <span>Self-signed TLS</span>
             </label>
             <button type="button" className="plat-btn primary" onClick={() => void addPeer()}>Add Peer</button>
           </div>
@@ -235,7 +236,7 @@ export function ClusterView() {
             </label>
             <button type="button" className="plat-btn primary" onClick={() => void runBroadcast()}>Broadcast to Online Nodes</button>
           </div>
-          <textarea className="plat-textarea" value={bcastArgs} onChange={(e) => setBcastArgs(e.target.value)} />
+          <CodeEditor language="json" ariaLabel="Broadcast arguments JSON" minRows={4} value={bcastArgs} onChange={(next) => setBcastArgs(next)} />
           {bcastOut !== null && <pre className="plat-pre">{JSON.stringify(bcastOut, null, 2)}</pre>}
         </div>
       </div>
