@@ -4,6 +4,7 @@
 //     cluster route pill, Menu popover trigger, Layout switcher (Studio | Classic), and RunButton
 //   - Preserves full keyboard shortcuts, ARIA tablist/tabpanel semantics, Strip, and StatusLine
 
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import {
   BarChart3,
@@ -73,10 +74,35 @@ export function StudioShell({
   const auth = useStore(authState);
   const modelState = useStore(models);
 
-  const railCollapsed = useLayoutStore((s) => s.railCollapsed);
+  const storedCollapsed = useLayoutStore((s) => s.railCollapsed);
   const toggleRail = useLayoutStore((s) => s.toggleRail);
   const setMode = useLayoutStore((s) => s.setMode);
   const openCommand = useLayoutStore((s) => s.openCommand);
+
+  const [narrow, setNarrow] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 1080px)").matches
+      : false,
+  );
+  const [narrowExpanded, setNarrowExpanded] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 1080px)");
+    const onChange = () => {
+      setNarrow(mq.matches);
+      if (!mq.matches) setNarrowExpanded(false);
+    };
+    onChange();
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+
+  const railCollapsed = narrow ? !narrowExpanded : storedCollapsed;
+  const onToggleRail = () => {
+    if (narrow) setNarrowExpanded((v) => !v);
+    else toggleRail();
+  };
 
   const { describe, view } = sources;
   const guard = actionOf(describe, ACTION.tools_memory_guard, view);
@@ -141,7 +167,7 @@ export function StudioShell({
             className="rail-collapse-btn"
             aria-label={railCollapsed ? "Expand navigation rail" : "Collapse navigation rail"}
             title={railCollapsed ? "Expand rail" : "Collapse rail"}
-            onClick={toggleRail}
+            onClick={onToggleRail}
           >
             {railCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
           </button>

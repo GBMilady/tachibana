@@ -27,11 +27,19 @@
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.lab-mode-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .lab-mode-tab {
   display: inline-flex;
   align-items: center;
+  flex: none;
+  white-space: nowrap;
   height: var(--ctl-h-sm);
   padding: 0 10px;
   border-radius: var(--ctl-r);
@@ -54,6 +62,27 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
+}
+
+@media (max-width: 1080px) {
+  .lab-classic-grid {
+    grid-template-columns: 210px minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 820px) {
+  .lab-classic-grid {
+    grid-template-columns: 185px minmax(0, 1fr);
+  }
+  .lab-classic-grid > :nth-child(3) {
+    grid-column: 1 / -1;
+    border-left: 0;
+    border-top: 1px solid var(--rule);
+    max-height: 36vh;
+  }
+  .lab-modebar .plat-sub {
+    display: none;
+  }
 }
 
 /* ---- Visual DAG Compositor ---- */
@@ -546,6 +575,23 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
+}
+
+@media (max-width: 1120px) {
+  .nb-shell {
+    grid-template-columns: minmax(0, 1fr) 256px;
+  }
+}
+
+@media (max-width: 860px) {
+  .nb-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) 210px;
+  }
+  .nb-side {
+    border-left: 0;
+    border-top: 1px solid var(--rule);
+  }
 }
 
 .nb-main {
