@@ -160,12 +160,32 @@ node or lets `auto` choose one.
 Tachibana has the same six core views in the terminal and the browser, plus extra
 browser and daemon views.
 
+### 5.0 Browser Workbench Layouts & Command Palette
+
+The Web UI ships with two switchable layout modes persisted per browser:
+
+- **Studio (default):** A modern research workbench with a collapsible left App Rail
+  grouped into **Core**, **Research**, and **Platform**, a slim top Studio Bar showing
+  the active model and its detected precision scheme badge, a compact Memory Guard
+  meter, and a `Studio | Classic` layout switcher.
+- **Classic:** The original five-band terminal-mirror layout (MenuBar, Tabs, Body,
+  Strip, StatusLine) with quick `⌘K` and `Studio` toggles on the right of the bar.
+
+Press **`⌘K`** (macOS) or **`Ctrl+K`** (Linux/Windows) in either layout to open the
+global **Command Palette** and fuzzy-jump to any view, any of the 128 Lab operations,
+any loaded model, any 3D Observatory mode, layout mode, or theme. In the 3D
+Observatory and Lab DAG Compositor, drag vertical dividers to resize side docks,
+double-click a divider to reset width, or use the top-right dock buttons to collapse
+side panels and focus the canvas.
+
 ### 5.1 Models
 
 The models view lists everything found under the models root: ID, display name,
 architecture tag (Dense, MoE, Sparse), parameter count, geometry, speed and RAM
-metadata, and whether the model can run. Selecting one makes it the model of the
-other views. Rescan after adding a checkpoint.
+metadata, detected precision capability (`FP32`, `N64-QAT`, or scale-free QAT such as
+`T3-SF + BF8 + KV8`), optional full-precision counterpart (`fp_counterpart`), and
+whether the model can run. Selecting one makes it the model of the other views.
+Rescan after adding a checkpoint.
 
 ### 5.2 Playground
 
@@ -185,8 +205,11 @@ One model, one prompt, one streaming completion.
 Two or more models (or variants) on the same prompt and seed, generated in
 lockstep. The panes show each side's text; the token table compares them token by
 token, with pairwise agreement and the first divergence. Running the same model in
-both slots compares k=2 against k=4 for a MoE model, or FP32 against N64-QAT
-otherwise. Use it to feel how a change in precision or routing changes an answer.
+both slots compares k=2 against k=4 for a MoE model, or FP32 against N64-QAT when
+the checkpoint supports full precision. QAT-only checkpoints (trained with STE or
+scale-free ternary quantization) never fabricate invalid same-model FP32 twins; to
+compare quantization cost on a QAT model, pair it against a genuine full-precision
+counterpart model.
 
 ### 5.4 Chat
 
@@ -209,10 +232,13 @@ another model.
 
 ### 5.5 Eval
 
-The eval suite: every selected model in each variant over the built-in prompts
+The eval suite: every selected model in each valid variant over the built-in prompts
 and/or your own files, reporting cross-entropy, perplexity, activation sparsity and
-MoE expert load. Add files with the strip's file action; results are written under
-the output directory as `<job_id>/status.json`, `result.json` and `report.md`.
+MoE expert load, along with an interactive cross-entropy comparison bar chart in the
+browser. QAT-only checkpoints are scored in their native quantized variant (and MoE
+top-k variants) without bogus same-model FP32 runs. Add files with the strip's file
+action; results are written under the output directory as `<job_id>/status.json`,
+`result.json` and `report.md`.
 
 ### 5.6 Lab
 
@@ -223,14 +249,16 @@ The Lab is one generic front end for every operation, in four modes:
   can run in any number at once. Results open as a summary plus rendered sections
   (heatmaps, bars, tables, scatter plots, token strips, JSON trees) chosen from the
   result's schema. Forms can be saved and loaded as files.
-- **Compositor.** A visual DAG editor. Drop nodes (Input, any operation, Transform,
-  Fanout, Script, Branch, Output), wire typed output sockets to typed input sockets,
-  configure each wire's source path and destination argument, then validate and run.
-  Independent nodes execute in parallel waves. Workflows can be saved, loaded,
-  exported and imported as JSON.
+- **Compositor.** A visual DAG editor inside resizable, collapsible side docks. Drop
+  nodes (Input, any operation, Transform, Fanout, Script, Branch, Output), wire typed
+  output sockets to typed input sockets, configure each wire's source path and
+  destination argument, then validate and run. Independent nodes execute in parallel
+  waves. Workflows can be saved, loaded, exported and imported as syntax-highlighted
+  JSON.
 - **Notebook.** A Jupyter-style multi-cell editor for TachibanaScript with a
-  persistent kernel: variables survive between cells. Notebooks can be compiled to a
-  DAG and a DAG decompiled back to script.
+  syntax-highlighted code editor (line numbers, Tab indentation, `Shift+Enter`
+  execution) and a persistent kernel: variables survive between cells. Notebooks can
+  be compiled to a DAG and a DAG decompiled back to script.
 - **Schedules.** Create cron, interval or one-shot timers that run a saved workflow,
   script, notebook, harness playbook or single operation. Each schedule shows its
   next run, run count and recent history, and can be enabled, disabled, run now or
@@ -245,13 +273,16 @@ some only apply through a profile.
 
 ### 5.8 3D Observatory (browser)
 
-A Three.js workspace over the `trace_flow` capture. Six modes: Holo Lattice (the
-default layer-by-layer architecture view with the residual stream and a chase
-camera), Cathedral, Stream, Neurons, Cascade (attention and MoE routes) and Galaxy
-(PCA point cloud). You can queue neuron surgery (ablate, boost, clamp, force or ban
-experts), dose steering vectors, keep captures in a 12-slot experiment bank
-(`S01`–`S12`), and A/B compare two slots with KL, entropy, residual drift, router
-overlap and top-neuron shift tables.
+A Three.js workspace over the `trace_flow` capture inside resizable, collapsible
+docks. Six modes: Holo Lattice (the default horizontal layer-by-layer architecture
+view with the golden residual stream and a third-person chase camera), Cathedral,
+Stream, Neurons, Cascade (attention and MoE routes) and Galaxy (PCA point cloud).
+Precision controls automatically match the active checkpoint's capabilities (disabling
+`FP32` on QAT-only models). You can queue neuron surgery (ablate, boost, clamp,
+force or ban experts), dose steering vectors with an interactive Scale vs KL curve,
+keep captures in a 12-slot experiment bank (`S01`–`S12`), and A/B compare two slots
+with interactive KL and layer residual-drift charts, entropy, router overlap, and
+top-neuron shift tables.
 
 ### 5.9 Cluster (browser)
 
