@@ -235,6 +235,24 @@ Two weight views are kept: full precision (FP32) and a fake-quantized view
 Weight quantization is applied once at load; activations and KV are quantized per
 step. KV-cache precision is selectable, and the precision suite measures its cost.
 
+#### Precision Capability Detection (`PrecisionCapabilities`)
+
+`ModelConfig::precision_capabilities` (`src/config.rs`) inspects each checkpoint's
+training flags (`qat_q4`, `ternary_scalefree`, `act_bf8_qat`, `kv_int8_qat`,
+`quant_scheme`) and optional manifest `fp_counterpart` metadata to compute exact
+execution capabilities, surfaced on `models` and `model_info` under `"precision"`:
+
+- `native_quant` (`"fp32"` or `"n64"`), `quant_scheme` (e.g. `T3-SF + BF8 + KV8`, `Q4-g64`, `FP32`).
+- `is_qat_trained`, `is_scalefree_ternary`, `supports_fp32`, `supports_n64`,
+  `supported_precisions`, and `can_compare_fp32_same_model`.
+- **QAT-only guards:** Checkpoints trained exclusively under QAT (`qat_q4: true` or
+  `ternary_scalefree: true`) store STE shadow weights rather than calibrated full-precision
+  weights. Accordingly `supports_fp32` is `false`: `eval::default_variants` and
+  `bench_variants` omit `FP32`, `runs::plan` rejects explicit `FP32` requests and clamps
+  auto defaults to native `N64-QAT` without fabricating invalid same-model FP32 twins,
+  and the Web UI disables `FP32` controls on QAT-only models. Quantization comparisons
+  require a paired full-precision checkpoint (`fp_counterpart`).
+
 ### 6.3 Steering, Probes and Latent Work
 
 `src/model/probe.rs` exposes named sites inside the forward pass. Tracing

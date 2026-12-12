@@ -289,19 +289,40 @@ The page is a client of the bus with no model logic of its own.
 - **Accessible by default.** Keyboard navigation, focus, labels and status text,
   not colour alone.
 
-### 4.2 Adding a View
+### 4.2 Dual Layout Shells and Shared Workbench Primitives
+
+- **Dual layout (`web/src/store/layout.ts`):** Persisted Zustand store switching
+  between `StudioShell` (`web/src/shell/StudioShell.tsx`, modern workbench with
+  collapsible left App Rail and slim top bar) and the classic five-band chrome
+  (`MenuBar`, `Tabs`, `Strip`, `StatusLine`). Both shells share `CommandPalette`
+  (`⌘K` / `Ctrl+K`) and full keyboard accessibility.
+- **CSP-safe UI primitives (`web/src/components/ui/`):**
+  - `CommandPalette.tsx` — fuzzy jump across views, 128 Lab ops, models, 3D modes,
+    layouts, and themes.
+  - `ResizableSplit.tsx` — pointer-drag and keyboard resizable 2/3-pane docks using
+    CSS custom properties via `vars(...)`.
+  - `CodeEditor.tsx` — syntax-highlighted TachibanaScript and JSON editor built from
+    pure React token spans (zero `innerHTML`, zero runtime `<style>` injection).
+  - `MetricChart.tsx` — interactive pure-SVG `LineChart` and `HorizontalBarChart`.
+- **Pass-2 library & architecture notes:** See
+  [docs/webui-overhaul-pass2-notes.md](webui-overhaul-pass2-notes.md) for deferred
+  CSP / library decisions (CodeMirror 6 nonces, React Flow, TanStack Table/Query/Router).
+
+### 4.3 Adding a View
 
 1. Add the view id to the Rust view table so `ids.ts` carries it.
-2. Create `web/src/views/MyView.tsx` and route it in the shell.
+2. Create `web/src/views/MyView.tsx` and route it in the shell (`App.tsx`, `StudioShell.tsx`, `Tabs.tsx`).
 3. Style it with role variables from `web/src/styles/`.
 4. Add a Vitest test beside it.
 5. Run `tools/gen_web.sh`, then `make test-web` and `cargo test --test web_page`.
 
-### 4.3 The 3D Observatory
+### 4.4 The 3D Observatory
 
 The Observatory is lazy-loaded so its Three.js chunks stay out of the core bundle.
-Keep new scenes and shaders under `web/src/explore/`, dispose of geometry and
-materials on unmount, and respect the bundle budget.
+Scene builders are split per mode under `web/src/explore/scenes/` (`shared.ts`,
+`lattice.ts`, `cathedral.ts`, `stream.ts`, `neurons.ts`, `cascade.ts`, `galaxy.ts`,
+`index.ts`). Keep new scenes and shaders under `web/src/explore/`, dispose of
+geometry and materials on unmount, and respect the bundle budget.
 
 ## 5. Testing Philosophy
 
