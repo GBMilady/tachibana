@@ -6,6 +6,7 @@
 import type { KeyboardEvent } from "react";
 import { perform } from "../actions/effects";
 import { isShown } from "../actions/focus";
+import { ScrollCue } from "../components/ui/ScrollCue";
 import { Stepper } from "../controls/Stepper";
 import { TextButton } from "../controls/TextButton";
 import { tip } from "../controls/tip";
@@ -69,7 +70,15 @@ export function Strip({ sources }: { sources: Sources }) {
   };
 
   return (
-    <footer className="strip" role="toolbar" aria-label="Controls of this view" data-pane={PANE.strip} onKeyDown={key}>
+    <ScrollCue
+      className="strip-cue"
+      trackClassName="strip"
+      surface="raised"
+      role="toolbar"
+      ariaLabel="Controls of this view"
+      dataPane={PANE.strip}
+      onKeyDown={key}
+    >
       {def.strip_lead && lead ? (
         <span className="ctl lead" data-tip={tip.setting(def.strip_lead.setting)}>
           <span className="k">{def.strip_lead.name}</span>
@@ -80,6 +89,6 @@ export function Strip({ sources }: { sources: Sources }) {
         <ActionControl key={a.id} action={a} sources={sources} className={shell.inspect && a.ctl !== "button" ? "when-narrow" : undefined} />
       ))}
       {note ? <span className={shell.inspect && !shell.note ? "note when-wide" : "note"}>{note}</span> : null}
-    </footer>
+    </ScrollCue>
   );
 }

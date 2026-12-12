@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { isControl } from "../actions/focus";
 import { errorText } from "../bus/errors";
+import { ScrollCue } from "../components/ui/ScrollCue";
 import { GroupName, Item, List } from "../controls/List";
 import { Meter } from "../controls/Meter";
 import { Pane } from "../controls/Pane";
@@ -460,7 +461,7 @@ export function Lab() {
   return (
     <div className="lab-studio-wrap">
       <div className="lab-modebar">
-        <div className="lab-mode-tabs" role="group" aria-label="Lab mode">
+        <ScrollCue trackClassName="lab-mode-tabs" surface="raised" role="group" ariaLabel="Lab mode">
           <button type="button" aria-pressed={mode === "form"} className={`lab-mode-tab${mode === "form" ? " active" : ""}`} onClick={() => setMode("form")}>
             Form
           </button>
@@ -473,7 +474,7 @@ export function Lab() {
           <button type="button" aria-pressed={mode === "schedules"} className={`lab-mode-tab${mode === "schedules" ? " active" : ""}`} onClick={() => setMode("schedules")}>
             Schedules &amp; Timers
           </button>
-        </div>
+        </ScrollCue>
         <span className="plat-sub">
           {mode === "form" && `${d.ops.length} operations`}
           {mode === "compositor" && `${graph.nodes.length} nodes · ${graph.edges.length} wires`}

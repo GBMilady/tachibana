@@ -49,6 +49,7 @@ import { problemsOf } from "../types/settings";
 import "../styles/views-platform.css";
 import "../styles/views-studio.css";
 import "../styles/views-workbench.css";
+import "../styles/views-affordance.css";
 
 const LazyExplorer = lazy(() => import("../explore/Explorer"));
 

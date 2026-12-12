@@ -215,6 +215,11 @@ export function CodeEditor({
           onKeyDown={onKeyDown}
         />
       </div>
+      {!readOnly ? (
+        <span className="codeed-hint" aria-hidden="true">
+          {onRunShortcut ? "Shift+Enter run · Tab indent" : "Tab indent"}
+        </span>
+      ) : null}
     </div>
   );
 }
