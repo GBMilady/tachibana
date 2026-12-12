@@ -43,10 +43,10 @@ export function makeGalaxyMaterial(palette: ScenePalette, pixelRatio: number): T
         vec2 uv = gl_PointCoord - vec2(0.5);
         float r = length(uv) * 2.0;
         if (r > 1.0) discard;
-        float core = smoothstep(0.52, 0.0, r);
-        float halo = exp(-r * r * 3.2) * (1.0 - r);
-        float alpha = clamp((core * 0.92 + halo * 0.55) * vAlpha, 0.0, 1.0);
-        vec3 col = mix(vColor, vec3(1.0), core * (uLight > 0.5 ? 0.12 : 0.35));
+        float core = smoothstep(0.50, 0.0, r);
+        float halo = exp(-r * r * 3.8) * (1.0 - r);
+        float alpha = clamp((core * 0.90 + halo * 0.36) * vAlpha, 0.0, 1.0);
+        vec3 col = mix(vColor * 0.95, vec3(0.95, 0.98, 1.0), core * (uLight > 0.5 ? 0.12 : 0.28));
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -101,9 +101,9 @@ export function makeFlowTubeMaterial(
       void main() {
         float wave = fract(vUv.x * 2.0 - uTime * uSpeed + uPhase);
         float packet = smoothstep(0.0, 0.14, wave) * smoothstep(0.42, 0.14, wave);
-        float fresnel = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 1.6);
-        vec3 col = mix(uBaseColor, uPulseColor, clamp(packet * 0.85 + fresnel * 0.28, 0.0, 1.0));
-        float alpha = clamp(uOpacity * (0.62 + 0.55 * packet + 0.25 * fresnel), 0.0, 0.98);
+        float fresnel = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 1.8);
+        vec3 col = mix(uBaseColor * 0.82, uPulseColor * 1.12, clamp(packet * 0.72 + fresnel * 0.2, 0.0, 1.0));
+        float alpha = clamp(uOpacity * (0.48 + 0.44 * packet + 0.18 * fresnel), 0.0, 0.92);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -192,16 +192,16 @@ export function makeTextSprite(
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     const bgHex = `#${bgColor.getHexString()}`;
     const fgHex = `#${color.getHexString()}`;
-    ctx.globalAlpha = 0.78;
+    ctx.globalAlpha = 0.88;
     ctx.fillStyle = bgHex;
     ctx.beginPath();
     ctx.roundRect(2, 4, canvas.width - 4, canvas.height - 8, 6);
     ctx.fill();
-    ctx.globalAlpha = accent ? 0.85 : 0.45;
+    ctx.globalAlpha = accent ? 0.65 : 0.35;
     ctx.strokeStyle = fgHex;
-    ctx.lineWidth = accent ? 2 : 1;
+    ctx.lineWidth = accent ? 1.8 : 1;
     ctx.stroke();
-    ctx.globalAlpha = 1.0;
+    ctx.globalAlpha = 0.92;
     ctx.fillStyle = fgHex;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -210,7 +210,7 @@ export function makeTextSprite(
   const tex = new THREE.CanvasTexture(canvas);
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false });
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false, opacity: accent ? 0.92 : 0.78 });
   const sprite = new THREE.Sprite(mat);
   const aspect = canvas.width / canvas.height;
   sprite.scale.set(scale * aspect, scale, 1);
@@ -274,38 +274,39 @@ export function makeHoloGridMaterial(
 
       void main() {
         // Nearly transparent optical glass tint with subtle fresnel rim
-        float fresnel = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 2.2);
+        float fresnel = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 2.6);
         vec2 edgeDist = min(vUv, 1.0 - vUv);
-        float border = 1.0 - smoothstep(0.0, 0.018, min(edgeDist.x, edgeDist.y));
-        float innerBevel = (1.0 - smoothstep(0.018, 0.045, min(edgeDist.x, edgeDist.y))) * 0.35;
+        float border = 1.0 - smoothstep(0.0, 0.013, min(edgeDist.x, edgeDist.y));
+        float innerBevel = (1.0 - smoothstep(0.013, 0.036, min(edgeDist.x, edgeDist.y))) * 0.22;
 
-        // Crisp bright sky-blue minor & major holographic lattice lines
-        float minor = gridLine(vUv, uDivs, 1.15);
-        float major = gridLine(vUv, max(2.0, uDivs * 0.25), 1.65);
+        // Crisp bright sky-blue minor & major holographic lattice lines (calibrated for 12-layer depth)
+        float minor = gridLine(vUv, uDivs, 0.95);
+        float major = gridLine(vUv, max(2.0, uDivs * 0.25), 1.35);
 
         // Glowing lattice intersection dots
         vec2 cell = fract(vUv * uDivs) - 0.5;
-        float node = smoothstep(0.14, 0.02, length(cell));
+        float node = smoothstep(0.11, 0.02, length(cell));
 
-        // Soft holographic scanline shimmer sweeping vertically
-        float scan = 0.03 * sin(vUv.y * 120.0 - uTime * 2.4) + 0.03;
+        // Subtle holographic scanline shimmer
+        float scan = 0.012 * sin(vUv.y * 110.0 - uTime * 2.1) + 0.012;
 
-        // Radiant golden-sky ripple around where the residual stream vector pierces this glass layer!
+        // Radiant golden-sky ripple right where the residual stream vector pierces this glass layer
         float dPierce = length(vUv - uPierce);
-        float pierceGlow = exp(-dPierce * dPierce * 26.0) * 1.15;
-        float rippleWave = fract(dPierce * 4.5 - uTime * 0.7);
-        float rippleRing = smoothstep(0.08, 0.0, abs(rippleWave - 0.5)) * exp(-dPierce * 5.2);
+        float pierceGlow = exp(-dPierce * dPierce * 38.0) * 0.82;
+        float rippleWave = fract(dPierce * 4.5 - uTime * 0.65);
+        float rippleRing = smoothstep(0.06, 0.0, abs(rippleWave - 0.5)) * exp(-dPierce * 6.0);
 
-        // HDR color composition tuned to trigger lush UnrealBloomPass on gridlines & pierce ring
-        vec3 glassCol = uDeep * (0.35 + fresnel * 0.75 + scan);
-        vec3 lineCol = uSky * (minor * 0.95 + major * 1.65 + node * 0.65 + border * 2.2 + innerBevel * 0.8) * uBoost;
-        vec3 pierceCol = mix(uSky * 1.8, uGold * 2.3, clamp(1.0 - dPierce * 2.8, 0.0, 1.0)) * (pierceGlow + rippleRing * 1.1);
+        // Selective HDR composition: keep glass interior dark/crystal-clear so void stays obsidian
+        // while sky-blue gridlines & golden pierce ripple cross the bloom threshold cleanly!
+        vec3 glassCol = uDeep * (0.16 + fresnel * 0.34 + scan);
+        vec3 lineCol = uSky * (minor * 0.42 + major * 0.82 + node * 0.34 + border * 1.15 + innerBevel * 0.42) * uBoost;
+        vec3 pierceCol = mix(uSky * 1.05, uGold * 1.45, clamp(1.0 - dPierce * 3.0, 0.0, 1.0)) * (pierceGlow + rippleRing * 0.85);
 
         vec3 total = glassCol + lineCol + pierceCol;
         float alpha = clamp(
-          0.065 + fresnel * 0.14 + border * 0.85 + major * 0.62 + minor * 0.34 + node * 0.22 + pierceGlow * 0.45 + rippleRing * 0.35,
+          0.022 + fresnel * 0.07 + border * 0.62 + major * 0.32 + minor * 0.14 + node * 0.10 + pierceGlow * 0.32 + rippleRing * 0.24,
           0.0,
-          0.95
+          0.84
         );
         gl_FragColor = vec4(total, alpha);
       }
@@ -324,10 +325,10 @@ export function makeHoloGridMaterial(
 export function makeGoldenWispMaterial(
   coreColor: THREE.Color,
   wispColor: THREE.Color,
-  opacity = 0.95,
+  opacity = 0.88,
   speed = 0.65,
   phase = 0.0,
-  hdrGain = 1.95,
+  hdrGain = 1.38,
 ): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -380,11 +381,11 @@ export function makeGoldenWispMaterial(
         float coreMask = pow(ndv, 1.4);
         float rimWisp = pow(1.0 - ndv, 1.8);
 
-        vec3 col = mix(uWisp, uCore, clamp(coreMask * 0.72 + wisp * 0.35 + headPulse * 0.85, 0.0, 1.0));
-        col *= uHdr * (0.65 + 0.55 * wisp + headPulse * 1.15);
+        vec3 col = mix(uWisp, uCore, clamp(coreMask * 0.68 + wisp * 0.32 + headPulse * 0.75, 0.0, 1.0));
+        col *= uHdr * (0.58 + 0.44 * wisp + headPulse * 0.72);
 
-        float alpha = uOpacity * (0.18 + 0.82 * aheadMask) * (0.48 + 0.52 * wisp + 0.35 * rimWisp + headPulse * 0.5);
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+        float alpha = uOpacity * (0.14 + 0.86 * aheadMask) * (0.42 + 0.46 * wisp + 0.26 * rimWisp + headPulse * 0.38);
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.96));
       }
     `,
     transparent: true,
@@ -447,8 +448,8 @@ export function makeEmberStreamMaterial(
         if (r > 1.0) discard;
         float core = smoothstep(0.45, 0.0, r);
         float halo = exp(-r * r * 3.6);
-        vec3 col = mix(uWisp * 1.8, uCore * 2.6, clamp(core * 0.7 + vHeat * 0.4, 0.0, 1.0));
-        gl_FragColor = vec4(col, clamp((core * 0.9 + halo * 0.55) * vAlpha, 0.0, 1.0));
+        vec3 col = mix(uWisp * 1.15, uCore * 1.55, clamp(core * 0.65 + vHeat * 0.35, 0.0, 1.0));
+        gl_FragColor = vec4(col, clamp((core * 0.82 + halo * 0.42) * vAlpha, 0.0, 0.95));
       }
     `,
     transparent: true,

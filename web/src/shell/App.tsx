@@ -349,7 +349,7 @@ export function App() {
             <View />
           )}
         </main>
-        <Strip sources={sources} />
+        {!webTab ? <Strip sources={sources} /> : null}
         <StatusLine sources={sources} />
       </div>
       <div className="layer">

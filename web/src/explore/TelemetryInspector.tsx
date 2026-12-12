@@ -68,6 +68,25 @@ export function TelemetryInspector() {
 
         {tab === "telemetry" ? (
           <>
+            {!rep && !sel ? (
+              <section className="x3d-group">
+                <Ruled name="Observatory Guide" />
+                <div className="x3d-pad x3d-idle-guide">
+                  <p className="muted">Run a trace to inspect residual streams, logit-lens convergence, top neurons, and steering diffs.</p>
+                  <dl className="x3d-key-list mono">
+                    <div><dt>R</dt><dd>Run / stop trace</dd></div>
+                    <div><dt>1–6</dt><dd>Switch 3D mode</dd></div>
+                    <div><dt>C</dt><dd>3rd-person chase cam</dd></div>
+                    <div><dt>Space</dt><dd>Play / pause glide</dd></div>
+                    <div><dt>← / →</dt><dd>Step tokens</dd></div>
+                    <div><dt>↑ / ↓</dt><dd>Isolate layer depth</dd></div>
+                    <div><dt>G / O / 0</dt><dd>Ghost · Orbit · Reset</dd></div>
+                  </dl>
+                  <p className="faint">Click any neuron, expert pod, or glass layer in 3D to stage Ablate / Boost / Clamp edits, then save runs to Slots S01–S12 for A/B comparison.</p>
+                </div>
+              </section>
+            ) : null}
+
             {/* 1. Selected 3D Element & One-Click Surgical Actions */}
             {sel ? (
               <section className="x3d-group">

@@ -102,6 +102,16 @@ export interface LabRequest {
 
 export type WebTab = "explore" | "cluster" | "harness" | "security";
 
+export interface WebTabRunner {
+  running: boolean;
+  label: string;
+  stopLabel: string;
+  run: () => void;
+  stop: () => void;
+}
+
+export const webTabRunner = createStore<WebTabRunner | null>(null);
+
 export interface Ui {
   /** False until the tables, the settings and the models have arrived. */
   ready: boolean;

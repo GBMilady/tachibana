@@ -13,6 +13,7 @@ import { createStore, status } from "../store/store";
 import { TOPIC } from "../types/events";
 import type {
   CameraPreset,
+  DiscoveredNeuron,
   DoseDraft,
   DoseSweepRow,
   ExploreMode,
@@ -85,11 +86,13 @@ export interface ExploreState {
   // Interventions & steering vector doses
   interventions: InterventionDraft[];
   doses: DoseDraft[];
+  editsDirty: boolean;
   autoRerunOnDose: boolean;
   doseSweep: DoseSweepRow[];
   sweeping: boolean;
   fittingDose: boolean;
   discovering: boolean;
+  discoveredNeurons: DiscoveredNeuron[];
 
   // Live run & streaming frames
   running: boolean;
@@ -141,7 +144,7 @@ const INITIAL: ExploreState = {
   model: "",
   quant: "fp32",
   topK: null,
-  prompt: "<|sys|>You are a helpful assistant.<|end|>\n<|user|>Explain residual streams.<|end|>\n<|lain|>",
+  prompt: "Explain how residual streams carry information across transformer layers.",
   maxTokens: 16,
   temperature: 0.7,
   topP: 0.9,
@@ -152,11 +155,13 @@ const INITIAL: ExploreState = {
 
   interventions: [],
   doses: [],
+  editsDirty: false,
   autoRerunOnDose: false,
   doseSweep: [],
   sweeping: false,
   fittingDose: false,
   discovering: false,
+  discoveredNeurons: [],
 
   running: false,
   callId: "",
@@ -186,7 +191,7 @@ const INITIAL: ExploreState = {
   cameraSignal: 0,
   followCam: false,
   autoOrbit: false,
-  bloomStrength: 1.35,
+  bloomStrength: 0.65,
   showGhost: true,
   showAlternates: true,
   showSkips: true,
@@ -366,6 +371,7 @@ export async function runFlow(): Promise<void> {
         snapshots: snaps,
         activeSnapshotId: snapId,
         step,
+        editsDirty: false,
         error: "",
       };
     });
@@ -393,6 +399,73 @@ export function stopFlow(): void {
 
 // ---- Interventions (Neuron Ablate / Boost / Clamp + MoE Force / Ban) ----------------------------
 
+let autoRerunTimer: ReturnType<typeof setTimeout> | null = null;
+function markEditsDirty(triggerAuto = true): void {
+  patchExplore({ editsDirty: true });
+  if (!triggerAuto) return;
+  const s = explore.get();
+  if (!s.autoRerunOnDose || !s.report) return;
+  if (autoRerunTimer) clearTimeout(autoRerunTimer);
+  autoRerunTimer = setTimeout(() => {
+    autoRerunTimer = null;
+    if (!explore.get().running) void runFlow();
+  }, 420);
+}
+
+/** Parse comma/whitespace-separated unit indices and inclusive ranges (`"12, 45, 60..64"`). */
+export function parseUnitIndices(raw: string): number[] {
+  const out = new Set<number>();
+  for (const part of raw.split(/[\s,;]+/)) {
+    const tok = part.trim();
+    if (!tok) continue;
+    const range = tok.match(/^(\d+)\s*(?:\.\.|-)\s*(\d+)$/);
+    if (range) {
+      const a = Number.parseInt(range[1]!, 10);
+      const b = Number.parseInt(range[2]!, 10);
+      const lo = Math.min(a, b);
+      const hi = Math.min(lo + 64, Math.max(a, b));
+      for (let i = lo; i <= hi; i++) out.add(i);
+    } else if (/^\d+$/.test(tok)) {
+      out.add(Number.parseInt(tok, 10));
+    }
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+export function addNeuronEdits(
+  kind: "ablate" | "boost" | "clamp",
+  layer: number,
+  target: "ffn" | "anchor" | "shared",
+  indices: number[],
+  expert?: number,
+  param?: number,
+): void {
+  const clean = [...new Set(indices.filter((n) => Number.isInteger(n) && n >= 0))].sort((a, b) => a - b);
+  if (!clean.length) return;
+  explore.set((s) => {
+    const filtered = s.interventions.filter(
+      (iv) =>
+        !(
+          (iv.kind === "ablate" || iv.kind === "boost" || iv.kind === "clamp") &&
+          iv.layer === layer &&
+          iv.target === target &&
+          iv.expert === expert &&
+          iv.indices.length === clean.length &&
+          iv.indices.every((v, i) => v === clean[i])
+        ),
+    );
+    const created: InterventionDraft =
+      kind === "ablate"
+        ? { id: uid("iv"), enabled: true, kind: "ablate", layer, target, ...(expert !== undefined ? { expert } : {}), indices: clean }
+        : kind === "boost"
+          ? { id: uid("iv"), enabled: true, kind: "boost", layer, target, ...(expert !== undefined ? { expert } : {}), indices: clean, factor: param ?? 2.5 }
+          : { id: uid("iv"), enabled: true, kind: "clamp", layer, target, ...(expert !== undefined ? { expert } : {}), indices: clean, value: param ?? 3.0 };
+    return { ...s, interventions: [created, ...filtered] };
+  });
+  markEditsDirty();
+  status(`Queued ${kind} on L${layer} ${target}${expert !== undefined ? `.e${expert}` : ""}[${clean.join(",")}] — press Run Trace to apply`);
+}
+
 export function addNeuronEdit(
   kind: "ablate" | "boost" | "clamp",
   layer: number,
@@ -401,28 +474,7 @@ export function addNeuronEdit(
   expert?: number,
   param?: number,
 ): void {
-  explore.set((s) => {
-    // Replace existing edit on the same unit if present
-    const filtered = s.interventions.filter(
-      (iv) =>
-        !(
-          (iv.kind === "ablate" || iv.kind === "boost" || iv.kind === "clamp") &&
-          iv.layer === layer &&
-          iv.target === target &&
-          iv.expert === expert &&
-          iv.indices.length === 1 &&
-          iv.indices[0] === index
-        ),
-    );
-    const created: InterventionDraft =
-      kind === "ablate"
-        ? { id: uid("iv"), enabled: true, kind: "ablate", layer, target, ...(expert !== undefined ? { expert } : {}), indices: [index] }
-        : kind === "boost"
-          ? { id: uid("iv"), enabled: true, kind: "boost", layer, target, ...(expert !== undefined ? { expert } : {}), indices: [index], factor: param ?? 2.5 }
-          : { id: uid("iv"), enabled: true, kind: "clamp", layer, target, ...(expert !== undefined ? { expert } : {}), indices: [index], value: param ?? 3.0 };
-    return { ...s, interventions: [created, ...filtered] };
-  });
-  status(`Queued ${kind} on L${layer} ${target}${expert !== undefined ? `.e${expert}` : ""}[${index}] — press Run Trace to apply`);
+  addNeuronEdits(kind, layer, target, [index], expert, param);
 }
 
 export function toggleExpertIntervention(kind: "force_experts" | "ban_experts", layer: number, expert: number): void {
@@ -442,6 +494,7 @@ export function toggleExpertIntervention(kind: "force_experts" | "ban_experts", 
     const created: InterventionDraft = { id: uid("iv"), enabled: true, kind, layer, experts: [expert] };
     return { ...s, interventions: [created, ...s.interventions] };
   });
+  markEditsDirty();
 }
 
 export function updateIntervention(id: string, change: Partial<InterventionDraft>): void {
@@ -449,15 +502,49 @@ export function updateIntervention(id: string, change: Partial<InterventionDraft
     ...s,
     interventions: s.interventions.map((iv) => (iv.id === id ? ({ ...iv, ...change } as InterventionDraft) : iv)),
   }));
+  markEditsDirty();
 }
 
 export function removeIntervention(id: string): void {
   explore.set((s) => ({ ...s, interventions: s.interventions.filter((iv) => iv.id !== id) }));
+  markEditsDirty();
 }
 
 export function clearInterventions(): void {
-  patchExplore({ interventions: [], doses: [], doseSweep: [] });
+  patchExplore({ interventions: [], doses: [], doseSweep: [], editsDirty: true });
   status("Cleared all neuron interventions and steering doses.");
+}
+
+/** Discover selective hidden units via `neuron_find` (contrastive or single-set). */
+export async function discoverSelectiveNeurons(posText: string, contrastText: string, layer?: number): Promise<void> {
+  const model = ensureExploreModel();
+  if (!model) return status("Pick a model before finding selective neurons.", "warn");
+  if (!posText.trim()) return status("Enter target text for neuron discovery.", "warn");
+  patchExplore({ discovering: true });
+  status("Scanning hidden units for selective neurons…");
+  try {
+    const res = (await call(
+      OP.neuron_find,
+      {
+        model,
+        texts: [posText],
+        ...(contrastText.trim() ? { contrast_texts: [contrastText] } : {}),
+        spec: {
+          quant: explore.get().quant,
+          ...(layer !== undefined ? { layers: [layer] } : {}),
+          top_units: 12,
+          top_examples: 0,
+        },
+      } as never,
+      { scope: EXPLORE_SCOPE },
+    )) as unknown as { report: { units: DiscoveredNeuron[] } };
+    const units = res.report?.units ?? [];
+    patchExplore({ discovering: false, discoveredNeurons: units });
+    status(`Found ${units.length} top selective neuron(s) — click 0 / ×2.5 / = to stage surgery.`);
+  } catch (e) {
+    patchExplore({ discovering: false });
+    status(`neuron_find: ${errorText(e)}`, "error");
+  }
 }
 
 // ---- Steering Vector Dosing (`steer_fit`, `steer_sweep`, PCA direction) -------------------------
@@ -493,6 +580,7 @@ export async function fitContrastDose(site: string, posText: string, negText: st
       source: OP.steer_fit,
     };
     explore.set((s) => ({ ...s, fittingDose: false, doses: [draft, ...s.doses] }));
+    markEditsDirty();
     status(`Fitted steering vector at ${site} (‖v‖=${norm.toFixed(3)}) — adjust dose & Run Trace!`);
   } catch (e) {
     patchExplore({ fittingDose: false });
@@ -518,6 +606,7 @@ export function addPcaDose(pcIndex: 0 | 1 | 2, site: string): void {
     source: `pca-${pcIndex + 1}`,
   };
   explore.set((s) => ({ ...s, doses: [draft, ...s.doses] }));
+  markEditsDirty();
   status(`Added PC${pcIndex + 1} steering dose at ${site}.`);
 }
 
@@ -526,10 +615,12 @@ export function updateDose(id: string, change: Partial<DoseDraft>): void {
     ...s,
     doses: s.doses.map((d) => (d.id === id ? { ...d, ...change } : d)),
   }));
+  markEditsDirty();
 }
 
 export function removeDose(id: string): void {
   explore.set((s) => ({ ...s, doses: s.doses.filter((d) => d.id !== id) }));
+  markEditsDirty();
 }
 
 /** Quick multi-scale dose sweep across [-2, -1, 0, +1, +2] × current scale using `trace_flow`. */

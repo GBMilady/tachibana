@@ -9,6 +9,7 @@ import Explorer from "./Explorer";
 import { readPalette } from "./palette";
 import {
   addNeuronEdit,
+  addNeuronEdits,
   clearInterventions,
   clearSlot,
   explore,
@@ -17,6 +18,7 @@ import {
   importRecipeJson,
   importSlotsBundleJson,
   loadFromSlot,
+  parseUnitIndices,
   patchExplore,
   pinCompare,
   renameSlot,
@@ -242,6 +244,16 @@ describe("3D Observatory", () => {
     expect(p.light).toBe(false);
     const lum = p.surface.r * 0.2126 + p.surface.g * 0.7152 + p.surface.b * 0.0722;
     expect(lum).toBeLessThan(0.05);
+  });
+
+  it("parses multi-unit lists and ranges and stages batch neuron surgery", () => {
+    expect(parseUnitIndices("12, 45, 60..62")).toEqual([12, 45, 60, 61, 62]);
+    expect(parseUnitIndices("5-3, 5")).toEqual([3, 4, 5]);
+    expect(parseUnitIndices("bad")).toEqual([]);
+    addNeuronEdits("ablate", 1, "ffn", [10, 11, 12], 0);
+    const iv = explore.get().interventions[0];
+    expect(iv?.kind).toBe("ablate");
+    expect(iv && "indices" in iv ? iv.indices : []).toEqual([10, 11, 12]);
   });
 
   it("stages neuron surgery, MoE overrides, and round-trips recipes cleanly", () => {

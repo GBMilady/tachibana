@@ -116,6 +116,48 @@
   text-align: right;
 }
 
+.x3d-num-input.compact {
+  width: 44px;
+}
+
+.x3d-unit-input {
+  text-align: left;
+}
+
+.x3d-tail-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+}
+
+.x3d-add-grid {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  flex-wrap: nowrap;
+}
+
+.x3d-quick-pc {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  flex-wrap: nowrap;
+}
+
+.x3d-quick-pc .x3d-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.x3d-dose-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  font-size: var(--t-key);
+  padding-top: 2px;
+}
+
 .x3d-mini.grow .x3d-num-input {
   width: 100%;
   min-width: 0;
@@ -155,19 +197,20 @@
 }
 
 .x3d-expert-pills {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--s1);
 }
 
 .x3d-epill {
-  height: 20px;
-  padding: 0 6px;
+  height: 22px;
+  padding: 0 4px;
   border: 1px solid var(--rule);
   border-radius: 2px;
   font-size: var(--t-key);
   color: var(--muted);
   background: var(--raised);
+  text-align: center;
 }
 
 .x3d-epill:hover {
@@ -338,12 +381,9 @@
 }
 
 .x3d-subhud {
-  position: absolute;
-  top: 40px;
-  left: var(--s2);
   font-size: var(--t-small);
   flex-wrap: wrap;
-  max-width: calc(100% - var(--s4));
+  max-width: 100%;
 }
 
 .x3d-range-label {
@@ -654,6 +694,37 @@
   padding: var(--s1) var(--s2) var(--s1) calc(var(--gutter) - var(--s1));
   border-bottom: 1px solid var(--rule);
   flex: none;
+}
+
+.x3d-idle-guide {
+  font-size: var(--t-small);
+  line-height: 18px;
+}
+
+.x3d-key-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--s1) var(--s2);
+  background: var(--raised);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  font-size: var(--t-key);
+}
+
+.x3d-key-list > div {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: var(--s2);
+}
+
+.x3d-key-list dt {
+  color: var(--focus);
+  font-weight: 700;
+}
+
+.x3d-key-list dd {
+  color: var(--muted);
 }
 
 /* -------------------------------------------------------- 12-slot Save / Load Experiment Bank */

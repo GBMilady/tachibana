@@ -4,7 +4,7 @@
 // - Steering Vector Dosing Lab (Contrastive `steer_fit`, PC1/2/3 direction doses, scale slider, Dose Sweep)
 // - Recipe JSON import/export
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Ruled } from "../controls/Ruled";
 import { TextButton } from "../controls/TextButton";
 import { Title } from "../controls/Title";
@@ -13,12 +13,15 @@ import { presets } from "../store/runs";
 import { status, useStore } from "../store/store";
 import {
   addNeuronEdit,
+  addNeuronEdits,
   addPcaDose,
   clearInterventions,
+  discoverSelectiveNeurons,
   explore,
   exportRecipeJson,
   fitContrastDose,
   importRecipeJson,
+  parseUnitIndices,
   patchExplore,
   removeDose,
   removeIntervention,
@@ -45,10 +48,15 @@ export function SurgeryDock() {
 
   // Contrastive steering vector fitter state
   const [doseSite, setDoseSite] = useState("resid_post.4");
-  const [doseLabel, setDoseLabel] = useState("Real vs Contrast");
-  const [posText, setPosText] = useState("<|lain|>The network carries every signal.<|end|>");
-  const [negText, setNegText] = useState("<|lain|>The room was quiet.<|end|>");
+  const [doseLabel, setDoseLabel] = useState("Signal vs Quiet");
+  const [posText, setPosText] = useState("The network carries every signal with high precision.");
+  const [negText, setNegText] = useState("The room remained completely silent.");
   const [showFitForm, setShowFitForm] = useState(false);
+
+  // Selective neuron discovery (`neuron_find`) state
+  const [showFindForm, setShowFindForm] = useState(false);
+  const [findPos, setFindPos] = useState("Explain how residual streams work step by step.");
+  const [findNeg, setFindNeg] = useState("Once upon a time in a quiet forest.");
 
   // Recipe JSON box
   const [recipeOpen, setRecipeOpen] = useState(false);
@@ -67,13 +75,31 @@ export function SurgeryDock() {
     ...Array.from({ length: nLayers }, (_, i) => `ffn_out.${i}`),
   ];
 
+  // Auto-sync layer, expert, target, and dose site whenever the active model geometry changes
+  useEffect(() => {
+    if (addLayer >= nLayers) setAddLayer(Math.max(0, nLayers - 1));
+    if (addExpert >= nExperts) setAddExpert(0);
+    if (isMoe && addTarget === "anchor") setAddTarget("ffn");
+    if (!isMoe && addTarget === "shared") setAddTarget("ffn");
+    const validSite =
+      doseSite === "embed" ||
+      (/^(resid_post|attn_out|ffn_out)\.(\d+)$/.test(doseSite) && Number(doseSite.split(".")[1]) < nLayers);
+    if (!validSite) {
+      setDoseSite(`resid_post.${Math.floor(nLayers / 2)}`);
+    }
+  }, [nLayers, nExperts, isMoe, addLayer, addExpert, addTarget, doseSite]);
+
   const onAddUnit = () => {
-    const idx = Math.max(0, Number.parseInt(addUnit, 10) || 0);
-    addNeuronEdit(
+    const indices = parseUnitIndices(addUnit);
+    if (!indices.length) {
+      status("Enter unit index or range (e.g. 12 or 12, 45, 60..64).", "warn");
+      return;
+    }
+    addNeuronEdits(
       addKind,
       Math.max(0, Math.min(nLayers - 1, addLayer)),
       addTarget,
-      idx,
+      indices,
       isMoe && addTarget === "ffn" ? addExpert : undefined,
       addKind === "ablate" ? undefined : addParam,
     );
@@ -83,7 +109,7 @@ export function SurgeryDock() {
     <aside className="col x3d-dock" aria-label="Observatory controls and surgery rack">
       <Title
         name="Observatory"
-        meta={s.running ? "live" : `${s.interventions.filter((i) => i.enabled).length + s.doses.filter((d) => d.enabled).length} edits`}
+        meta={s.running ? "live" : `${s.interventions.filter((i) => i.enabled).length + s.doses.filter((d) => d.enabled).length} edits${s.editsDirty && s.report ? " · unapplied" : ""}`}
         actions={
           <button
             type="button"
@@ -91,7 +117,7 @@ export function SurgeryDock() {
             onClick={() => (s.running ? stopFlow() : void runFlow())}
           >
             <span className="glyph">{s.running ? "■" : "▸"}</span>
-            {s.running ? "Stop" : "Run Trace"}
+            {s.running ? "Stop" : s.editsDirty && s.report ? "Re-trace" : "Run Trace"}
           </button>
         }
       />
@@ -127,6 +153,9 @@ export function SurgeryDock() {
               </TextButton>
               <TextButton className="small" pressed={s.compareBase} onPress={() => patchExplore({ compareBase: !s.compareBase })}>
                 Compare Base
+              </TextButton>
+              <TextButton className="small" pressed={s.autoRerunOnDose} onPress={() => patchExplore({ autoRerunOnDose: !s.autoRerunOnDose })}>
+                Auto-run
               </TextButton>
             </div>
 
@@ -193,24 +222,74 @@ export function SurgeryDock() {
             name="Neuron Surgery"
             meta={String(s.interventions.length)}
             tail={
-              s.interventions.length + s.doses.length > 0 ? (
-                <TextButton className="small" onPress={clearInterventions}>
-                  clear all
+              <span className="x3d-tail-btns">
+                <TextButton className="small" pressed={showFindForm} onPress={() => setShowFindForm(!showFindForm)}>
+                  {showFindForm ? "hide find" : "find"}
                 </TextButton>
-              ) : undefined
+                {s.interventions.length + s.doses.length > 0 ? (
+                  <TextButton className="small" onPress={clearInterventions}>
+                    clear
+                  </TextButton>
+                ) : null}
+              </span>
             }
           />
           <div className="x3d-pad">
-            <div className="x3d-add-row">
+            {showFindForm ? (
+              <div className="x3d-fit-box">
+                <label className="x3d-fit-lbl muted">target text (in-group)</label>
+                <textarea className="field" rows={2} value={findPos} onChange={(e) => setFindPos(e.target.value)} />
+                <label className="x3d-fit-lbl muted">contrast text (out-group, optional)</label>
+                <textarea className="field" rows={2} value={findNeg} onChange={(e) => setFindNeg(e.target.value)} />
+                <div className="x3d-row">
+                  <TextButton
+                    className="small"
+                    disabled={s.discovering}
+                    onPress={() => void discoverSelectiveNeurons(findPos, findNeg)}
+                  >
+                    {s.discovering ? "Scanning..." : "Scan all layers"}
+                  </TextButton>
+                  <TextButton
+                    className="small"
+                    disabled={s.discovering}
+                    onPress={() => void discoverSelectiveNeurons(findPos, findNeg, addLayer)}
+                  >
+                    Scan L{addLayer}
+                  </TextButton>
+                </div>
+                {s.discoveredNeurons.length > 0 ? (
+                  <div className="x3d-neuron-list">
+                    {s.discoveredNeurons.slice(0, 8).map((u) => (
+                      <div key={`${u.layer}-${u.target}-${u.expert ?? "d"}-${u.index}`} className="x3d-nh-row">
+                        <span className="mono cut">
+                          L{u.layer} {u.target}
+                          {u.expert !== undefined ? `.e${u.expert}` : ""}[{u.index}]
+                        </span>
+                        <span className="mono muted">
+                          {u.selectivity !== undefined ? `s=${u.selectivity.toFixed(1)}` : u.max.toFixed(1)}
+                        </span>
+                        <TextButton className="small" onPress={() => addNeuronEdit("ablate", u.layer, u.target, u.index, u.expert)}>
+                          0
+                        </TextButton>
+                        <TextButton className="small" onPress={() => addNeuronEdit("boost", u.layer, u.target, u.index, u.expert, 2.5)}>
+                          ×2.5
+                        </TextButton>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="x3d-add-grid">
               <select
                 aria-label="Intervention kind"
                 className="x3d-select small mono"
                 value={addKind}
                 onChange={(e) => setAddKind(e.target.value as "ablate" | "boost" | "clamp")}
               >
-                <option value="ablate">ablate (=0)</option>
-                <option value="boost">boost (×)</option>
-                <option value="clamp">clamp (=)</option>
+                <option value="ablate">ablate</option>
+                <option value="boost">boost ×</option>
+                <option value="clamp">clamp =</option>
               </select>
               <label className="x3d-mini">
                 <span className="muted">L</span>
@@ -219,8 +298,8 @@ export function SurgeryDock() {
                   min={0}
                   max={Math.max(0, nLayers - 1)}
                   value={addLayer}
-                  className="x3d-num-input mono"
-                  onChange={(e) => setAddLayer(Number(e.target.value) || 0)}
+                  className="x3d-num-input compact mono"
+                  onChange={(e) => setAddLayer(Math.max(0, Math.min(nLayers - 1, Number(e.target.value) || 0)))}
                 />
               </label>
               <select
@@ -240,8 +319,8 @@ export function SurgeryDock() {
                     min={0}
                     max={Math.max(0, nExperts - 1)}
                     value={addExpert}
-                    className="x3d-num-input mono"
-                    onChange={(e) => setAddExpert(Number(e.target.value) || 0)}
+                    className="x3d-num-input compact mono"
+                    onChange={(e) => setAddExpert(Math.max(0, Math.min(nExperts - 1, Number(e.target.value) || 0)))}
                   />
                 </label>
               ) : null}
@@ -251,19 +330,23 @@ export function SurgeryDock() {
                 <span className="muted">unit</span>
                 <input
                   type="text"
+                  placeholder="0 or 12, 45, 60..64"
                   value={addUnit}
-                  className="x3d-num-input mono"
+                  className="x3d-num-input x3d-unit-input mono"
                   onChange={(e) => setAddUnit(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") onAddUnit();
+                  }}
                 />
               </label>
               {addKind !== "ablate" ? (
-                <label className="x3d-mini grow">
+                <label className="x3d-mini">
                   <span className="muted">{addKind === "boost" ? "×" : "="}</span>
                   <input
                     type="number"
                     step={0.25}
                     value={addParam}
-                    className="x3d-num-input mono"
+                    className="x3d-num-input compact mono"
                     onChange={(e) => setAddParam(Number(e.target.value) || 0)}
                   />
                 </label>
@@ -370,8 +453,7 @@ export function SurgeryDock() {
           />
           <div className="x3d-pad">
             {/* Quick Principal Component Doses */}
-            <div className="x3d-row x3d-row-wrap">
-              <span className="muted">quick PC</span>
+            <div className="x3d-quick-pc">
               <select
                 aria-label="Dose site"
                 className="x3d-select small mono"
@@ -438,14 +520,24 @@ export function SurgeryDock() {
                       <span className="muted">scale</span>
                       <input
                         type="range"
-                        min={-4}
-                        max={4}
+                        min={-Math.max(6, Math.ceil(Math.abs(d.scale) * 1.5))}
+                        max={Math.max(6, Math.ceil(Math.abs(d.scale) * 1.5))}
                         step={0.1}
                         value={d.scale}
                         onChange={(e) => updateDose(d.id, { scale: Number(e.target.value) })}
                       />
                       <span className="mono">{d.scale >= 0 ? `+${d.scale.toFixed(1)}` : d.scale.toFixed(1)}</span>
                     </label>
+                    <div className="x3d-dose-foot">
+                      <span className="faint mono">‖v‖ {d.norm.toFixed(2)}</span>
+                      <TextButton
+                        className="small"
+                        pressed={d.include_prompt}
+                        onPress={() => updateDose(d.id, { include_prompt: !d.include_prompt })}
+                      >
+                        {d.include_prompt ? "prompt+gen" : "gen only"}
+                      </TextButton>
+                    </div>
                   </li>
                 ))}
               </ul>
