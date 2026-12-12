@@ -145,9 +145,25 @@ export function cameraForPreset(
   return { pos: base.pos.clone(), target: t };
 }
 
-/** Normalize a set of 3D coordinates into a balanced cube of radius `scale`. */
-function normalizeBounds(points: [number, number, number][], scale = 5.4): { center: [number, number, number]; inv: number } {
+/** Normalize a set of 3D coordinates into a balanced cube of radius `scale` (robust to single-step outliers). */
+function normalizeBounds(points: [number, number, number][], scale = 5.4, robust = false): { center: [number, number, number]; inv: number } {
   if (!points.length) return { center: [0, 0, 0], inv: 1 };
+  if (robust && points.length >= 6) {
+    const xs = points.map((p) => p[0]).sort((a, b) => a - b);
+    const ys = points.map((p) => p[1]).sort((a, b) => a - b);
+    const zs = points.map((p) => p[2]).sort((a, b) => a - b);
+    const q = (arr: number[], frac: number) => arr[Math.min(arr.length - 1, Math.max(0, Math.floor(frac * (arr.length - 1))))]!;
+    const lo = 0.05;
+    const hi = 0.95;
+    const minX = q(xs, lo), maxX = q(xs, hi);
+    const minY = q(ys, lo), maxY = q(ys, hi);
+    const minZ = q(zs, lo), maxZ = q(zs, hi);
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1e-4);
+    return { center: [cx, cy, cz], inv: (scale * 1.85) / span };
+  }
   let minX = Infinity, maxX = -Infinity;
   let minY = Infinity, maxY = -Infinity;
   let minZ = Infinity, maxZ = -Infinity;
@@ -166,12 +182,16 @@ function normalizeBounds(points: [number, number, number][], scale = 5.4): { cen
   return { center: [cx, cy, cz], inv: (scale * 2) / span };
 }
 
-function mapCoord(pt: [number, number, number], bounds: { center: [number, number, number]; inv: number }, yOffset = 0): THREE.Vector3 {
-  return new THREE.Vector3(
-    (pt[0] - bounds.center[0]) * bounds.inv,
-    (pt[1] - bounds.center[1]) * bounds.inv + yOffset,
-    (pt[2] - bounds.center[2]) * bounds.inv,
-  );
+function mapCoord(pt: [number, number, number], bounds: { center: [number, number, number]; inv: number }, yOffset = 0, clampRadius?: number): THREE.Vector3 {
+  let x = (pt[0] - bounds.center[0]) * bounds.inv;
+  let y = (pt[1] - bounds.center[1]) * bounds.inv;
+  let z = (pt[2] - bounds.center[2]) * bounds.inv;
+  if (clampRadius !== undefined) {
+    x = Math.max(-clampRadius, Math.min(clampRadius, x));
+    y = Math.max(-clampRadius, Math.min(clampRadius, y));
+    z = Math.max(-clampRadius, Math.min(clampRadius, z));
+  }
+  return new THREE.Vector3(x, y + yOffset, z);
 }
 
 /** Build a glowing holographic horizontal preview lattice before the first trace has run. */
@@ -212,9 +232,9 @@ function buildStandbyScene(p: ScenePalette): BuiltScene {
 
   // Preview golden wispy residual stream flowing front-to-back
   const curve = new THREE.CatmullRomCurve3(spinePts);
-  const goldMat = makeGoldenWispMaterial(p.goldCore, p.goldWisp, 0.95, 0.55, 0, 2.0);
+  const goldMat = makeGoldenWispMaterial(p.goldCore, p.goldWisp, 0.9, 0.55, 0, 1.38);
   animatedMaterials.push(goldMat);
-  root.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 120, 0.065, 12, false), goldMat));
+  root.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 120, 0.062, 12, false), goldMat));
 
   return {
     root,
@@ -285,7 +305,7 @@ function buildHoloLattice(input: SceneBuildInput): BuiltScene {
       for (const pt of st.trajectory) allCoords.push(pt);
     }
   }
-  const bounds = normalizeBounds(allCoords, 2.55);
+  const bounds = normalizeBounds(allCoords, 2.55, true);
   const mapToPlane = (pt: [number, number, number], d: number): THREE.Vector3 => {
     const x = Math.max(-halfPane + 0.45, Math.min(halfPane - 0.45, (pt[0] - bounds.center[0]) * bounds.inv));
     const y = Math.max(-halfPane + 0.45, Math.min(halfPane - 0.45, (pt[1] - bounds.center[1]) * bounds.inv));
@@ -444,9 +464,9 @@ function buildHoloLattice(input: SceneBuildInput): BuiltScene {
 
           // Sky-blue dormant lattice -> radiant gold/coral firing neurons!
           if (frac > 0.55) {
-            tmpCol.copy(p.goldWisp).lerp(p.goldCore, (frac - 0.55) / 0.45).multiplyScalar(1.65);
+            tmpCol.copy(p.goldWisp).lerp(p.goldCore, (frac - 0.55) / 0.45).multiplyScalar(1.18);
           } else {
-            tmpCol.copy(p.holoDeep).lerp(p.holoSky, 0.35 + frac * 1.15).multiplyScalar(0.85 + frac * 0.8);
+            tmpCol.copy(p.holoDeep).lerp(p.holoSky, 0.3 + frac * 0.9).multiplyScalar(0.62 + frac * 0.42);
           }
           inst.setColorAt(i, tmpCol);
 
@@ -493,12 +513,12 @@ function buildHoloLattice(input: SceneBuildInput): BuiltScene {
         );
 
         const beaconCol = editedIv?.kind === "ablate"
-          ? p.error.clone().multiplyScalar(1.8)
+          ? p.error.clone().multiplyScalar(1.35)
           : editedIv?.kind === "boost"
-            ? p.goldCore.clone().multiplyScalar(2.0)
+            ? p.goldCore.clone().multiplyScalar(1.38)
             : editedIv?.kind === "clamp"
-              ? p.holoSky.clone().multiplyScalar(2.0)
-              : p.goldWisp.clone().lerp(p.holoSky, 0.35).multiplyScalar(1.35 + frac * 0.65);
+              ? p.holoSky.clone().multiplyScalar(1.35)
+              : p.goldWisp.clone().lerp(p.holoSky, 0.35).multiplyScalar(0.95 + frac * 0.42);
 
         const beacon = new THREE.Mesh(
           new THREE.SphereGeometry(0.08 + frac * 0.08, 12, 12),
@@ -547,26 +567,89 @@ function buildHoloLattice(input: SceneBuildInput): BuiltScene {
         }
       });
 
+      // Persistent clickable 3D surgical markers for EVERY active neuron edit on this layer
+      // (ensures ablated units remain visible and inspectable even after dropping to 0.0!)
+      const shownIds = new Set(topNeighbors.map((nh) => `${nh.target}:${nh.expert ?? "d"}:${nh.index}`));
+      const widthForMarker = report?.arch.is_moe
+        ? Math.max(1, report.arch.moe_hidden_dim)
+        : Math.max(1, report?.arch.hidden_dim ?? 256);
+      for (const iv of layerIvs) {
+        if (iv.kind !== "ablate" && iv.kind !== "boost" && iv.kind !== "clamp") continue;
+        for (const u of iv.indices.slice(0, 8)) {
+          const key = `${iv.target}:${iv.expert ?? "d"}:${u}`;
+          const alreadyDrawnIdx = topNeighbors.findIndex(
+            (nh) => nh.target === iv.target && nh.expert === iv.expert && nh.index === u,
+          );
+          let mPos: THREE.Vector3;
+          if (alreadyDrawnIdx >= 0) {
+            const angle = (alreadyDrawnIdx / Math.max(1, topNeighbors.length)) * Math.PI * 2 + layerIdx * 0.45;
+            const rad = 0.72 + (alreadyDrawnIdx % 2) * 0.48;
+            mPos = new THREE.Vector3(
+              Math.max(-halfPane + 0.35, Math.min(halfPane - 0.35, piercePt.x + Math.cos(angle) * rad)),
+              Math.max(-halfPane + 0.35, Math.min(halfPane - 0.35, piercePt.y + Math.sin(angle) * rad)),
+              z + 0.06,
+            );
+          } else {
+            const uFrac = (u % widthForMarker) / widthForMarker;
+            const mx = (uFrac - 0.5) * (paneSize - 1.1);
+            const my = (((u * 7) % 13) / 12 - 0.5) * (paneSize - 1.4);
+            mPos = new THREE.Vector3(mx, my, z + 0.06);
+          }
+          const ringCol = iv.kind === "ablate" ? p.error : iv.kind === "boost" ? p.goldCore : p.holoSky;
+          const ring = new THREE.Mesh(
+            new THREE.TorusGeometry(0.19, 0.024, 8, 24),
+            new THREE.MeshBasicMaterial({ color: ringCol.clone().multiplyScalar(1.3), toneMapped: false }),
+          );
+          ring.position.copy(mPos);
+          if (!shownIds.has(key)) {
+            setPick(
+              ring,
+              {
+                title: `L${layerIdx} Edited ${iv.target}${iv.expert !== undefined ? `.e${iv.expert}` : ""}[${u}]`,
+                subtitle: `ACTIVE SURGERY: ${iv.kind.toUpperCase()}`,
+                metrics: [
+                  { k: "edit", v: iv.kind === "boost" ? `×${iv.factor.toFixed(1)}` : iv.kind === "clamp" ? `=${iv.value.toFixed(2)}` : "=0 (ablated)" },
+                ],
+                selection: { kind: "neuron", layer: layerIdx, target: iv.target, expert: iv.expert, index: u, value: iv.kind === "ablate" ? 0 : iv.kind === "clamp" ? iv.value : 0 },
+                focusPoint: mPos.clone(),
+              },
+              pickables,
+            );
+          }
+          root.add(ring);
+        }
+      }
+
       // MoE active expert holographic pods perched along the right edge of this glass layer!
       if (report?.arch.is_moe && la.router) {
         const selMap = new Map<number, number>();
         la.router.selected.forEach((ex, idx) => selMap.set(ex, la.router!.weights[idx] ?? 0.25));
+        const forcedSet = new Set(layerIvs.filter((iv) => iv.kind === "force_experts").flatMap((iv) => iv.experts));
+        const bannedSet = new Set(layerIvs.filter((iv) => iv.kind === "ban_experts").flatMap((iv) => iv.experts));
         for (let e = 0; e < report.arch.n_experts; e++) {
           const active = selMap.has(e);
           const wt = selMap.get(e) ?? 0;
+          const isForced = forcedSet.has(e);
+          const isBanned = bannedSet.has(e);
           const ey = ((e / Math.max(1, report.arch.n_experts - 1)) - 0.5) * (paneSize - 0.8);
           const exPos = new THREE.Vector3(halfPane + 0.52, ey, z);
-          const podCol = active ? p.moe.clone().multiplyScalar(1.55) : p.holoDeep;
+          const podCol = isBanned
+            ? p.error.clone().multiplyScalar(1.3)
+            : isForced
+              ? p.goldCore.clone().multiplyScalar(1.35)
+              : active
+                ? p.moe.clone().multiplyScalar(1.18)
+                : p.holoDeep;
           const pod = new THREE.Mesh(
-            new THREE.BoxGeometry(active ? 0.22 : 0.12, active ? 0.22 : 0.12, active ? 0.22 : 0.12),
-            new THREE.MeshBasicMaterial({ color: podCol, transparent: true, opacity: active ? 0.95 : 0.3, toneMapped: false }),
+            new THREE.BoxGeometry(active || isForced ? 0.22 : 0.12, active || isForced ? 0.22 : 0.12, active || isForced ? 0.22 : 0.12),
+            new THREE.MeshBasicMaterial({ color: podCol, transparent: true, opacity: active || isForced || isBanned ? 0.94 : 0.34, toneMapped: false }),
           );
           pod.position.copy(exPos);
           setPick(
             pod,
             {
               title: `L${layerIdx} · MoE Expert E${e}`,
-              subtitle: active ? `Active gate ${(wt * 100).toFixed(1)}%` : "Inactive",
+              subtitle: isForced ? "FORCED ROUTE" : isBanned ? "BANNED ROUTE" : active ? `Active gate ${(wt * 100).toFixed(1)}%` : "Inactive",
               metrics: [{ k: "gate", v: wt.toFixed(4) }],
               selection: { kind: "expert", layer: layerIdx, expert: e, weight: wt, selected: active, logit: la.router.logits[e] },
               focusPoint: exPos.clone(),
@@ -583,7 +666,7 @@ function buildHoloLattice(input: SceneBuildInput): BuiltScene {
             root.add(
               new THREE.Line(
                 new THREE.BufferGeometry().setFromPoints(eCurve.getPoints(14)),
-                new THREE.LineBasicMaterial({ color: p.moe, transparent: true, opacity: 0.28 + wt * 0.55, blending: THREE.AdditiveBlending }),
+                new THREE.LineBasicMaterial({ color: isForced ? p.goldWisp : p.moe, transparent: true, opacity: 0.22 + wt * 0.42, blending: THREE.AdditiveBlending }),
               ),
             );
           }
@@ -616,16 +699,16 @@ function buildHoloLattice(input: SceneBuildInput): BuiltScene {
   const mainCurve = new THREE.CatmullRomCurve3(streamPts);
 
   // 3a. Molten golden core filament
-  const coreMat = makeGoldenWispMaterial(p.goldCore, p.goldWisp, 0.98, 0.55, 0.0, 2.25);
+  const coreMat = makeGoldenWispMaterial(p.goldCore, p.goldWisp, 0.94, 0.55, 0.0, 1.48);
   animatedMaterials.push(coreMat);
   progressMaterials.push(coreMat);
-  root.add(new THREE.Mesh(new THREE.TubeGeometry(mainCurve, nDepths * 20, 0.068, 14, false), coreMat));
+  root.add(new THREE.Mesh(new THREE.TubeGeometry(mainCurve, nDepths * 20, 0.064, 14, false), coreMat));
 
   // 3b. Three gossamer braided golden wispy outer ribbons
   const wispConfigs = [
-    { amp: 0.19, freq: 3.2, phase: 0.0, rad: 0.028, op: 0.58, hdr: 1.75 },
-    { amp: 0.27, freq: 2.4, phase: 2.1, rad: 0.022, op: 0.44, hdr: 1.55 },
-    { amp: 0.34, freq: 1.8, phase: 4.2, rad: 0.018, op: 0.34, hdr: 1.35 },
+    { amp: 0.19, freq: 3.2, phase: 0.0, rad: 0.025, op: 0.44, hdr: 1.18 },
+    { amp: 0.27, freq: 2.4, phase: 2.1, rad: 0.019, op: 0.32, hdr: 1.04 },
+    { amp: 0.34, freq: 1.8, phase: 4.2, rad: 0.015, op: 0.24, hdr: 0.92 },
   ];
   for (const wc of wispConfigs) {
     const sampleCount = Math.max(48, nDepths * 12);
@@ -685,29 +768,48 @@ function buildHoloLattice(input: SceneBuildInput): BuiltScene {
   // 3d. Luminous Golden Comet Head (glides smoothly along `mainCurve` at 60fps in Viewport3D!)
   const comet = new THREE.Group();
   const cometCore = new THREE.Mesh(
-    new THREE.SphereGeometry(0.16, 18, 18),
-    new THREE.MeshBasicMaterial({ color: p.goldCore.clone().multiplyScalar(2.6), toneMapped: false }),
+    new THREE.SphereGeometry(0.14, 18, 18),
+    new THREE.MeshBasicMaterial({ color: p.goldCore.clone().multiplyScalar(1.55), toneMapped: false }),
   );
   const cometRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.32, 0.022, 10, 32),
-    new THREE.MeshBasicMaterial({ color: p.goldWisp.clone().multiplyScalar(2.1), transparent: true, opacity: 0.85, toneMapped: false }),
+    new THREE.TorusGeometry(0.28, 0.018, 10, 32),
+    new THREE.MeshBasicMaterial({ color: p.goldWisp.clone().multiplyScalar(1.35), transparent: true, opacity: 0.85, toneMapped: false }),
   );
   comet.add(cometCore, cometRing);
   comet.position.copy(streamPts[streamPts.length - 1] ?? new THREE.Vector3());
   root.add(comet);
 
-  // 4. ALTERNATE STREAM PATHS (Baseline Ghost, Pinned Run B Comparison Overlay, & Neighboring Token Trails!)
-  if (showAlternates && report) {
+  // 3e. Active Steering Vector Dose arrows rendered directly at their dosed glass pane!
+  if (report) {
+    for (const dv of report.dose_vectors) {
+      const matchDepth = report.depths.findIndex((dn) => dn === dv.site);
+      const origin = (matchDepth >= 0 && streamPts[matchDepth]) ? streamPts[matchDepth]! : streamPts[Math.floor(nDepths / 2)] ?? new THREE.Vector3();
+      const vec = new THREE.Vector3(dv.dir[0] * dv.scale * bounds.inv, dv.dir[1] * dv.scale * bounds.inv, 0);
+      const len = Math.max(0.75, Math.min(2.6, vec.length()));
+      if (vec.lengthSq() > 1e-8) {
+        const dir = vec.clone().normalize();
+        root.add(new THREE.ArrowHelper(dir, origin, len, p.busy.getHex(), 0.28, 0.15));
+        if (showLabels) {
+          const sp = makeTextSprite(`${dv.label} (${dv.scale >= 0 ? "+" : ""}${dv.scale.toFixed(1)})`, p.busy, p.raised, 0.32, true);
+          sp.position.copy(origin).addScaledVector(dir, len + 0.36);
+          root.add(sp);
+        }
+      }
+    }
+  }
+
+  // 4. COMPARISON OVERLAY, BASELINE DIFF GHOST, & ALTERNATE STREAM PATHS (each independently toggleable!)
+  if (report) {
     // 4a. Pinned Run B comparison stream (vivid violet-cyan wispy twin + layer divergence rungs!)
     if (compareReport && compareReport.steps.length > 0) {
       const cmpStep = compareReport.steps[Math.min(step, compareReport.steps.length - 1)]!;
       const cmpPts = cmpStep.trajectory.slice(0, nDepths).map((pt, d) => mapToPlane(pt, d));
       if (cmpPts.length >= 2) {
         const cmpCurve = new THREE.CatmullRomCurve3(cmpPts);
-        const cmpMat = makeGoldenWispMaterial(p.focus, p.moe, 0.85, 0.45, 1.3, 1.8);
+        const cmpMat = makeGoldenWispMaterial(p.focus, p.moe, 0.82, 0.45, 1.3, 1.25);
         animatedMaterials.push(cmpMat);
         progressMaterials.push(cmpMat);
-        root.add(new THREE.Mesh(new THREE.TubeGeometry(cmpCurve, nDepths * 16, 0.048, 10, false), cmpMat));
+        root.add(new THREE.Mesh(new THREE.TubeGeometry(cmpCurve, nDepths * 16, 0.044, 10, false), cmpMat));
 
         // Divergence bridge rungs between Run A (gold) and Run B (violet-cyan)
         for (let d = 0; d < Math.min(streamPts.length, cmpPts.length); d++) {
@@ -729,27 +831,29 @@ function buildHoloLattice(input: SceneBuildInput): BuiltScene {
       const basePts = curStep.base_trajectory.slice(0, nDepths).map((pt, d) => mapToPlane(pt, d));
       if (basePts.length >= 2) {
         const baseCurve = new THREE.CatmullRomCurve3(basePts);
-        const baseMat = makeFlowTubeMaterial(p.holoSky, p.text, 0.48, 0.5, 0.8, true);
+        const baseMat = makeFlowTubeMaterial(p.holoSky, p.text, 0.42, 0.5, 0.8, true);
         animatedMaterials.push(baseMat);
-        root.add(new THREE.Mesh(new THREE.TubeGeometry(baseCurve, nDepths * 14, 0.032, 8, false), baseMat));
+        root.add(new THREE.Mesh(new THREE.TubeGeometry(baseCurve, nDepths * 14, 0.03, 8, false), baseMat));
       }
     }
 
     // 4c. Neighboring / alternate sequence token paths weaving subtly through the same horizontal lattice
-    const activeIdx = Math.min(step, report.steps.length - 1);
-    const fromStep = Math.max(0, activeIdx - 5);
-    for (let si = fromStep; si < activeIdx; si++) {
-      const altSt = report.steps[si];
-      if (!altSt || altSt.trajectory.length < 2) continue;
-      const altPts = altSt.trajectory.slice(0, nDepths).map((pt, d) => mapToPlane(pt, d));
-      const altCurve = new THREE.CatmullRomCurve3(altPts);
-      const fade = 0.12 + 0.18 * ((si - fromStep + 1) / Math.max(1, activeIdx - fromStep));
-      root.add(
-        new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints(altCurve.getPoints(nDepths * 8)),
-          new THREE.LineBasicMaterial({ color: p.holoSky, transparent: true, opacity: fade, blending: THREE.AdditiveBlending }),
-        ),
-      );
+    if (showAlternates) {
+      const activeIdx = Math.min(step, report.steps.length - 1);
+      const fromStep = Math.max(0, activeIdx - 5);
+      for (let si = fromStep; si < activeIdx; si++) {
+        const altSt = report.steps[si];
+        if (!altSt || altSt.trajectory.length < 2) continue;
+        const altPts = altSt.trajectory.slice(0, nDepths).map((pt, d) => mapToPlane(pt, d));
+        const altCurve = new THREE.CatmullRomCurve3(altPts);
+        const fade = 0.12 + 0.18 * ((si - fromStep + 1) / Math.max(1, activeIdx - fromStep));
+        root.add(
+          new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(altCurve.getPoints(nDepths * 8)),
+            new THREE.LineBasicMaterial({ color: p.holoSky, transparent: true, opacity: fade, blending: THREE.AdditiveBlending }),
+          ),
+        );
+      }
     }
   }
 
@@ -759,7 +863,7 @@ function buildHoloLattice(input: SceneBuildInput): BuiltScene {
   preds.forEach((pr, idx) => {
     const py = (2 - idx) * 0.92;
     const barLen = 0.35 + pr.prob * 2.8;
-    const col = idx === 0 ? p.goldCore.clone().multiplyScalar(2.0) : p.holoSky.clone().multiplyScalar(1.4);
+    const col = idx === 0 ? p.goldCore.clone().multiplyScalar(1.32) : p.holoSky.clone().multiplyScalar(1.05);
     const bar = new THREE.Mesh(
       new THREE.BoxGeometry(barLen, 0.24, 0.12),
       new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.9, toneMapped: false }),
@@ -842,9 +946,9 @@ function buildCathedral(input: SceneBuildInput): BuiltScene {
     spinePts.push(new THREE.Vector3(0, baseY + d * floorGap, 0));
   }
   const spineCurve = new THREE.CatmullRomCurve3(spinePts);
-  const spineMat = makeFlowTubeMaterial(p.accent, p.focus, 0.88, 1.35, 0, !p.light);
+  const spineMat = makeFlowTubeMaterial(p.accent, p.focus, 0.62, 1.35, 0, false);
   animatedMaterials.push(spineMat);
-  const spineMesh = new THREE.Mesh(new THREE.TubeGeometry(spineCurve, nLayers * 8, 0.14, 16, false), spineMat);
+  const spineMesh = new THREE.Mesh(new THREE.TubeGeometry(spineCurve, nLayers * 8, 0.12, 16, false), spineMat);
   root.add(spineMesh);
 
   // Embed floor disc (depth 0)
@@ -1062,9 +1166,9 @@ function buildCathedral(input: SceneBuildInput): BuiltScene {
         if (active && !dimmed) {
           const mid = new THREE.Vector3(ex * 0.52, y + 0.45, ez * 0.52);
           const curve = new THREE.QuadraticBezierCurve3(new THREE.Vector3(0, y + 0.05, 0), mid, new THREE.Vector3(ex, y + 0.24, ez));
-          const tubeMat = makeFlowTubeMaterial(isForced ? p.busy : p.moe, p.focus, 0.35 + Math.min(0.6, weight * 1.2), 1.8, e * 0.21, !p.light);
+          const tubeMat = makeFlowTubeMaterial(isForced ? p.busy : p.moe, p.focus, 0.28 + Math.min(0.45, weight * 0.9), 1.8, e * 0.21, false);
           animatedMaterials.push(tubeMat);
-          root.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 16, 0.02 + weight * 0.05, 8, false), tubeMat));
+          root.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 16, 0.02 + weight * 0.045, 8, false), tubeMat));
         }
 
         // Banned strike ring
@@ -1239,13 +1343,13 @@ function buildStream(input: SceneBuildInput): BuiltScene {
   const pickables: THREE.Object3D[] = [];
   const instanceMeta = new Map<THREE.InstancedMesh, PickMeta[]>();
 
-  // Gather all 3D trajectory points to compute clean framing bounds
+  // Gather all 3D trajectory points to compute clean outlier-resistant framing bounds
   const allPts: [number, number, number][] = [];
   for (const st of report.steps) {
     for (const pt of st.trajectory) allPts.push(pt);
     if (st.base_trajectory) for (const pt of st.base_trajectory) allPts.push(pt);
   }
-  const bounds = normalizeBounds(allPts, 5.2);
+  const bounds = normalizeBounds(allPts, 5.1, true);
   const yLift = 5.4;
   root.add(makeGridFloor(p, 28, -0.02));
 
@@ -1281,14 +1385,14 @@ function buildStream(input: SceneBuildInput): BuiltScene {
     const isActive = idx === activeIdx;
     const isPast = idx < activeIdx;
     if (!isActive && !isPast && idx > activeIdx + 2) return;
-    const sliced = st.trajectory.slice(0, maxDepth + 1).map((pt) => mapCoord(pt, bounds, yLift));
+    const sliced = st.trajectory.slice(0, maxDepth + 1).map((pt) => mapCoord(pt, bounds, yLift, 5.3));
     if (sliced.length < 2) return;
 
     const curve = new THREE.CatmullRomCurve3(sliced);
     if (isActive) {
-      const mat = makeFlowTubeMaterial(st.diverged ? p.warn : p.accent, p.focus, 0.94, 1.45, 0, !p.light);
+      const mat = makeGoldenWispMaterial(p.goldCore, st.diverged ? p.warn : p.goldWisp, 0.9, 0.65, 0, 1.32);
       animatedMaterials.push(mat);
-      root.add(new THREE.Mesh(new THREE.TubeGeometry(curve, sliced.length * 10, 0.11, 14, false), mat));
+      root.add(new THREE.Mesh(new THREE.TubeGeometry(curve, sliced.length * 10, 0.085, 14, false), mat));
     } else {
       const lineGeo = new THREE.BufferGeometry().setFromPoints(curve.getPoints(sliced.length * 5));
       const lineMat = new THREE.LineBasicMaterial({
@@ -1302,9 +1406,9 @@ function buildStream(input: SceneBuildInput): BuiltScene {
 
   // Active step: clickable depth nodes, baseline ghost trajectory, and displacement arrows!
   const cur = report.steps[activeIdx]!;
-  const curPts = cur.trajectory.slice(0, maxDepth + 1).map((pt) => mapCoord(pt, bounds, yLift));
+  const curPts = cur.trajectory.slice(0, maxDepth + 1).map((pt) => mapCoord(pt, bounds, yLift, 5.3));
   const basePts = showGhost && report.compare_base && cur.base_trajectory?.length
-    ? cur.base_trajectory.slice(0, maxDepth + 1).map((pt) => mapCoord(pt, bounds, yLift))
+    ? cur.base_trajectory.slice(0, maxDepth + 1).map((pt) => mapCoord(pt, bounds, yLift, 5.3))
     : null;
 
   if (basePts && basePts.length >= 2) {
@@ -1716,9 +1820,9 @@ function buildCascade(input: SceneBuildInput): BuiltScene {
         new THREE.Vector3(qx, y, z),
       );
       const hCol = categoryColor(p, edge.head);
-      const tubeMat = makeFlowTubeMaterial(hCol, p.focus, 0.28 + edge.weight * 0.68, 1.6, edge.head * 0.19 + l * 0.11, !p.light);
+      const tubeMat = makeFlowTubeMaterial(hCol, p.focus, 0.24 + edge.weight * 0.46, 1.4, edge.head * 0.19 + l * 0.11, false);
       animatedMaterials.push(tubeMat);
-      const radius = 0.015 + edge.weight * 0.055;
+      const radius = 0.013 + edge.weight * 0.042;
       const arcMesh = new THREE.Mesh(new THREE.TubeGeometry(curve, 18, radius, 6, false), tubeMat);
       const fromTok = report.steps[edge.from];
       setPick(
@@ -1799,14 +1903,17 @@ function buildGalaxy(input: SceneBuildInput): BuiltScene {
       }))
     : (report?.cloud ?? []);
 
-  const allCoords: [number, number, number][] = rawPoints.map((pt) => pt.pos);
+  // Normalize the starfield cloud by its own robust bounds so embedding stars fill the 3D galaxy
+  // instead of collapsing into a tiny cluster next to high-norm final_norm residual vectors!
+  const cloudBounds = normalizeBounds(rawPoints.map((pt) => pt.pos), 5.6, true);
+  const trajTips: [number, number, number][] = [];
   if (!externalCloud && report) {
     for (const st of report.steps) {
       const last = st.trajectory[st.trajectory.length - 1];
-      if (last) allCoords.push(last);
+      if (last) trajTips.push(last);
     }
   }
-  const bounds = normalizeBounds(allCoords, 5.6);
+  const trajBounds = trajTips.length >= 2 ? normalizeBounds(trajTips, 4.2, true) : cloudBounds;
 
   // Build glowing shader starfield
   const classes = [...new Set(rawPoints.map((pt) => pt.class))].sort();
@@ -1829,7 +1936,7 @@ function buildGalaxy(input: SceneBuildInput): BuiltScene {
   const posByToken = new Map<number, THREE.Vector3>();
 
   visible.forEach((pt, i) => {
-    const v = mapCoord(pt.pos, bounds, yLift);
+    const v = mapCoord(pt.pos, cloudBounds, yLift, 6.0);
     posByToken.set(pt.token, v);
     positions[i * 3] = v.x;
     positions[i * 3 + 1] = v.y;
@@ -1844,8 +1951,8 @@ function buildGalaxy(input: SceneBuildInput): BuiltScene {
     colors[i * 3] = col.r;
     colors[i * 3 + 1] = col.g;
     colors[i * 3 + 2] = col.b;
-    sizes[i] = isOrigin ? 2.4 : isNeighbor ? 1.85 : 1.0 + Math.min(0.6, pt.norm * 0.04);
-    alphas[i] = isOrigin || isNeighbor ? 1.0 : 0.84;
+    sizes[i] = isOrigin ? 2.1 : isNeighbor ? 1.65 : 0.95 + Math.min(0.45, pt.norm * 0.04);
+    alphas[i] = isOrigin || isNeighbor ? 0.96 : 0.72;
 
     if (i < pickCount) {
       dummy.position.copy(v);
@@ -1886,7 +1993,7 @@ function buildGalaxy(input: SceneBuildInput): BuiltScene {
     const originPos = posByToken.get(neighborOrigin);
     if (originPos) {
       for (const nb of neighbors) {
-        const targetPos = posByToken.get(nb.token) ?? (nb.pos ? mapCoord(nb.pos, bounds, yLift) : undefined);
+        const targetPos = posByToken.get(nb.token) ?? (nb.pos ? mapCoord(nb.pos, cloudBounds, yLift, 6.0) : undefined);
         if (!targetPos) continue;
         const lineGeo = new THREE.BufferGeometry().setFromPoints([originPos, targetPos]);
         root.add(
@@ -1909,19 +2016,19 @@ function buildGalaxy(input: SceneBuildInput): BuiltScene {
     const activeIdx = Math.min(step, report.steps.length - 1);
     const cometPts = report.steps.slice(0, activeIdx + 1).map((st) => {
       const tip = st.trajectory[st.trajectory.length - 1] ?? st.trajectory[0] ?? [0, 0, 0];
-      return mapCoord(tip, bounds, yLift);
+      return mapCoord(tip, trajBounds, yLift, 4.8);
     });
     if (cometPts.length >= 2) {
       const cCurve = new THREE.CatmullRomCurve3(cometPts);
-      const cMat = makeFlowTubeMaterial(p.accent, p.focus, 0.88, 1.3, 0, !p.light);
+      const cMat = makeFlowTubeMaterial(p.goldWisp, p.goldCore, 0.62, 1.1, 0, false);
       animatedMaterials.push(cMat);
-      root.add(new THREE.Mesh(new THREE.TubeGeometry(cCurve, cometPts.length * 8, 0.08, 10, false), cMat));
+      root.add(new THREE.Mesh(new THREE.TubeGeometry(cCurve, cometPts.length * 8, 0.042, 10, false), cMat));
     }
     const headPos = cometPts[cometPts.length - 1];
     if (headPos) {
       const head = new THREE.Mesh(
-        new THREE.SphereGeometry(0.22, 18, 18),
-        new THREE.MeshStandardMaterial({ color: p.focus, emissive: p.focus, emissiveIntensity: 0.95 }),
+        new THREE.SphereGeometry(0.18, 18, 18),
+        new THREE.MeshStandardMaterial({ color: p.goldCore, emissive: p.goldWisp, emissiveIntensity: 0.72 }),
       );
       head.position.copy(headPos);
       root.add(head);
@@ -1935,7 +2042,7 @@ function buildGalaxy(input: SceneBuildInput): BuiltScene {
 
     // Active Steering Vector Dose arrows floating inside the Latent Galaxy!
     for (const dv of report.dose_vectors) {
-      const vec = new THREE.Vector3(dv.dir[0] * dv.scale * bounds.inv, dv.dir[1] * dv.scale * bounds.inv, dv.dir[2] * dv.scale * bounds.inv);
+      const vec = new THREE.Vector3(dv.dir[0] * dv.scale * trajBounds.inv, dv.dir[1] * dv.scale * trajBounds.inv, dv.dir[2] * dv.scale * trajBounds.inv);
       const len = Math.max(0.9, Math.min(5.2, vec.length()));
       if (vec.lengthSq() > 1e-8) {
         const origin = new THREE.Vector3(0, yLift, 0);

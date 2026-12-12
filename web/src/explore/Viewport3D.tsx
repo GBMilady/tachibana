@@ -103,11 +103,11 @@ export function Viewport3D() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     renderer.setPixelRatio(dpr);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 1.0;
 
     const scene = new THREE.Scene();
     scene.background = palette.surface.clone();
-    scene.fog = new THREE.FogExp2(palette.surface.getHex(), 0.015);
+    scene.fog = new THREE.FogExp2(palette.surface.getHex(), 0.012);
 
     const rect = host.getBoundingClientRect();
     const w = Math.max(1, Math.floor(rect.width));
@@ -124,8 +124,8 @@ export function Viewport3D() {
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(w, h),
       explore.get().bloomStrength,
+      0.42,
       0.78,
-      0.16,
     );
     const outputPass = new OutputPass();
     composer.addPass(renderPass);
@@ -208,13 +208,29 @@ export function Viewport3D() {
       pointer.y = -((clientY - r.top) / r.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(built.pickables, false);
-      const hit = hits[0];
-      if (!hit) return null;
-      if (hit.object instanceof THREE.InstancedMesh && hit.instanceId !== undefined) {
-        const list = built.instanceMeta.get(hit.object);
-        return list?.[hit.instanceId] ?? null;
+      if (!hits.length) return null;
+
+      const metaOf = (h: THREE.Intersection): PickMeta | null => {
+        if (h.object instanceof THREE.InstancedMesh && h.instanceId !== undefined) {
+          return built.instanceMeta.get(h.object)?.[h.instanceId] ?? null;
+        }
+        return (h.object.userData.pick as PickMeta | undefined) ?? null;
+      };
+
+      // Prefer fine-grained interactive targets (neurons, experts, heads, tokens, cloud stars)
+      // over broad holographic glass layer panes when they lie near the same depth!
+      const firstDist = hits[0]!.distance;
+      let fallbackLayer: PickMeta | null = null;
+      for (const h of hits) {
+        const m = metaOf(h);
+        if (!m) continue;
+        if (m.selection.kind !== "layer") {
+          if (h.distance <= firstDist + 0.65) return m;
+        } else if (!fallbackLayer) {
+          fallbackLayer = m;
+        }
       }
-      return (hit.object.userData.pick as PickMeta | undefined) ?? null;
+      return fallbackLayer ?? metaOf(hits[0]!);
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -274,10 +290,11 @@ export function Viewport3D() {
         state.built.dispose();
         state.built = null;
       }
+      const cmpA = resolveCompareRef(cur, cur.compareA);
       const cmpB = resolveCompareRef(cur, cur.compareB);
       const next = buildObservatoryScene({
         mode: cur.mode,
-        report: cur.report,
+        report: cmpA?.report ?? cur.report,
         compareReport: cmpB?.report ?? null,
         liveFrames: cur.liveFrames,
         step: cur.step,
@@ -313,12 +330,13 @@ export function Viewport3D() {
     const desiredCam = new THREE.Vector3();
     const desiredLook = new THREE.Vector3();
 
-    const clock = new THREE.Clock();
+    const timer = new THREE.Timer();
     let raf = 0;
     const tick = () => {
       raf = requestAnimationFrame(tick);
-      const dt = Math.min(0.05, clock.getDelta());
-      const elapsed = clock.elapsedTime;
+      timer.update();
+      const dt = Math.min(0.05, timer.getDelta());
+      const elapsed = timer.getElapsed();
       const cur = explore.get();
       const built = state.built;
 
@@ -368,10 +386,10 @@ export function Viewport3D() {
             // Cinematic 3rd-person shoulder cam behind & slightly above-right of the golden residual stream!
             desiredCam
               .copy(headPos)
-              .addScaledVector(tangent, -3.95)
-              .addScaledVector(upVec, 1.18)
-              .addScaledVector(rightVec, 0.82);
-            desiredLook.copy(headPos).addScaledVector(tangent, 4.4);
+              .addScaledVector(tangent, -4.25)
+              .addScaledVector(upVec, 1.32)
+              .addScaledVector(rightVec, 0.92);
+            desiredLook.copy(headPos).addScaledVector(tangent, 5.0);
             const alpha = 1 - Math.exp(-4.5 * dt);
             camera.position.lerp(desiredCam, alpha);
             controls.target.lerp(desiredLook, alpha);
@@ -413,7 +431,9 @@ export function Viewport3D() {
   }, []);
 
   // 2. Rebuild 3D geometry cleanly whenever relevant scene state changes
+  const cmpAResolved = resolveCompareRef(s, s.compareA);
   const cmpBResolved = resolveCompareRef(s, s.compareB);
+  const primaryReport = cmpAResolved?.report ?? s.report;
   const cmpBReport = cmpBResolved?.report ?? null;
 
   useEffect(() => {
@@ -426,7 +446,7 @@ export function Viewport3D() {
     }
     const next = buildObservatoryScene({
       mode: s.mode,
-      report: s.report,
+      report: primaryReport,
       compareReport: cmpBReport,
       liveFrames: s.liveFrames,
       step: s.step,
@@ -448,13 +468,13 @@ export function Viewport3D() {
     st.scene.add(next.root);
     if (st.lastMode !== s.mode) {
       st.lastMode = s.mode;
-      if (!s.followCam) {
+      if (!explore.get().followCam) {
         st.flyTo = { pos: next.defaultCamera.pos.clone(), target: next.defaultCamera.target.clone(), t: 0 };
       }
     }
   }, [
     s.mode,
-    s.report,
+    primaryReport,
     cmpBReport,
     s.liveFrames,
     s.step,
@@ -469,7 +489,6 @@ export function Viewport3D() {
     s.externalCloud,
     s.neighbors,
     s.neighborOrigin,
-    s.followCam,
   ]);
 
   // 3. Respond to explicit camera preset triggers
@@ -569,51 +588,51 @@ export function Viewport3D() {
             <input
               type="range"
               min="0"
-              max="2.5"
+              max="1.8"
               step="0.05"
               value={s.bloomStrength}
               onChange={(e) => patchExplore({ bloomStrength: Number(e.target.value) })}
             />
           </label>
         </div>
+
+        {/* Mode-specific secondary HUD controls flow cleanly inside HUD stack (never overlapping camera bar!) */}
+        {s.mode === "cascade" ? (
+          <div className="x3d-subhud">
+            <label className="x3d-range-label">
+              <span className="muted">arc threshold</span>
+              <input
+                type="range"
+                min="0.04"
+                max="0.50"
+                step="0.02"
+                value={s.attnThreshold}
+                onChange={(e) => patchExplore({ attnThreshold: Number(e.target.value) })}
+              />
+              <span className="mono">{(s.attnThreshold * 100).toFixed(0)}%</span>
+            </label>
+          </div>
+        ) : null}
+
+        {s.mode === "galaxy" && classes.length > 0 ? (
+          <div className="x3d-subhud">
+            <span className="muted">{s.externalCloud ? s.externalCloud.title : "embed cloud"}</span>
+            <TextButton className="small" pressed={s.classFilter === null} onPress={() => patchExplore({ classFilter: null })}>
+              all
+            </TextButton>
+            {classes.map((c) => (
+              <TextButton key={c} className="small" pressed={s.classFilter === c} onPress={() => patchExplore({ classFilter: s.classFilter === c ? null : c })}>
+                {c}
+              </TextButton>
+            ))}
+            {s.externalCloud ? (
+              <TextButton className="small" onPress={() => patchExplore({ externalCloud: null })}>
+                back to live model
+              </TextButton>
+            ) : null}
+          </div>
+        ) : null}
       </div>
-
-      {/* Mode-specific secondary HUD controls (Cascade threshold / Galaxy class filters) */}
-      {s.mode === "cascade" ? (
-        <div className="x3d-subhud">
-          <label className="x3d-range-label">
-            <span className="muted">arc threshold</span>
-            <input
-              type="range"
-              min="0.04"
-              max="0.50"
-              step="0.02"
-              value={s.attnThreshold}
-              onChange={(e) => patchExplore({ attnThreshold: Number(e.target.value) })}
-            />
-            <span className="mono">{(s.attnThreshold * 100).toFixed(0)}%</span>
-          </label>
-        </div>
-      ) : null}
-
-      {s.mode === "galaxy" && classes.length > 0 ? (
-        <div className="x3d-subhud">
-          <span className="muted">{s.externalCloud ? s.externalCloud.title : "embed cloud"}</span>
-          <TextButton className="small" pressed={s.classFilter === null} onPress={() => patchExplore({ classFilter: null })}>
-            all
-          </TextButton>
-          {classes.map((c) => (
-            <TextButton key={c} className="small" pressed={s.classFilter === c} onPress={() => patchExplore({ classFilter: s.classFilter === c ? null : c })}>
-              {c}
-            </TextButton>
-          ))}
-          {s.externalCloud ? (
-            <TextButton className="small" onPress={() => patchExplore({ externalCloud: null })}>
-              back to live model
-            </TextButton>
-          ) : null}
-        </div>
-      ) : null}
 
       {/* Bottom-left live telemetry & 3rd-person vector coordinates HUD badge */}
       <div className="x3d-hud-meta">

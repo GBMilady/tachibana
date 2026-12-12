@@ -228,6 +228,18 @@ export interface DoseSweepRow {
   sample: string;
 }
 
+export interface DiscoveredNeuron {
+  site: string;
+  layer: number;
+  target: "ffn" | "anchor" | "shared";
+  expert?: number;
+  index: number;
+  selectivity?: number;
+  mean_in?: number;
+  mean_out?: number;
+  max: number;
+}
+
 export type SelectionTarget =
   | { kind: "layer"; layer: number; depthIndex: number }
   | { kind: "neuron"; layer: number; target: "ffn" | "anchor" | "shared"; expert?: number; index: number; value: number; baseValue?: number }

@@ -5,7 +5,7 @@
 import { useEffect } from "react";
 import { isTextBox } from "../actions/focus";
 import { loadPresets } from "../store/runs";
-import { useStore } from "../store/store";
+import { useStore, webTabRunner } from "../store/store";
 import "../styles/views-explore.css";
 import { ensureExploreModel, explore, followExplore, patchExplore, runFlow, stopFlow, triggerCameraPreset } from "./store";
 import { SurgeryDock } from "./SurgeryDock";
@@ -31,6 +31,22 @@ export default function Explorer() {
     ensureExploreModel();
     void loadPresets();
   }, []);
+
+  const hasReport = !!s.report;
+
+  // Wire top menubar Run button to Observatory trace execution while this tab is active
+  useEffect(() => {
+    webTabRunner.set({
+      running: s.running,
+      label: s.editsDirty && hasReport ? "Re-trace" : "Run Trace",
+      stopLabel: "Stop",
+      run: () => void runFlow(),
+      stop: stopFlow,
+    });
+    return () => {
+      webTabRunner.set(null);
+    };
+  }, [s.running, s.editsDirty, hasReport]);
 
   // Observatory keyboard shortcuts (ignored while typing inside an input/textarea)
   useEffect(() => {
