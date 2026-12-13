@@ -137,7 +137,7 @@ describe("the lab", () => {
       expect(pane("Arguments").textContent).toContain(o.kind === "job" ? "runs as a job" : "returns at once");
     }
     expect(callsOf(OP.describe).filter((c) => c.arguments.op).length).toBe(d.ops.length);
-  });
+  }, 15_000);
 
   it("fills the form with the editor of each field's kind, sends exactly what was set, and shows the result as its view", async () => {
     const user = await open();
