@@ -59,6 +59,28 @@ pub fn model_json(e: &Entry) -> Value {
     if let Some(r) = reason {
         support["reason"] = json!(r);
     }
+    let ql = quant_line(e);
+    let precision = e.precision();
+    let quant_scheme = if !ql.is_empty() {
+        ql.clone()
+    } else if precision.as_ref().map(|p| p.native_quant == "n64").unwrap_or(false) {
+        "QAT-int".to_string()
+    } else {
+        "FP32".to_string()
+    };
+    let target_label = e
+        .target_label
+        .as_deref()
+        .unwrap_or(if e.n64_tps.is_some() || e.rdram_mb.is_some() { "Target" } else { "Host" });
+    let memory_unit = e.memory_unit.as_deref().unwrap_or("MB");
+    let target_profile = json!({
+        "target_label": target_label,
+        "host_label": "Host",
+        "memory_unit": memory_unit,
+        "est_tok_s": e.n64_tps,
+        "memory_mb": e.rdram_mb,
+        "quant_scheme": quant_scheme,
+    });
     json!({
         "id": e.id,
         "dir": e.dir.display().to_string(),
@@ -68,7 +90,7 @@ pub fn model_json(e: &Entry) -> Value {
         "arch": e.tag(),
         "tag": tag(e),
         "geometry": e.geometry(),
-        "quant_line": quant_line(e),
+        "quant_line": ql,
         "params": e.params,
         "seq_len": c.map(|c| c.seq_len),
         "is_moe": e.is_moe(),
@@ -76,11 +98,12 @@ pub fn model_json(e: &Entry) -> Value {
         "native_top_k": c.filter(|c| c.is_moe()).map(|c| c.n_experts_active),
         "n64_tps": e.n64_tps,
         "rdram_mb": e.rdram_mb,
+        "target_profile": target_profile,
         "val_ce": e.val_ce,
         "plain_lain_ce": e.plain_lain_ce,
         "notes": e.notes,
         "support": support,
-        "precision": e.precision().and_then(|p| serde_json::to_value(p).ok()).unwrap_or(Value::Null),
+        "precision": precision.and_then(|p| serde_json::to_value(p).ok()).unwrap_or(Value::Null),
     })
 }
 

@@ -487,7 +487,7 @@ a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell 
 | `cluster_node_remove` | sync | **`node`** | `node`, `removed` |
 | `cluster_dispatch` | sync | `node?`, **`op`**, `arguments?`, `timeout_s?` | `requested_node`, `node`, `op`, `result` |
 | `cluster_broadcast` | sync | **`op`**, `arguments?`, `nodes?`, `timeout_s?` | `op`, `total`, `succeeded`, `failed`, `results` |
-| `harness_run` | sync | `name?`, `goal?`, `template?`, `model?`, `prompt?`, `positive_prompts?`, `negative_prompts?`, `approval_policy?`, `budget?`, `steps?`, `wait_ms?` | `run` |
+| `harness_run` | sync | `name?`, `goal?`, `template?`, `workflow_id?`, `notebook_id?`, `model?`, `prompt?`, `positive_prompts?`, `negative_prompts?`, `approval_policy?`, `budget?`, `steps?`, `wait_ms?` | `run` |
 | `harness_status` | sync | **`run_id`**, `include_results?` | `run` |
 | `harness_list` | sync | — | `count`, `runs`, `templates` |
 | `harness_control` | sync | **`run_id`**, **`action`** | `run` |

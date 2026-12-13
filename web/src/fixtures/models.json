@@ -35,6 +35,13 @@
         "status": "ok"
       },
       "tag": "Dense",
+      "target_profile": {
+        "host_label": "Host",
+        "memory_mb": 0.5,
+        "memory_unit": "MB",
+        "quant_scheme": "sliding KV",
+        "target_label": "Target"
+      },
       "val_ce": 6.2
     },
     {
@@ -72,6 +79,13 @@
         "status": "ok"
       },
       "tag": "MoE",
+      "target_profile": {
+        "host_label": "Host",
+        "memory_mb": 0.6,
+        "memory_unit": "MB",
+        "quant_scheme": "FP32",
+        "target_label": "Target"
+      },
       "val_ce": 6.2
     }
   ],

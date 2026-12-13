@@ -120,6 +120,12 @@ pub struct PlaybookSpec {
     /// Built-in template: `"circuit_discovery"`, `"steering_calibration"`, `"cluster_eval_matrix"`.
     #[serde(default)]
     pub template: Option<String>,
+    /// Launch any saved or built-in Lab DAG workflow as an approval-gated playbook.
+    #[serde(default)]
+    pub workflow_id: Option<String>,
+    /// Launch any saved or built-in TachibanaScript notebook cell-by-cell as an approval-gated playbook.
+    #[serde(default)]
+    pub notebook_id: Option<String>,
     /// Convenience inputs used by built-in templates.
     #[serde(default)]
     pub model: Option<String>,
@@ -376,13 +382,201 @@ fn expand_template(spec: &PlaybookSpec, default_model: &str) -> Result<(String, 
         ))),
         None => {
             if spec.steps.is_empty() {
-                return Err(ops::bad("give either `template` or at least one entry in `steps`"));
+                return Err(ops::bad("give `template`, `workflow_id`, `notebook_id`, or at least one entry in `steps`"));
             }
             let name = spec.name.clone().unwrap_or_else(|| "custom-playbook".into());
             let goal = spec.goal.clone().unwrap_or_else(|| "Run a custom playbook".into());
             Ok((name, goal, spec.steps.clone()))
         }
     }
+}
+
+/// Materializes any saved or built-in Lab DAG workflow into a gated sequence of `PlaybookStep`s.
+fn expand_workflow_playbook(
+    ctx: &Ctx,
+    spec: &PlaybookSpec,
+    workflow_id: &str,
+    default_model: &str,
+) -> Result<(String, String, Vec<PlaybookStep>)> {
+    use crate::workflow::{extract_path, set_path, validate_graph, NodeKind};
+
+    let wf = ctx.workflows.load(workflow_id)?;
+    let report = validate_graph(&wf);
+    if !report.valid {
+        return Err(ops::bad(format!("workflow {workflow_id:?} is invalid: {}", report.errors.join("; "))));
+    }
+
+    let name = spec.name.clone().unwrap_or_else(|| format!("workflow:{}", wf.name));
+    let goal = spec.goal.clone().unwrap_or_else(|| {
+        if wf.description.is_empty() {
+            format!("Execute workflow `{}` under harness approval gates and budget", wf.id)
+        } else {
+            wf.description.clone()
+        }
+    });
+
+    // If the DAG contains Fanout or Branch control-flow nodes, run it via a single gated `workflow_run` step
+    let has_control_flow = wf.nodes.iter().any(|n| matches!(n.kind, NodeKind::Fanout | NodeKind::Branch));
+    if has_control_flow {
+        let mut inputs = serde_json::Map::new();
+        if let Some(m) = spec.model.as_deref().filter(|s| !s.is_empty()) {
+            inputs.insert("model".into(), json!(m));
+        }
+        if let Some(p) = spec.prompt.as_deref().filter(|s| !s.is_empty()) {
+            inputs.insert("prompt".into(), json!(p));
+        }
+        return Ok((
+            name,
+            goal,
+            vec![PlaybookStep {
+                id: format!("wf_{}", wf.id.replace('-', "_")),
+                op: "workflow_run".into(),
+                arguments: json!({"id": wf.id, "inputs": Value::Object(inputs), "wait": true}),
+                node: None,
+                approval_required: false,
+                when: None,
+                continue_on_error: false,
+            }],
+        ));
+    }
+
+    // Collect static Input node values (with spec.model / spec.prompt overrides)
+    let mut input_vals: HashMap<String, Value> = HashMap::new();
+    let model_override = spec.model.as_deref().filter(|s| !s.is_empty()).unwrap_or(default_model);
+    for n in &wf.nodes {
+        if n.kind == NodeKind::Input {
+            let mut v = if n.arguments.is_object() { n.arguments.clone() } else { json!({}) };
+            if let Some(obj) = v.as_object_mut() {
+                if obj.contains_key("model") && spec.model.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
+                    obj.insert("model".into(), json!(model_override));
+                }
+                if obj.contains_key("prompt") && spec.prompt.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
+                    obj.insert("prompt".into(), json!(spec.prompt.as_deref().unwrap_or("")));
+                }
+            }
+            input_vals.insert(n.id.clone(), v);
+        }
+    }
+
+    let node_map: HashMap<&str, &crate::workflow::GraphNode> = wf.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut steps = Vec::new();
+    for wave in &report.waves {
+        for node_id in wave {
+            let Some(node) = node_map.get(node_id.as_str()) else { continue };
+            let (op_name, mut call_args) = match node.kind {
+                NodeKind::Op => {
+                    let Some(op) = node.op.clone().filter(|s| !s.is_empty()) else { continue };
+                    (op, if node.arguments.is_object() { node.arguments.clone() } else { json!({}) })
+                }
+                NodeKind::Transform => {
+                    let mode = node.arguments.get("mode").and_then(|v| v.as_str()).unwrap_or("merge");
+                    ("data_transform".into(), json!({"mode": mode, "config": node.arguments}))
+                }
+                NodeKind::Script => (
+                    "script_run".into(),
+                    json!({"source": node.arguments.get("source").and_then(|v| v.as_str()).unwrap_or("")}),
+                ),
+                NodeKind::Input | NodeKind::Output | NodeKind::Fanout | NodeKind::Branch => continue,
+            };
+
+            // Wire incoming edges: resolve Input nodes directly, or `$steps.<from>.<path>` for upstream steps.
+            // For `Transform` nodes mapped to `data_transform`, wire targets go under `config.<to_arg>`.
+            let is_transform = node.kind == NodeKind::Transform;
+            for edge in wf.edges.iter().filter(|e| e.to_node == node.id) {
+                let dst_path = if is_transform {
+                    if edge.to_arg.is_empty() {
+                        "config.value".to_string()
+                    } else if edge.to_arg.starts_with("config.") {
+                        edge.to_arg.clone()
+                    } else {
+                        format!("config.{}", edge.to_arg)
+                    }
+                } else {
+                    edge.to_arg.clone()
+                };
+                if let Some(in_val) = input_vals.get(&edge.from_node) {
+                    if let Some(extracted) = extract_path(in_val, &edge.from_path) {
+                        set_path(&mut call_args, &dst_path, extracted);
+                    }
+                } else {
+                    let ptr = if edge.from_path.is_empty() {
+                        format!("$steps.{}.result", edge.from_node)
+                    } else {
+                        format!("$steps.{}.{}", edge.from_node, edge.from_path.trim_start_matches('/'))
+                    };
+                    set_path(&mut call_args, &dst_path, json!(ptr));
+                }
+            }
+
+            steps.push(PlaybookStep {
+                id: node.id.clone(),
+                op: op_name,
+                arguments: call_args,
+                node: node.node.clone(),
+                approval_required: false,
+                when: None,
+                continue_on_error: node.continue_on_error,
+            });
+        }
+    }
+
+    if steps.is_empty() {
+        return Err(ops::bad(format!("workflow {workflow_id:?} has no executable operation nodes")));
+    }
+    Ok((name, goal, steps))
+}
+
+/// Materializes any saved or built-in TachibanaScript notebook cell-by-cell into gated `script_run` steps.
+fn expand_notebook_playbook(
+    ctx: &Ctx,
+    spec: &PlaybookSpec,
+    notebook_id: &str,
+    run_id: &str,
+) -> Result<(String, String, Vec<PlaybookStep>)> {
+    let nb = ctx.scripts.load_notebook(notebook_id)?;
+    let name = spec.name.clone().unwrap_or_else(|| format!("notebook:{}", nb.name));
+    let goal = spec.goal.clone().unwrap_or_else(|| {
+        if nb.description.is_empty() {
+            format!("Execute notebook `{}` cell-by-cell under harness approval gates", nb.id)
+        } else {
+            nb.description.clone()
+        }
+    });
+    let kernel_id = format!("hrn-nb-{run_id}");
+    let mut vars = serde_json::Map::new();
+    if let Some(m) = spec.model.as_deref().filter(|s| !s.is_empty()) {
+        vars.insert("model".into(), json!(m));
+    }
+    if let Some(p) = spec.prompt.as_deref().filter(|s| !s.is_empty()) {
+        vars.insert("prompt".into(), json!(p));
+    }
+    let mut steps = Vec::new();
+    for (idx, cell) in nb.cells.iter().enumerate() {
+        if cell.kind != "code" || cell.source.trim().is_empty() {
+            continue;
+        }
+        let mut args = json!({
+            "source": cell.source,
+            "kernel_id": kernel_id,
+            "reset": steps.is_empty(),
+        });
+        if !vars.is_empty() {
+            args["vars"] = Value::Object(vars.clone());
+        }
+        steps.push(PlaybookStep {
+            id: if cell.id.is_empty() { format!("cell_{}", idx + 1) } else { cell.id.clone() },
+            op: "script_run".into(),
+            arguments: args,
+            node: None,
+            approval_required: false,
+            when: None,
+            continue_on_error: false,
+        });
+    }
+    if steps.is_empty() {
+        return Err(ops::bad(format!("notebook {notebook_id:?} has no executable code cells")));
+    }
+    Ok((name, goal, steps))
 }
 
 // ---- template substitution & condition evaluation ------------------------------------------
@@ -614,9 +808,15 @@ impl HarnessManager {
             .find(|e| e.runnable())
             .map(|e| e.id)
             .unwrap_or_else(|| "tiny-dense".into());
-        let (name, goal, steps) = expand_template(&spec, &default_model)?;
-
         let run_id = format!("hrn-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let (name, goal, steps) = if let Some(wf_id) = spec.workflow_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            expand_workflow_playbook(ctx, &spec, wf_id, &default_model)?
+        } else if let Some(nb_id) = spec.notebook_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            expand_notebook_playbook(ctx, &spec, nb_id, &run_id)?
+        } else {
+            expand_template(&spec, &default_model)?
+        };
+
         let view = HarnessRunView {
             run_id: run_id.clone(),
             name: name.clone(),
