@@ -7,6 +7,7 @@
 
 use crate::tensor::{bf16_to_f32, f16_to_f32, MmapRegion, TensorStorage, WeightDtype, WeightTensor};
 use anyhow::{anyhow, bail, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -15,48 +16,215 @@ const GGUF_MAGIC: &[u8; 4] = b"GGUF";
 const DEFAULT_ALIGNMENT: usize = 32;
 
 /// GGML tensor type IDs from the GGUF specification.
+///
+/// Types with pure-Rust kernels in `tachibana-core` have dedicated variants; other GGML
+/// quantizations (such as `Q5_K`, `Q3_K`, `Q2_K`, `IQ*`, `MXFP4`, `NVFP4`) are preserved
+/// as [`GgmlType::Other`] so headers and metadata of any GGUF (including Qwen4, DFlash2,
+/// and Inkling 2 Mini) can always be inspected cleanly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GgmlType {
-    F32 = 0,
-    F16 = 1,
-    Q4_0 = 2,
-    Q8_0 = 8,
-    Q4K = 12,
-    Q6K = 14,
-    BF16 = 30,
-    TQ1_0 = 34,
-    TQ2_0 = 35,
+    F32,
+    F16,
+    Q4_0,
+    Q8_0,
+    Q4K,
+    Q6K,
+    BF16,
+    TQ1_0,
+    TQ2_0,
+    Other(u32),
 }
 
 impl GgmlType {
+    /// Strict conversion accepting only tensor types with native pure-Rust kernels.
     pub fn from_u32(v: u32) -> Result<Self> {
+        match Self::from_u32_lossy(v) {
+            GgmlType::Other(other) => bail!("unsupported GGML tensor type id {other}"),
+            known => Ok(known),
+        }
+    }
+
+    /// Lossless conversion that preserves any valid GGML type ID for header inspection.
+    pub const fn from_u32_lossy(v: u32) -> Self {
         match v {
-            0 => Ok(GgmlType::F32),
-            1 => Ok(GgmlType::F16),
-            2 => Ok(GgmlType::Q4_0),
-            8 => Ok(GgmlType::Q8_0),
-            12 => Ok(GgmlType::Q4K),
-            14 => Ok(GgmlType::Q6K),
-            30 => Ok(GgmlType::BF16),
-            34 => Ok(GgmlType::TQ1_0),
-            35 => Ok(GgmlType::TQ2_0),
-            other => bail!("unsupported GGML tensor type id {other}"),
+            0 => GgmlType::F32,
+            1 => GgmlType::F16,
+            2 => GgmlType::Q4_0,
+            8 => GgmlType::Q8_0,
+            12 => GgmlType::Q4K,
+            14 => GgmlType::Q6K,
+            30 => GgmlType::BF16,
+            34 => GgmlType::TQ1_0,
+            35 => GgmlType::TQ2_0,
+            other => GgmlType::Other(other),
+        }
+    }
+
+    pub const fn raw_id(self) -> u32 {
+        match self {
+            GgmlType::F32 => 0,
+            GgmlType::F16 => 1,
+            GgmlType::Q4_0 => 2,
+            GgmlType::Q8_0 => 8,
+            GgmlType::Q4K => 12,
+            GgmlType::Q6K => 14,
+            GgmlType::BF16 => 30,
+            GgmlType::TQ1_0 => 34,
+            GgmlType::TQ2_0 => 35,
+            GgmlType::Other(id) => id,
+        }
+    }
+
+    pub fn name(self) -> String {
+        match self.raw_id() {
+            0 => "F32".into(),
+            1 => "F16".into(),
+            2 => "Q4_0".into(),
+            3 => "Q4_1".into(),
+            6 => "Q5_0".into(),
+            7 => "Q5_1".into(),
+            8 => "Q8_0".into(),
+            9 => "Q8_1".into(),
+            10 => "Q2_K".into(),
+            11 => "Q3_K".into(),
+            12 => "Q4_K".into(),
+            13 => "Q5_K".into(),
+            14 => "Q6_K".into(),
+            15 => "Q8_K".into(),
+            16 => "IQ2_XXS".into(),
+            17 => "IQ2_XS".into(),
+            18 => "IQ3_XXS".into(),
+            19 => "IQ1_S".into(),
+            20 => "IQ4_NL".into(),
+            21 => "IQ3_S".into(),
+            22 => "IQ2_S".into(),
+            23 => "IQ4_XS".into(),
+            24 => "I8".into(),
+            25 => "I16".into(),
+            26 => "I32".into(),
+            27 => "I64".into(),
+            28 => "F64".into(),
+            29 => "IQ1_M".into(),
+            30 => "BF16".into(),
+            34 => "TQ1_0".into(),
+            35 => "TQ2_0".into(),
+            39 => "MXFP4".into(),
+            other => format!("GGML_TYPE_{other}"),
+        }
+    }
+
+    /// Block `(elements_per_block, bytes_per_block)` for standard GGML types so byte sizes
+    /// can be validated even for tensor formats executed by external `llama.cpp` engines.
+    pub const fn known_block_layout(self) -> Option<(usize, usize)> {
+        match self.raw_id() {
+            0 => Some((1, 4)),      // F32
+            1 => Some((1, 2)),      // F16
+            2 => Some((32, 18)),    // Q4_0
+            3 => Some((32, 20)),    // Q4_1
+            6 => Some((32, 22)),    // Q5_0
+            7 => Some((32, 24)),    // Q5_1
+            8 => Some((32, 34)),    // Q8_0
+            9 => Some((32, 36)),    // Q8_1
+            10 => Some((256, 84)),  // Q2_K
+            11 => Some((256, 110)), // Q3_K
+            12 => Some((256, 144)), // Q4_K
+            13 => Some((256, 176)), // Q5_K
+            14 => Some((256, 210)), // Q6_K
+            15 => Some((256, 292)), // Q8_K
+            16 => Some((256, 66)),  // IQ2_XXS
+            17 => Some((256, 74)),  // IQ2_XS
+            18 => Some((256, 98)),  // IQ3_XXS
+            19 => Some((256, 50)),  // IQ1_S
+            20 => Some((32, 18)),   // IQ4_NL
+            21 => Some((256, 110)), // IQ3_S
+            22 => Some((256, 82)),  // IQ2_S
+            23 => Some((256, 136)), // IQ4_XS
+            24 => Some((1, 1)),     // I8
+            25 => Some((1, 2)),     // I16
+            26 => Some((1, 4)),     // I32
+            27 => Some((1, 8)),     // I64
+            28 => Some((1, 8)),     // F64
+            29 => Some((256, 56)),  // IQ1_M
+            30 => Some((1, 2)),     // BF16
+            34 => Some((256, 54)),  // TQ1_0
+            35 => Some((256, 66)),  // TQ2_0
+            39 => Some((32, 17)),   // MXFP4
+            _ => None,
+        }
+    }
+
+    pub const fn to_weight_dtype_opt(self) -> Option<WeightDtype> {
+        match self {
+            GgmlType::F32 => Some(WeightDtype::F32),
+            GgmlType::F16 => Some(WeightDtype::F16),
+            GgmlType::BF16 => Some(WeightDtype::BF16),
+            GgmlType::Q4_0 => Some(WeightDtype::Q4_0),
+            GgmlType::Q8_0 => Some(WeightDtype::Q8_0),
+            GgmlType::Q4K => Some(WeightDtype::Q4K),
+            GgmlType::Q6K => Some(WeightDtype::Q6K),
+            GgmlType::TQ1_0 => Some(WeightDtype::TQ1_0),
+            GgmlType::TQ2_0 => Some(WeightDtype::TQ2_0),
+            GgmlType::Other(_) => None,
         }
     }
 
     pub fn to_weight_dtype(self) -> WeightDtype {
-        match self {
-            GgmlType::F32 => WeightDtype::F32,
-            GgmlType::F16 => WeightDtype::F16,
-            GgmlType::BF16 => WeightDtype::BF16,
-            GgmlType::Q4_0 => WeightDtype::Q4_0,
-            GgmlType::Q8_0 => WeightDtype::Q8_0,
-            GgmlType::Q4K => WeightDtype::Q4K,
-            GgmlType::Q6K => WeightDtype::Q6K,
-            GgmlType::TQ1_0 => WeightDtype::TQ1_0,
-            GgmlType::TQ2_0 => WeightDtype::TQ2_0,
-        }
+        self.to_weight_dtype_opt()
+            .expect("GgmlType::to_weight_dtype called on non-native GGML type; use to_weight_dtype_opt()")
     }
+}
+
+/// High-level architecture and deployment summary extracted from a GGUF header.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GgufModelSummary {
+    pub version: u32,
+    pub architecture: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_length: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_layers: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_length: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_count_kv: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert_used_count: Option<usize>,
+    pub tensor_count: usize,
+    pub tensor_types: BTreeMap<String, usize>,
+    pub has_chat_template: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokenizer_pre: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling_temp: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling_top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampling_top_k: Option<usize>,
+    pub is_drafter: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dflash_block_size: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dflash_target_layers: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dflash_target_feature: Option<String>,
+    pub is_hybrid_ssm_qsa: bool,
+    pub is_looped_transformer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_count: Option<usize>,
+    pub native_runnable: bool,
+    pub recommended_provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_reason: Option<String>,
 }
 
 /// Typed metadata value stored in a GGUF header.
@@ -293,15 +461,27 @@ impl GgufFile {
             for _ in 0..n_dims {
                 dims.push(usize::try_from(c.u64()?).map_err(|_| anyhow!("GGUF tensor {name} dim overflow"))?);
             }
-            let ggml_type = GgmlType::from_u32(c.u32()?)?;
+            let ggml_type = GgmlType::from_u32_lossy(c.u32()?);
             let rel_offset = usize::try_from(c.u64()?).map_err(|_| anyhow!("GGUF tensor {name} offset overflow"))?;
-            let dtype = ggml_type.to_weight_dtype();
             let ne0 = dims.first().copied().unwrap_or(0);
             let mut outer = 1usize;
             for &dim in dims.iter().skip(1) {
                 outer = outer.checked_mul(dim).ok_or_else(|| anyhow!("GGUF tensor {name} shape overflow"))?;
             }
-            let byte_len = dtype.row_bytes(ne0)?.checked_mul(outer).ok_or_else(|| anyhow!("GGUF tensor {name} byte size overflow"))?;
+            let byte_len = if let Some(dtype) = ggml_type.to_weight_dtype_opt() {
+                dtype.row_bytes(ne0)?.checked_mul(outer).ok_or_else(|| anyhow!("GGUF tensor {name} byte size overflow"))?
+            } else if let Some((blk_elems, blk_bytes)) = ggml_type.known_block_layout() {
+                if ne0 % blk_elems == 0 {
+                    (ne0 / blk_elems)
+                        .checked_mul(blk_bytes)
+                        .and_then(|r| r.checked_mul(outer))
+                        .ok_or_else(|| anyhow!("GGUF tensor {name} byte size overflow"))?
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
             tensors.insert(name.clone(), GgufTensorInfo { name, dims, ggml_type, rel_offset, byte_len });
         }
 
@@ -343,10 +523,147 @@ impl GgufFile {
         self.metadata.get(key).and_then(GgufValue::as_f32)
     }
 
+    /// Extracts a structured architecture & deployment summary from this GGUF's metadata.
+    ///
+    /// Recognizes standard transformer families as well as hybrid SSM/QSA/engram models
+    /// (`qwen4exp`), block-diffusion speculative drafters (`dflash`), and looped-core MoE
+    /// models (`inkling2` / `inkling2_loop`).
+    pub fn summary(&self) -> GgufModelSummary {
+        let arch = self.arch().unwrap_or("unknown").to_string();
+        let arch_l = arch.to_ascii_lowercase();
+        let get_arch_u = |suffix: &str| -> Option<usize> {
+            self.get_u64(&format!("{arch}.{suffix}")).map(|v| v as usize)
+        };
+        let block_count = get_arch_u("block_count");
+        let is_drafter = arch_l == "dflash" || arch_l.contains("dflash");
+        let dflash_block_size = self.get_u64("dflash.block_size").map(|v| v as usize);
+        let dflash_target_layers = self
+            .metadata
+            .get("dflash.target_layers")
+            .and_then(GgufValue::as_array)
+            .map(|arr| arr.iter().filter_map(GgufValue::as_u64).map(|v| v as usize).collect())
+            .unwrap_or_default();
+        let dflash_target_feature = self.get_str("dflash.target_feature").map(String::from);
+
+        let is_hybrid_ssm_qsa = arch_l.starts_with("qwen4")
+            || self.metadata.contains_key(&format!("{arch}.ssm.state_size"))
+            || self.metadata.contains_key(&format!("{arch}.attention.indexer.top_k"))
+            || self.metadata.contains_key(&format!("{arch}.hyper_connection.count"))
+            || self.metadata.contains_key(&format!("{arch}.ple.layers"));
+
+        let loop_count = get_arch_u("loop_count")
+            .or_else(|| get_arch_u("recurrent_depth"))
+            .or_else(|| get_arch_u("loop.count"));
+        let is_looped_transformer = arch_l.contains("inkling")
+            || arch_l.contains("loop")
+            || loop_count.map(|c| c > 1).unwrap_or(false)
+            || self.metadata.contains_key(&format!("{arch}.loop_start"));
+        let effective_layers = if is_looped_transformer {
+            if let (Some(n), Some(start), Some(end), Some(reps)) = (
+                block_count,
+                get_arch_u("loop_start"),
+                get_arch_u("loop_end"),
+                loop_count,
+            ) {
+                let core = end.saturating_sub(start);
+                Some(n.saturating_sub(core) + core.saturating_mul(reps))
+            } else if arch_l.contains("inkling") && block_count == Some(24) {
+                // Inkling 2 Mini: 6 prelude + 12 looped core x3 + 6 coda = 48 logical layers.
+                Some(48)
+            } else {
+                block_count
+            }
+        } else {
+            block_count
+        };
+
+        let mut tensor_types = BTreeMap::new();
+        let mut unsupported_native_types = Vec::new();
+        for info in self.tensors.values() {
+            let name = info.ggml_type.name();
+            *tensor_types.entry(name.clone()).or_insert(0) += 1;
+            if info.ggml_type.to_weight_dtype_opt().is_none() && !unsupported_native_types.contains(&name) {
+                unsupported_native_types.push(name);
+            }
+        }
+
+        let standard_arch = matches!(
+            arch_l.as_str(),
+            "llama" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3" | "mistral" | "mixtral" | "phi3"
+        );
+        let native_runnable = !is_drafter && !is_hybrid_ssm_qsa && !is_looped_transformer && standard_arch && unsupported_native_types.is_empty();
+        let (recommended_provider, recommended_reason) = if native_runnable {
+            ("native".to_string(), None)
+        } else if is_drafter {
+            (
+                "llama_server".to_string(),
+                Some("Block-diffusion speculative drafter (pair with target model in llama-server via --model-draft --spec-type draft-dflash)".into()),
+            )
+        } else if is_hybrid_ssm_qsa {
+            (
+                "llama_server".to_string(),
+                Some(format!("Architecture `{arch}` uses hybrid SSM / sparse QSA / hyper-connection / engram layers; attach via an external llama-server OpenAiHttpProvider")),
+            )
+        } else if is_looped_transformer {
+            (
+                "llama_server".to_string(),
+                Some(format!("Architecture `{arch}` uses a looped transformer core (e.g. Inkling 2 Mini); attach via an external llama-server (>= b12600) OpenAiHttpProvider")),
+            )
+        } else if !unsupported_native_types.is_empty() {
+            (
+                "llama_server".to_string(),
+                Some(format!("Contains GGML tensor types without pure-Rust kernels ({}); attach via an external llama-server OpenAiHttpProvider", unsupported_native_types.join(", "))),
+            )
+        } else {
+            (
+                "llama_server".to_string(),
+                Some(format!("Architecture `{arch}` is not in pure-Rust StandardTransformerArch; attach via an external OpenAiHttpProvider")),
+            )
+        };
+
+        GgufModelSummary {
+            version: self.version,
+            architecture: arch.clone(),
+            name: self.get_str("general.name").map(String::from),
+            size_label: self.get_str("general.size_label").map(String::from),
+            context_length: get_arch_u("context_length"),
+            block_count,
+            effective_layers,
+            embedding_length: get_arch_u("embedding_length"),
+            head_count: get_arch_u("attention.head_count"),
+            head_count_kv: get_arch_u("attention.head_count_kv"),
+            expert_count: get_arch_u("expert_count"),
+            expert_used_count: get_arch_u("expert_used_count"),
+            tensor_count: self.tensors.len(),
+            tensor_types,
+            has_chat_template: self.metadata.contains_key("tokenizer.chat_template"),
+            tokenizer_pre: self.get_str("tokenizer.ggml.pre").map(String::from),
+            sampling_temp: self.get_f32("general.sampling.temp"),
+            sampling_top_p: self.get_f32("general.sampling.top_p"),
+            sampling_top_k: self.get_u64("general.sampling.top_k").map(|v| v as usize),
+            is_drafter,
+            dflash_block_size,
+            dflash_target_layers,
+            dflash_target_feature,
+            is_hybrid_ssm_qsa,
+            is_looped_transformer,
+            loop_count,
+            native_runnable,
+            recommended_provider,
+            recommended_reason,
+        }
+    }
+
     /// Loads a 2D GGML tensor (`dims = [cols, rows]` in GGML order) as a zero-copy [`WeightTensor`]
     /// in `[rows, cols]` row-major layout.
     pub fn load_weight_2d(&self, name: &str) -> Result<WeightTensor> {
         let info = self.tensors.get(name).ok_or_else(|| anyhow!("missing GGUF tensor {name}"))?;
+        let dtype = info.ggml_type.to_weight_dtype_opt().ok_or_else(|| {
+            anyhow!(
+                "GGUF tensor {name} uses GGML type {} which has no native pure-Rust kernel; run this model through an external llama-server provider",
+                info.ggml_type.name()
+            )
+        })?;
         if info.dims.len() != 2 {
             bail!("GGUF tensor {name} has dims {:?}, expected 2D", info.dims);
         }
@@ -354,15 +671,20 @@ impl GgufFile {
         let rows = info.dims[1];
         let offset = self.data_offset + info.rel_offset;
         let storage = self.backing.slice_storage(offset, info.byte_len);
-        WeightTensor::from_storage(storage, rows, cols, info.ggml_type.to_weight_dtype())
+        WeightTensor::from_storage(storage, rows, cols, dtype)
     }
 
     /// Loads any 1D or 2D GGUF tensor as a flat `Vec<f32>` (dequantizing on the fly if needed).
     pub fn load_f32_vec(&self, name: &str) -> Result<Vec<f32>> {
         let info = self.tensors.get(name).ok_or_else(|| anyhow!("missing GGUF tensor {name}"))?;
+        let dtype = info.ggml_type.to_weight_dtype_opt().ok_or_else(|| {
+            anyhow!(
+                "GGUF tensor {name} uses GGML type {} which has no native pure-Rust kernel; run this model through an external llama-server provider",
+                info.ggml_type.name()
+            )
+        })?;
         let offset = self.data_offset + info.rel_offset;
         let raw = &self.backing.as_bytes()[offset..offset + info.byte_len];
-        let dtype = info.ggml_type.to_weight_dtype();
         match dtype {
             WeightDtype::F32 => Ok(raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()),
             WeightDtype::F16 => Ok(raw.chunks_exact(2).map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]]))).collect()),
@@ -465,7 +787,7 @@ impl GgufBuilder {
             for &d in dims {
                 out.extend_from_slice(&(d as u64).to_le_bytes());
             }
-            out.extend_from_slice(&(*ty as u32).to_le_bytes());
+            out.extend_from_slice(&ty.raw_id().to_le_bytes());
             out.extend_from_slice(&(rel as u64).to_le_bytes());
             offsets.push(rel);
             let pad = (DEFAULT_ALIGNMENT - (data.len() % DEFAULT_ALIGNMENT)) % DEFAULT_ALIGNMENT;

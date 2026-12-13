@@ -310,7 +310,7 @@ impl ProviderModel for NativeProviderModel {
             if eos == Some(next_id) {
                 finish_reason = "stop".into();
                 if let Some(cb) = on_chunk.as_deref_mut() {
-                    cb(GenerateChunk { text: String::new(), logprob: lp_entry, finished: true, finish_reason: Some("stop".into()) });
+                    cb(GenerateChunk { text: String::new(), reasoning: None, logprob: lp_entry, finished: true, finish_reason: Some("stop".into()) });
                 }
                 break;
             }
@@ -321,6 +321,7 @@ impl ProviderModel for NativeProviderModel {
             if let Some(cb) = on_chunk.as_deref_mut() {
                 cb(GenerateChunk {
                     text: piece,
+                    reasoning: None,
                     logprob: lp_entry,
                     finished: hit_stop,
                     finish_reason: hit_stop.then(|| "stop".into()),
@@ -335,12 +336,30 @@ impl ProviderModel for NativeProviderModel {
 
         Ok(GenerateResponse {
             text: assembled,
+            reasoning: None,
             finish_reason,
             prompt_tokens: Some(fed.len()),
             completion_tokens: Some(generated_ids.len()),
             logprobs,
+            timings: None,
             elapsed_ms: t0.elapsed().as_millis() as u64,
         })
+    }
+
+    fn tokenize(&self, text: &str, add_special: bool) -> Result<Vec<u32>> {
+        let tok = self
+            .tokenizer
+            .as_ref()
+            .ok_or_else(|| anyhow!("model `{}` has no tokenizer loaded", self.descriptor.id))?;
+        Ok(tok.encode(text, add_special, false))
+    }
+
+    fn detokenize(&self, ids: &[u32]) -> Result<String> {
+        let tok = self
+            .tokenizer
+            .as_ref()
+            .ok_or_else(|| anyhow!("model `{}` has no tokenizer loaded", self.descriptor.id))?;
+        Ok(tok.decode(ids))
     }
 
     fn logits_for_tokens(&self, tokens: &[u32]) -> Result<Vec<f32>> {

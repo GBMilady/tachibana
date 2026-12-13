@@ -4,7 +4,7 @@ A model lab, networked cluster daemon, 3D interpretability observatory, and auto
 agent harness for small transformer architectures: a native Rust engine behind a ratatui
 TUI, an authenticated web UI, a headless CLI, a Visual DAG Workflow Compositor, a
 stateful scripting notebook, and dual-transport MCP servers (stdio and Streamable HTTP
-`/mcp`), all over one bus and one registry of 129 operations. It is for feeling,
+`/mcp`), all over one bus and one registry of 132 operations. It is for feeling,
 comparing, evaluating and probing small transformer architectures: quantization, speed
 and memory are first-class numbers here.
 
@@ -73,7 +73,7 @@ way. The TUI and the web UI are clients of the same registry through one bus
 view and what a harness does with a tool are the same operations.
 
 ```bash
-tachibana <op> [flags] [--json]           # any of the 129 operations (tachibana --help lists them)
+tachibana <op> [flags] [--json]           # any of the 132 operations (tachibana --help lists them)
 tachibana call <op> '<json arguments>'    # the same, with arguments as JSON
 tachibana call --batch FILE               # one {"op", "arguments", "mem_guard"?} per line, in one process
 tachibana mcp [--root DIR]                # every op as an MCP tool
@@ -85,7 +85,7 @@ tachibana --no-settings                   # the TUI on built-in defaults: nothin
 tachibana mcp --settings-write            # this server may write the settings file the TUI reads
 ```
 
-The 129 operations (one `OpDef` each in `ops::OPS`; `tools/list` and `--help` are generated
+The 132 operations (one `OpDef` each in `ops::OPS`; `tools/list` and `--help` are generated
 from it, and each has a full JSON Schema; see [docs/mcp.md](docs/mcp.md)):
 
 | Group | Operations |
@@ -108,7 +108,7 @@ from it, and each has a full JSON Schema; see [docs/mcp.md](docs/mcp.md)):
 | Runs | `prompts`, `run_plan`, `run_start`, `run_retune`, `run_stop`, `run_state`, `run_flag`, `run_close` |
 | Front end | `events`, `describe`, `result_view`, `form_save`, `form_load`, `fs_list` |
 | Security & RBAC | `auth_whoami`, `auth_users`, `auth_user_upsert`, `auth_user_delete`, `auth_keys`, `auth_key_create`, `auth_key_revoke`, `audit_log` |
-| Cluster | `cluster_nodes`, `cluster_node_add`, `cluster_node_remove`, `cluster_dispatch`, `cluster_broadcast` |
+| Cluster & providers | `cluster_nodes`, `cluster_node_add`, `cluster_node_remove`, `cluster_dispatch`, `cluster_broadcast`, `providers`, `provider_add`, `provider_remove` |
 | Agent harness & artifacts | `harness_run`, `harness_status`, `harness_list`, `harness_control`, `artifacts_list`, `artifact_read` |
 | Lab DAG workflows & dataflow | `workflow_validate`, `workflow_run`, `workflow_status`, `workflow_cancel`, `workflow_save`, `workflow_load`, `workflow_list`, `workflow_delete`, `data_transform`, `prompt_template`, `batch_fanout` |
 | Scripting, notebooks & scheduler | `script_run`, `script_compile`, `notebook_list`, `notebook_save`, `notebook_load`, `schedule_create`, `schedule_list`, `schedule_control` |
@@ -184,7 +184,7 @@ the State panel · `Esc` stop / key mode, where `[ ]` switch model, `v` raw repl
 ### The Lab view
 
 `5` opens the lab: one generic front end for every operation of the registry. The
-operations list has the 129 ops in 22 groups (typing filters them), the form is
+operations list has the 132 ops in 22 groups (typing filters them), the form is
 generated from the op's JSON Schema, `Ctrl-R` runs it (job ops go to the Jobs pane, any
 number at once), and the result opens on a summary and is then drawn by a renderer
 chosen from its schema: heatmaps, bars, tables, a scatter, token strips, a JSON tree. An

@@ -24,7 +24,7 @@ them. tools/check_docs.py (make check-docs) checks the rest of the page. -->
   1 Playground  2 Arena       3 Chat        4 Eval        5 Lab         6 Settings                         Memory guard
     Tiny dense    2 slots       no turns      not run       no jobs       default             enforce  0 MiB / 48.0 GiB
 ──────────────────────────┬──────────────────────────────━━━━━━━━━━━━━━─────────────────────────────────────────────────
- ▸ Operations  129        │  Arguments  models  returns at once      │  Result  models
+ ▸ Operations  132        │  Arguments  models  returns at once      │  Result  models
    type to filter         │▸ mem_guard  -                     1 of 3 │  not run    argument schema
    Operations            █│  rescan     true                  yes/no │
  ▸   models              █│                                          │  Run the op to see its result here.
@@ -55,7 +55,7 @@ them. tools/check_docs.py (make check-docs) checks the rest of the page. -->
      precision_report job││  ops marked job run here, side by side   │
    Bulk and distill      ││                                          │
  run   save form   load form   raw JSON   open result                         nothing is written unless a path is given
- lab: 129 operations in 22 groups                   a-z filter   ↑↓ op   Enter form   Ctrl-R run   F1 menus   ? explain
+ lab: 132 operations in 22 groups                   a-z filter   ↑↓ op   Enter form   Ctrl-R run   F1 menus   ? explain
 ```
 <!-- /snapshot:frame-lab-120x36 -->
 
@@ -111,7 +111,7 @@ Job ops are tagged `job`.
 | Front end | `events`, `describe`, `result_view`, `form_save`, `form_load`, `fs_list` |
 | Workflows | `workflow_validate`, `workflow_run`, `workflow_status`, `workflow_cancel`, `workflow_save`, `workflow_load`, `workflow_list`, `workflow_delete`, `data_transform`, `prompt_template`, `batch_fanout` |
 | Security | `auth_whoami`, `auth_users`, `auth_user_upsert`, `auth_user_delete`, `auth_keys`, `auth_key_create`, `auth_key_revoke`, `audit_log` |
-| Cluster | `cluster_nodes`, `cluster_node_add`, `cluster_node_remove`, `cluster_dispatch`, `cluster_broadcast` |
+| Cluster | `cluster_nodes`, `cluster_node_add`, `cluster_node_remove`, `cluster_dispatch`, `cluster_broadcast`, `providers`, `provider_add`, `provider_remove` |
 | Harness | `harness_run`, `harness_status`, `harness_list`, `harness_control`, `artifacts_list`, `artifact_read` |
 | Scripting & Scheduler | `script_run`, `script_compile`, `notebook_list`, `notebook_save`, `notebook_load`, `schedule_create`, `schedule_list`, `schedule_control` |
 <!-- /snapshot:lab-groups -->

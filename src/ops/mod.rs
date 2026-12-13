@@ -25,6 +25,7 @@ pub mod lab;
 pub mod lab_ops;
 pub mod lora_ops;
 pub mod model_ops;
+pub mod provider_ops;
 pub mod run_ops;
 pub mod schema;
 pub mod script_ops;
@@ -512,6 +513,10 @@ pub static OPS: &[OpDef] = &[
     OpDef { name: "cluster_node_remove", summary: "Remove a peer node from the cluster by id or name.", kind: OpKind::Sync, schema: cluster_ops::cluster_node_remove_schema, run: cluster_ops::cluster_node_remove },
     OpDef { name: "cluster_dispatch", summary: "Execute any operation on a named cluster node or 'auto' (best online node holding the target model with most free memory).", kind: OpKind::Sync, schema: cluster_ops::cluster_dispatch_schema, run: cluster_ops::cluster_dispatch },
     OpDef { name: "cluster_broadcast", summary: "Fan out an operation in parallel across multiple or all online cluster nodes and collect per-node results and latencies.", kind: OpKind::Sync, schema: cluster_ops::cluster_broadcast_schema, run: cluster_ops::cluster_broadcast },
+    // ---- external inference providers (provider_ops) ----
+    OpDef { name: "providers", summary: "List all registered inference providers (native and external llama-server / vLLM / Ollama / OpenAI HTTP) with live health, modalities, and discovered models.", kind: OpKind::Sync, schema: provider_ops::providers_schema, run: provider_ops::providers },
+    OpDef { name: "provider_add", summary: "Register an external OpenAI-compatible or `llama-server` inference provider (e.g. Qwen4 + DFlash2 or Inkling 2 Mini) and optionally probe `/health`, `/props`, and `/v1/models`.", kind: OpKind::Sync, schema: provider_ops::provider_add_schema, run: provider_ops::provider_add },
+    OpDef { name: "provider_remove", summary: "Remove an external inference provider from the active registry by id.", kind: OpKind::Sync, schema: provider_ops::provider_remove_schema, run: provider_ops::provider_remove },
     // ---- autonomous agent harness & artifact registry (harness_ops) ----
     OpDef { name: "harness_run", summary: "Launch a multi-step research playbook (a built-in recipe, or a custom step DAG with `$steps` templating, budgets and approval gates).", kind: OpKind::Sync, schema: harness_ops::harness_run_schema, run: harness_ops::harness_run },
     OpDef { name: "harness_status", summary: "Read the live state, step outcomes, pending approval gate, budget counters, and artifact URIs of a harness run.", kind: OpKind::Sync, schema: harness_ops::harness_status_schema, run: harness_ops::harness_status },
@@ -541,6 +546,38 @@ pub static OPS: &[OpDef] = &[
     OpDef { name: "schedule_list", summary: "List all configured schedules and timers with trigger specs, next run times, run counts, and recent execution logs.", kind: OpKind::Sync, schema: script_ops::schedule_list_schema, run: script_ops::schedule_list },
     OpDef { name: "schedule_control", summary: "Enable, disable, immediately trigger (`run_now`), or delete a scheduled workflow/script timer.", kind: OpKind::Sync, schema: script_ops::schedule_control_schema, run: script_ops::schedule_control },
 ];
+
+/// Parses optional `TACHIBANA_PROVIDERS=id=url,id2=url2` env var on startup so any CLI,
+/// MCP, Web, or `serve` invocation can attach local `llama-server` / vLLM / Ollama endpoints.
+fn register_env_providers(registry: &crate::providers::ProviderRegistry) {
+    let Ok(raw) = std::env::var("TACHIBANA_PROVIDERS") else { return };
+    let api_key = std::env::var("TACHIBANA_PROVIDER_KEY").ok().filter(|s| !s.trim().is_empty());
+    let supports_logprobs = std::env::var("TACHIBANA_PROVIDER_LOGPROBS")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    let timeout_secs = std::env::var("TACHIBANA_PROVIDER_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&v| v > 0);
+    for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((id, url)) = entry.split_once('=') else { continue };
+        let id = id.trim();
+        let url = url.trim();
+        if id.is_empty() || id == "native" || !(url.starts_with("http://") || url.starts_with("https://")) {
+            continue;
+        }
+        let mut cfg = crate::providers::openai::OpenAiProviderConfig::new(id, url);
+        cfg.api_key = api_key.clone();
+        cfg.supports_logprobs = supports_logprobs;
+        if let Some(t) = timeout_secs {
+            cfg.timeout_secs = t;
+        }
+        if let Ok(p) = crate::providers::openai::OpenAiHttpProvider::new(cfg) {
+            registry.register(Arc::new(p));
+        }
+    }
+}
 
 pub fn find_op(name: &str) -> Option<&'static OpDef> {
     OPS.iter().find(|o| o.name == name)
@@ -768,6 +805,7 @@ fn is_passive(op: &str) -> bool {
             | "auth_keys"
             | "audit_log"
             | "cluster_nodes"
+            | "providers"
             | "harness_status"
             | "harness_list"
             | "artifacts_list"
@@ -806,6 +844,7 @@ impl Ctx {
         let tok_hash = hash_file(&tok_path)?;
         let entries = registry::scan(&root, Some(tok.vocab_size()))?;
         let providers = Arc::new(crate::providers::ProviderRegistry::with_native(&root));
+        register_env_providers(&providers);
         let ctx = Arc::new(Self {
             root,
             tok,
@@ -1106,11 +1145,64 @@ impl Ctx {
         self.entries.lock().unwrap().clone()
     }
 
+    /// Returns `true` when `reference` addresses a model on a registered external
+    /// (non-native) inference provider using `provider_id:model_id` syntax.
+    pub fn is_external_model(&self, reference: &str) -> bool {
+        if let Some((pid, mid)) = reference.split_once(':') {
+            !pid.is_empty() && pid != "native" && !mid.is_empty() && self.providers.get(pid).is_some()
+        } else {
+            false
+        }
+    }
+
+    /// Registers one or more `ID=URL` external OpenAI-compatible / `llama-server` providers.
+    pub fn register_provider_specs(
+        &self,
+        specs: &[String],
+        api_key: Option<String>,
+        supports_logprobs: bool,
+        timeout_secs: Option<u64>,
+    ) -> Result<()> {
+        for spec in specs {
+            let Some((id, url)) = spec.split_once('=') else {
+                return Err(bad(format!("--provider must be ID=URL (e.g. llama=http://127.0.0.1:8080), got {spec:?}")));
+            };
+            let id = id.trim();
+            let url = url.trim();
+            if id.is_empty() || id == "native" || id.contains(':') {
+                return Err(bad(format!("invalid provider id {id:?}")));
+            }
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err(bad(format!("provider url must start with http:// or https://, got {url:?}")));
+            }
+            let mut cfg = crate::providers::openai::OpenAiProviderConfig::new(id, url);
+            cfg.api_key = api_key.clone().filter(|k| !k.trim().is_empty());
+            cfg.supports_logprobs = supports_logprobs;
+            if let Some(t) = timeout_secs {
+                cfg.timeout_secs = t.max(1);
+            }
+            self.providers.register(Arc::new(crate::providers::openai::OpenAiHttpProvider::new(cfg)?));
+        }
+        Ok(())
+    }
+
     /// Resolves a model reference: an existing directory containing `config.json`, else an
     /// ID under `<root>/models`.
     pub fn resolve(&self, reference: &str) -> Result<Entry> {
         if reference.is_empty() {
             return Err(bad("model reference is empty"));
+        }
+        if self.is_external_model(reference) {
+            if let Ok(model) = self.providers.resolve_and_load(reference) {
+                let d = model.descriptor();
+                return Err(crate::providers::CapabilityError::new(
+                    &d.provider_id,
+                    &d.id,
+                    crate::providers::Capability::WhiteBoxProbes,
+                    d.capabilities,
+                )
+                .into());
+            }
         }
         let check_dir_allowed = |dir: &Path| -> Result<()> {
             if let Some(caller) = bus::caller() {

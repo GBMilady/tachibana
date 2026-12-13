@@ -38,6 +38,11 @@ USAGE
   --token TOKEN     Bearer API key (`tch_...`) for --connect (else $TACHIBANA_TOKEN)
   --node NAME       target cluster node name or 'auto' when using --connect
   --insecure        accept self-signed TLS certificates when using --connect
+  --provider ID=URL attach an external OpenAI-compatible / llama-server provider
+                    (repeatable; e.g. llama=http://127.0.0.1:8080; else $TACHIBANA_PROVIDERS)
+  --provider-key K  optional Bearer API key for --provider registrations
+  --provider-logprobs request top-k logprobs from --provider servers when per_token is set
+  --provider-timeout S HTTP timeout in seconds for --provider servers (default 300)
 
 SERVE (after serve: production network daemon)
   --bind ADDR           socket address to bind (default 127.0.0.1:7164; e.g. 0.0.0.0:7164)
@@ -593,19 +598,47 @@ fn human_footer(op: &str, r: &Value) {
         "models" => print_models(r),
         "generate" => {
             println!();
-            eprintln!(
-                "[{} · {}{} · {} tokens ({}) · {} tok/s on this Mac{} · mean logprob {} · mean entropy {} nats · seed {}]",
-                s(&r["model_id"]),
-                variant_label(r),
-                adapter_note(r),
-                r["generated"],
-                s(&r["stop_reason"]),
-                f(&r["mac_tps"], 0),
-                r["n64_tps"].as_f64().map(|t| format!(", {t} on N64")).unwrap_or_default(),
-                f(&r["mean_logprob"], 3),
-                f(&r["mean_entropy"], 3),
-                r["seed"]
-            );
+            if r.get("provider").is_some() {
+                let dflash = r
+                    .pointer("/timings/draft_n")
+                    .and_then(Value::as_u64)
+                    .filter(|&n| n > 0)
+                    .map(|n| {
+                        let acc = r.pointer("/timings/draft_n_accepted").and_then(Value::as_u64).unwrap_or(0);
+                        format!(" · draft {acc}/{n} ({:.1}%)", acc as f64 * 100.0 / n as f64)
+                    })
+                    .unwrap_or_default();
+                let reasoning_note = r
+                    .get("reasoning")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!(" · reasoning {} chars", s.len()))
+                    .unwrap_or_default();
+                eprintln!(
+                    "[{} · {} · {} tokens ({}) · {:.1} tok/s{}{reasoning_note} · seed {}]",
+                    s(&r["model_id"]),
+                    s(&r["provider"]["format"]),
+                    r["generated"],
+                    s(&r["stop_reason"]),
+                    r["mac_tps"].as_f64().unwrap_or(0.0),
+                    dflash,
+                    r["seed"]
+                );
+            } else {
+                eprintln!(
+                    "[{} · {}{} · {} tokens ({}) · {} tok/s on this Mac{} · mean logprob {} · mean entropy {} nats · seed {}]",
+                    s(&r["model_id"]),
+                    variant_label(r),
+                    adapter_note(r),
+                    r["generated"],
+                    s(&r["stop_reason"]),
+                    f(&r["mac_tps"], 0),
+                    r["n64_tps"].as_f64().map(|t| format!(", {t} on N64")).unwrap_or_default(),
+                    f(&r["mean_logprob"], 3),
+                    f(&r["mean_entropy"], 3),
+                    r["seed"]
+                );
+            }
         }
         "eval" => println!("\nreport: {}\n        {}", s(&r["artifacts"]["md"]), s(&r["artifacts"]["json"])),
         "bench" => {
@@ -923,13 +956,37 @@ fn open(root: std::path::PathBuf, st: Settings, flags: &SettingsFlags) -> Result
     Ok(ctx)
 }
 
+struct ProviderFlags {
+    specs: Vec<String>,
+    api_key: Option<String>,
+    supports_logprobs: bool,
+    timeout_secs: Option<u64>,
+}
+
+impl ProviderFlags {
+    fn take(a: &mut Args) -> Result<Self> {
+        let specs = a.values("--provider")?;
+        let api_key = a.value("--provider-key")?;
+        let supports_logprobs = a.flag("--provider-logprobs");
+        let timeout_secs = match a.value("--provider-timeout")? {
+            Some(v) => Some(v.parse::<u64>().ok().filter(|&n| n >= 1).ok_or_else(|| bad(format!("--provider-timeout must be >= 1, got {v:?}")))?),
+            None => None,
+        };
+        Ok(Self { specs, api_key, supports_logprobs, timeout_secs })
+    }
+
+    fn apply(&self, ctx: &Ctx) -> Result<()> {
+        ctx.register_provider_specs(&self.specs, self.api_key.clone(), self.supports_logprobs, self.timeout_secs)
+    }
+}
+
 /// `tachibana web [--port N] [--open] [--assets DIR] [--selftest] [--client-grace SECONDS]`:
 /// the user's own front end in a browser. Its settings are the TUI's (the user's file, or
 /// `--settings FILE`, or `--no-settings` for the built-in defaults and no save target), and
 /// a settings file that cannot be read does not stop it. Standard output carries the
 /// address, one line, and nothing else; a further line on standard input that is not `q`
 /// prints a fresh one (for a second browser), `q` stops the server.
-fn web(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, session_guard: bool) -> Result<i32> {
+fn web(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, session_guard: bool, prov: &ProviderFlags) -> Result<i32> {
     use tachibana::web;
     flags.take_all(&mut a)?;
     let mut options = web::Options::default();
@@ -957,6 +1014,7 @@ fn web(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, session_g
     // a form or a settings export never lands on a settings file: this run's own, and the user's
     let protect = st.file().map(std::path::Path::to_path_buf).or_else(settings::user_path);
     let ctx = Ctx::open(root)?;
+    prov.apply(&ctx)?;
     ctx.set_settings(st);
     ctx.protect_settings_file(protect);
     let mut announce = |address: &str| {
@@ -970,7 +1028,7 @@ fn web(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, session_g
 /// `tachibana serve [...]`: production async Tokio/Axum network daemon with Argon2id +
 /// scoped API key authentication, RBAC/ACL, path sandboxing, optional native TLS,
 /// Streamable HTTP `/mcp`, and multi-node Cluster Mesh federation.
-fn serve_cmd(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, session_guard: Option<tachibana::resources::Policy>) -> Result<i32> {
+fn serve_cmd(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, session_guard: Option<tachibana::resources::Policy>, prov: &ProviderFlags) -> Result<i32> {
     use tachibana::auth;
     use tachibana::server::{self, ServeOptions};
 
@@ -1024,6 +1082,7 @@ fn serve_cmd(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, ses
     }
     let protect = st.file().map(std::path::Path::to_path_buf).or_else(settings::user_path);
     let ctx = Ctx::open(root)?;
+    prov.apply(&ctx)?;
     ctx.set_settings(st);
     ctx.protect_settings_file(protect);
     ctx.session.set_policy(session_guard);
@@ -1187,6 +1246,7 @@ fn real_main() -> Result<i32> {
     let connect_token = a.value("--token")?.or_else(|| std::env::var("TACHIBANA_TOKEN").ok().filter(|s| !s.trim().is_empty()));
     let connect_node = a.value("--node")?;
     let connect_insecure = a.flag("--insecure");
+    let prov_flags = ProviderFlags::take(&mut a)?;
     // before the command: the settings flags, and `--mem-guard P`, the policy of this
     // whole run (the session scope; after the command it is that op's `mem_guard` argument)
     let mut flags = SettingsFlags::default();
@@ -1227,7 +1287,7 @@ fn real_main() -> Result<i32> {
         return Ok(0);
     };
     if cmd == "serve" {
-        return serve_cmd(a, flags, root_flag.as_deref(), session_guard);
+        return serve_cmd(a, flags, root_flag.as_deref(), session_guard, &prov_flags);
     }
     if cmd == "auth" {
         return auth_cmd(a, json_out);
@@ -1245,12 +1305,13 @@ fn real_main() -> Result<i32> {
         }
         let mut st = flags.headless()?;
         let ctx = open(root_of(root_flag.as_deref(), &mut st)?, st, &flags)?;
+        prov_flags.apply(&ctx)?;
         ctx.session.set_policy(session_guard);
         tachibana::mcp::serve(ctx, std::io::stdin().lock(), std::io::stdout())?;
         return Ok(0);
     }
     if cmd == "web" {
-        return web(a, flags, root_flag.as_deref(), session_guard.is_some());
+        return web(a, flags, root_flag.as_deref(), session_guard.is_some(), &prov_flags);
     }
     // Remote CLI execution when --connect / TACHIBANA_URL is set
     if let Some(url) = connect_url {
@@ -1299,6 +1360,7 @@ fn real_main() -> Result<i32> {
                 let file = a.rest.remove(0);
                 a.done()?;
                 let ctx = open(root, st, &flags)?;
+                prov_flags.apply(&ctx)?;
                 ctx.set_origin("cli");
                 ctx.session.set_policy(session_guard);
                 return batch(&ctx, &file);
@@ -1341,6 +1403,7 @@ fn real_main() -> Result<i32> {
         }
     };
     let ctx = open(root, st, &flags)?;
+    prov_flags.apply(&ctx)?;
     ctx.set_origin("cli");
     ctx.session.set_policy(session_guard);
     // a typed flag, then the settings (when this run reads any), then the CLI's own

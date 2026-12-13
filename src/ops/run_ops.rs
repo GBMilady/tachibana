@@ -20,7 +20,7 @@ pub use crate::golden::{MAE_TOL as VERIFY_MAE_TOL, MAX_TOL as VERIFY_MAX_TOL};
 pub const BENCH_TEXT: &str = "The Wired is not merely a network of computers, it is a second layer of reality where memory and record blur together. ";
 
 fn model_prop() -> Value {
-    json!({"type": "string", "description": "A model ID from `models`, or a directory containing config.json and model.safetensors."})
+    json!({"type": "string", "description": "A model ID from `models`, a directory containing config.json and model.safetensors, or an external `provider:model_id`."})
 }
 
 // ---- generate / compare --------------------------------------------------------------------
@@ -37,6 +37,10 @@ struct GenerateArgs {
     #[serde(default)]
     top_p: Option<f32>,
     #[serde(default)]
+    top_k: Option<usize>,
+    #[serde(default)]
+    min_p: Option<f32>,
+    #[serde(default)]
     max_tokens: Option<usize>,
     #[serde(default)]
     seed: Option<u64>,
@@ -48,6 +52,10 @@ struct GenerateArgs {
     chat: bool,
     #[serde(default)]
     system: Option<String>,
+    #[serde(default)]
+    enable_thinking: Option<bool>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
     #[serde(default)]
     record: bool,
     #[serde(default)]
@@ -70,10 +78,14 @@ pub fn generate_schema() -> Value {
     props.insert("prompt".into(), json!({"type": "string", "description": "Prompt text. Special tokens in it are tokenized as specials."}));
     props.insert("variant".into(), variant_schema());
     sampling_props(&mut props);
+    props.insert("top_k".into(), json!({"type": "integer", "minimum": 0, "description": "Optional top-k cap forwarded to external providers (e.g. 20 for Qwen4, 0 to disable for Inkling 2 Mini)."}));
+    props.insert("min_p".into(), json!({"type": "number", "minimum": 0, "maximum": 1, "description": "Optional min-p threshold forwarded to external providers (e.g. 0 for Inkling 2 Mini)."}));
     props.insert("stop".into(), json!({"type": "string", "enum": ["eos+end", "none"], "default": "eos+end", "description": "Stop tokens: <|eos|> and <|end|> (default), or none."}));
     props.insert("per_token".into(), json!({"type": "boolean", "default": false, "description": "Include tokens: [{id, piece, logprob, entropy, rank}] (default false)."}));
-    props.insert("chat".into(), json!({"type": "boolean", "default": false, "description": "Wrap the prompt as one user turn of the Lain-at-NAVI template (default false)."}));
-    props.insert("system".into(), json!({"type": "string", "description": "System text for `chat` (default: the built-in NAVI line)."}));
+    props.insert("chat".into(), json!({"type": "boolean", "default": false, "description": "Wrap the prompt as one user turn (Lain-at-NAVI for native models; OpenAI `messages` for external providers)."}));
+    props.insert("system".into(), json!({"type": "string", "description": "System text for `chat` (default: the built-in NAVI line for native models; omitted if unset on external providers)."}));
+    props.insert("enable_thinking".into(), json!({"type": "boolean", "description": "External providers (e.g. Qwen4): forward `chat_template_kwargs.enable_thinking` when explicitly set."}));
+    props.insert("reasoning_effort".into(), json!({"type": "string", "description": "External providers (e.g. Inkling 2 Mini): forward `chat_template_kwargs.reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`) only when explicitly set."}));
     props.insert("record".into(), json!({"type": "boolean", "default": false, "description": "Add `record`: the generation as a flag GenerationRecord (prompt ids, every token with its statistics, settings, seed, model and tokenizer hashes, the automatic assessment and reward), which flag_generation and flag_arena take as it is (default false). Under an `adapter` the record carries `adapter` {name, sha256, source, weight_fmt, scale, reference_checked}, so a flag on it does not pass for the base model's output."}));
     props.insert("adapter".into(), lora_ops::adapter_prop());
     props.insert("adapter_scale".into(), lora_ops::adapter_scale_prop());
@@ -264,7 +276,11 @@ fn fan_out(ctx: &Ctx, mut a: Value, ctl: &JobCtl, op: &str, seeded: bool, one: f
     if seeded && obj.get("seed").map(|s| s.is_null()).unwrap_or(true) {
         obj.insert("seed".into(), json!(draw_seed()));
     }
-    let entries: Vec<Entry> = parsed.iter().map(|p| ctx.resolve(&p.model)).collect::<Result<_>>()?;
+    let entries: Vec<Entry> = parsed
+        .iter()
+        .filter(|p| !ctx.is_external_model(&p.model))
+        .map(|p| ctx.resolve(&p.model))
+        .collect::<Result<_>>()?;
     let children: Vec<JobCtl> = (0..parsed.len()).map(|i| JobCtl::new(format!("{}#{i}", ctl.job_id))).collect();
     let (ov, prepaid) = (guard::current(), guard::prepaid());
     let outcomes: Vec<Result<(Value, Vec<Value>)>> = std::thread::scope(|scope| {
@@ -363,8 +379,123 @@ fn generation_record(ctx: &Ctx, s: &RunSpec, o: &SideOut, prompt: &[u32], params
     )
 }
 
+fn generate_external(ctx: &Ctx, a: &GenerateArgs, ctl: &JobCtl) -> Result<Value> {
+    let model = ctx.providers.resolve_and_load(&a.model)?;
+    let desc = model.descriptor();
+    if a.adapter.is_some() {
+        return Err(crate::providers::CapabilityError::new(
+            &desc.provider_id,
+            &desc.id,
+            crate::providers::Capability::AdapterHotSwap,
+            desc.capabilities,
+        )
+        .into());
+    }
+    let seed = a.seed.unwrap_or_else(draw_seed);
+    let temperature = a.temperature.unwrap_or(0.7);
+    let top_p = a.top_p.unwrap_or(0.9);
+    let max_tokens = a.max_tokens.unwrap_or(128);
+    let mut messages = Vec::new();
+    let prompt = if a.chat {
+        if let Some(sys) = a.system.as_deref().filter(|s| !s.is_empty()) {
+            messages.push(tachibana_core::chat_template::ChatMessage::system(sys));
+        }
+        messages.push(tachibana_core::chat_template::ChatMessage::user(&a.prompt));
+        None
+    } else {
+        Some(a.prompt.clone())
+    };
+    let req = crate::providers::GenerateRequest {
+        messages,
+        prompt,
+        max_tokens,
+        temperature,
+        top_p,
+        top_k: a.top_k,
+        min_p: a.min_p,
+        repeat_penalty: None,
+        seed: Some(seed),
+        stop: Vec::new(),
+        top_logprobs: a.per_token.then_some(5),
+        enable_thinking: a.enable_thinking,
+        reasoning_effort: a.reasoning_effort.clone(),
+        chat_template_kwargs: None,
+        extra_body: None,
+    };
+    let mut streamed_idx = 0usize;
+    let mut on_chunk = |chunk: crate::providers::GenerateChunk| {
+        if !chunk.text.is_empty() {
+            ctl.emit(&json!({"index": streamed_idx, "piece": chunk.text}));
+            streamed_idx += 1;
+        } else if let Some(ref r) = chunk.reasoning {
+            ctl.emit(&json!({"index": streamed_idx, "reasoning": r}));
+            streamed_idx += 1;
+        }
+    };
+    let resp = model.generate(&req, Some(&mut on_chunk))?;
+    let generated = resp.completion_tokens.unwrap_or(streamed_idx);
+    let mac_tps = resp
+        .timings
+        .as_ref()
+        .and_then(|t| t.predicted_per_second)
+        .unwrap_or_else(|| {
+            if resp.elapsed_ms > 0 {
+                generated as f64 / (resp.elapsed_ms as f64 / 1000.0)
+            } else {
+                0.0
+            }
+        });
+    let prime_ms = resp.timings.as_ref().and_then(|t| t.prompt_ms).unwrap_or(0.0);
+    let mut v = json!({
+        "model_id": desc.qualified_id(),
+        "provider": {
+            "id": desc.provider_id,
+            "model": desc.id,
+            "family": desc.family,
+            "format": desc.format,
+            "location": desc.location,
+        },
+        "prompt_tokens": resp.prompt_tokens.unwrap_or(0),
+        "dropped": 0,
+        "text": resp.text,
+        "generated": generated,
+        "stop_reason": resp.finish_reason,
+        "mac_tps": mac_tps,
+        "prime_ms": prime_ms,
+        "elapsed_ms": resp.elapsed_ms,
+        "seed": seed,
+        "temperature": temperature,
+        "top_p": top_p,
+        "prompt": a.prompt,
+    });
+    if let Some(ref r) = resp.reasoning {
+        v["reasoning"] = json!(r);
+    }
+    if let Some(ref t) = resp.timings {
+        v["timings"] = serde_json::to_value(t)?;
+    }
+    if a.per_token && !resp.logprobs.is_empty() {
+        v["tokens"] = Value::Array(
+            resp.logprobs
+                .iter()
+                .map(|lp| {
+                    json!({
+                        "piece": lp.token,
+                        "logprob": lp.logprob,
+                        "top_alternatives": lp.top_alternatives,
+                    })
+                })
+                .collect(),
+        );
+    }
+    Ok(ctx.finish("generate", v, &[]))
+}
+
 fn generate_one(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
     let a: GenerateArgs = args(a)?;
+    if ctx.is_external_model(&a.model) {
+        return generate_external(ctx, &a, ctl);
+    }
     let s = spec(ctx, &a.model, &a.variant, a.adapter.as_deref(), a.adapter_scale)?;
     let text = prompt_text(&a.prompt, a.chat, &a.system);
     let prompt = ctx.tok.encode(&text, true, false);
@@ -448,6 +579,61 @@ pub fn compare(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
         (None, None, Some(_)) => return Err(bad("compare: sides needs at least two entries")),
         _ => return Err(bad("compare: give a and b, or sides (not both)")),
     };
+    if side_args.iter().any(|s| ctx.is_external_model(&s.model)) {
+        let seed = a.seed.unwrap_or_else(draw_seed);
+        let per_token = a.per_token.unwrap_or(false);
+        let mut sides: Vec<Value> = Vec::with_capacity(side_args.len());
+        let mut native_entries: Vec<Entry> = Vec::new();
+        for s in &side_args {
+            if !ctx.is_external_model(&s.model) {
+                native_entries.push(ctx.resolve(&s.model)?);
+            }
+            let mut ga = json!({
+                "model": s.model,
+                "prompt": a.prompt,
+                "temperature": a.temperature.unwrap_or(0.7),
+                "top_p": a.top_p.unwrap_or(0.9),
+                "max_tokens": a.max_tokens.unwrap_or(128),
+                "seed": seed,
+                "per_token": per_token,
+            });
+            if let Some(v) = &s.variant {
+                ga["variant"] = serde_json::to_value(v)?;
+            }
+            let mut out = generate_one(ctx, ga, ctl)?;
+            if let Some(o) = out.as_object_mut() {
+                for k in ENVELOPE {
+                    o.remove(k);
+                }
+            }
+            sides.push(out);
+        }
+        let pair_chars = |i: usize, j: usize| {
+            let sa: Vec<char> = sides[i]["text"].as_str().unwrap_or("").chars().collect();
+            let sb: Vec<char> = sides[j]["text"].as_str().unwrap_or("").chars().collect();
+            let common = sa.len().min(sb.len());
+            let same = (0..common).filter(|&k| sa[k] == sb[k]).count();
+            let first_divergence = (0..common).find(|&k| sa[k] != sb[k]);
+            (common, same, first_divergence)
+        };
+        let pairs: Vec<Value> = (0..sides.len())
+            .flat_map(|i| (i + 1..sides.len()).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                let (common, same, first_divergence) = pair_chars(i, j);
+                json!({"a": i, "b": j, "common": common, "same_chars": same, "agreement": if common > 0 { same as f64 / common as f64 } else { 1.0 }, "first_divergence": first_divergence})
+            })
+            .collect();
+        let (common, same, first_divergence) = pair_chars(0, 1);
+        let refs: Vec<&Entry> = native_entries.iter().collect();
+        let v = if legacy {
+            let b = sides.pop().unwrap();
+            let a_side = sides.pop().unwrap();
+            json!({"seed": seed, "prompt": a.prompt, "a": a_side, "b": b, "common": common, "same_chars": same, "first_divergence": first_divergence})
+        } else {
+            json!({"seed": seed, "prompt": a.prompt, "sides": sides, "pairs": pairs})
+        };
+        return Ok(ctx.finish("compare", v, &refs));
+    }
     // every side is loaded and its adapter checked before any side generates
     let specs: Vec<RunSpec> = side_args
         .iter()

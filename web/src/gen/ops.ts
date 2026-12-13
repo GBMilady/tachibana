@@ -16,14 +16,17 @@ export interface OpArgs {
     bos?: boolean;
     ids?: Array<number>;
     mem_guard?: "enforce" | "warn" | "off";
+    model?: string;
     text?: string;
   };
   generate: {
     adapter?: string;
     adapter_scale?: number;
     chat?: boolean;
+    enable_thinking?: boolean;
     max_tokens?: number;
     mem_guard?: "enforce" | "warn" | "off";
+    min_p?: number;
     model?: string;
     models?: Array<{
       adapter?: string | null;
@@ -36,11 +39,13 @@ export interface OpArgs {
     }>;
     per_token?: boolean;
     prompt: string;
+    reasoning_effort?: string;
     record?: boolean;
     seed?: number;
     stop?: "eos+end" | "none";
     system?: string;
     temperature?: number;
+    top_k?: number;
     top_p?: number;
     variant?: {
       quant?: "n64" | "fp32";
@@ -2361,6 +2366,24 @@ export interface OpArgs {
     nodes?: Array<string>;
     op: string;
     timeout_s?: number;
+  };
+  providers: {
+    discover?: boolean;
+    mem_guard?: "enforce" | "warn" | "off";
+  };
+  provider_add: {
+    api_key?: string;
+    default_model?: string;
+    id: string;
+    mem_guard?: "enforce" | "warn" | "off";
+    probe?: boolean;
+    supports_logprobs?: boolean;
+    timeout_secs?: number;
+    url: string;
+  };
+  provider_remove: {
+    id: string;
+    mem_guard?: "enforce" | "warn" | "off";
   };
   harness_run: {
     approval_policy?: "auto" | "gate_destructive" | "gate_each";

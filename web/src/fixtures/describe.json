@@ -1,7 +1,7 @@
 {
   "about": {
     "name": "tachibana",
-    "operations": 129,
+    "operations": 132,
     "root": "tests/fixtures/root_tiny",
     "root_source": "command line",
     "strict_root": false,
@@ -6257,6 +6257,24 @@
       "kind": "sync",
       "name": "cluster_broadcast",
       "summary": "Fan out an operation in parallel across multiple or all online cluster nodes and collect per-node results and latencies."
+    },
+    {
+      "group": 19,
+      "kind": "sync",
+      "name": "providers",
+      "summary": "List all registered inference providers (native and external llama-server / vLLM / Ollama / OpenAI HTTP) with live health, modalities, and discovered models."
+    },
+    {
+      "group": 19,
+      "kind": "sync",
+      "name": "provider_add",
+      "summary": "Register an external OpenAI-compatible or `llama-server` inference provider (e.g. Qwen4 + DFlash2 or Inkling 2 Mini) and optionally probe `/health`, `/props`, and `/v1/models`."
+    },
+    {
+      "group": 19,
+      "kind": "sync",
+      "name": "provider_remove",
+      "summary": "Remove an external inference provider from the active registry by id."
     },
     {
       "group": 20,
