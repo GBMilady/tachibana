@@ -18,8 +18,8 @@ fn eval_suite_writes_report() {
     assert!(a.eval.running);
     wait(&mut a);
     assert!(a.eval.error.is_none(), "{:?}", a.eval.error);
-    let runnable = a.entries.iter().filter(|e| e.runnable()).count();
-    assert!(a.eval.results.len() >= 2 * runnable);
+    let min_rows: usize = a.entries.iter().filter(|e| e.runnable()).map(|e| if e.cfg.as_ref().map(|c| c.precision_capabilities(e.fp_counterpart.clone()).supports_fp32).unwrap_or(true) { 2 } else { 1 }).sum();
+    assert!(a.eval.results.len() >= min_rows, "got {} results, expected >= {min_rows}", a.eval.results.len());
     // the report is the `eval` job's: `<reports>/<job_id>/report.md`, `result.json`, `status.json`
     let (md, json) = a.eval.report.clone().expect("report paths");
     assert!(md.is_file() && json.is_file());
@@ -414,7 +414,7 @@ fn eval_runs_as_the_eval_job_says_what_failed_and_stops() {
     a.switch_view(View::Eval);
     let eval_jobs = |a: &App| a.ctx.jobs.list().iter().filter(|j| j.op == "eval").count();
     // a file that cannot be read: the job fails, the view says why and is free again
-    a.eval.files = vec![a.report_dir.join("no-such-prompts.jsonl")];
+    a.eval.files = vec![PathBuf::from("no-such-eval-dir/no-such-prompts.jsonl")];
     key(&mut a, KeyCode::Enter);
     assert!(a.eval.running && a.running(), "{:?}", a.eval.error);
     wait(&mut a);

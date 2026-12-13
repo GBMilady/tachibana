@@ -562,6 +562,7 @@ pub(super) fn lab_fixtures(a: &App, dir: &std::path::Path) -> Vec<(String, Value
     run("trace_lens", json!({"model": "tiny-dense", "text": TEXT_A}));
     run("trace_dla", json!({"model": "tiny-dense", "text": TEXT_A}));
     run("trace_attn", json!({"model": "tiny-dense", "text": TEXT_A}));
+    run("trace_flow", json!({"model": "tiny-dense", "text": TEXT_A, "spec": {"lens_top_k": 2, "top_neurons": 4, "neuron_bins": 8, "embed_cloud": 8}}));
     let (clean, mut corrupt) = (docs[0].clone(), docs[0].clone());
     let last = corrupt.len() - 2;
     corrupt[last] = corrupt[last] % 200 + 20;

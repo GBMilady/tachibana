@@ -562,8 +562,10 @@ const SHARED: &[&str] = &[
 const STILL_NAMED: &[(&str, &str, &str)] = &[
     // the door itself
     ("client.rs", "ops::Ctx", "the client holds the context it calls: it is the one place a call is made"),
+    ("client.rs", "client::RemoteClient", "network client mode (`tachibana --connect`): remote calls and event stream go through `RemoteClient`"),
     // the shell
     ("mod.rs", "ops::Ctx", "the app is opened on a context (`Ctx::open`) and hands it to its client"),
+    ("mod.rs", "client::RemoteClient", "network client mode (`run_remote`): hands the authenticated `RemoteClient` to `Client::remote`"),
     ("mod.rs", "resources::Governor", "test builds open the context on a fixed memory probe"),
     ("mod.rs", "resources::FixedProbe::*", "the same"),
     ("mod.rs", "ops::guard", "the next entry's module"),
@@ -615,7 +617,6 @@ const STILL_NAMED: &[(&str, &str, &str)] = &[
     ("chat_view.rs", "resources::OVERRIDE_FIELD", "the name of the argument `mem_guard`"),
     ("flag_view.rs", "flag", "the entries below"),
     ("flag_view.rs", "flag::default_dir", "where the ledger is by default, before the app has a client: a path (`settings_get`'s `effective` of `paths.flags` says the same)"),
-    ("flag_view.rs", "flag::LEDGER_FILE", "the ledger's file name, for the dialog's path row"),
     ("flag_view.rs", "flag::Label", "the words of a flag as typed values; `chat_flag` takes the words"),
     ("flag_view.rs", "flag::Scope", "the same"),
     ("flag_view.rs", "flag::Verdict", "the same"),
@@ -688,9 +689,9 @@ fn the_tui_names_nothing_of_the_engine_and_starts_no_thread() {
                 found.push(format!("{file}: names {path}"));
             }
         }
-        // a thread is started in one place: a call that may take time (`Client::spawn`)
+        // a thread is started in one place: a call that may take time (`Client::spawn`, local and remote backends)
         let spawns = code.matches(thread.as_str()).count();
-        if spawns != (file == "client.rs") as usize {
+        if spawns != if file == "client.rs" { 2 } else { 0 } {
             found.push(format!("{file}: {spawns} thread(s) started"));
         }
         // no file is opened, listed or written (the settings file is the binary's to load
@@ -755,7 +756,7 @@ fn the_settings_file_has_one_writer() {
         }
         handed.extend(std::iter::repeat(file.clone()).take(code.matches(".set_settings(").count()));
         helper.extend(std::iter::repeat(file.clone()).take(code.matches(".update_settings(").count()));
-        assert!(!code.contains("pub settings: Settings") && !code.contains("settings: Settings,"), "{file} keeps a copy of the settings");
+        assert!(!code.contains("pub settings: Settings") && !code.lines().any(|l| { let t = l.trim_start(); !t.starts_with("fn ") && !t.starts_with("pub fn ") && !t.starts_with("pub(") && t.contains("settings: Settings,") }), "{file} keeps a copy of the settings");
     }
     assert!(found.is_empty(), "the TUI writes settings itself:\n{}", found.join("\n"));
     assert_eq!((handed, helper), (vec!["mod.rs".to_string()], vec!["keymap.rs".to_string()]));

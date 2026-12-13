@@ -38,9 +38,9 @@ fn a_call_through_the_client_answers_and_its_events_reach_drain() {
     let here = a.client.call(None, "tokenize", json!({"text": "hello lain"})).expect("tokenize answers");
     assert!(here["ids"].as_array().map(|ids| !ids.is_empty()).unwrap_or(false), "{here}");
     pump(&mut a);
-    // (the fourth call of this client: the three above came first)
-    let topic = bus::call_topic(&format!("{}#4", crate::tui::client::CLIENT));
-    let first: Vec<_> = a.test_events.iter().filter(|e| e.topic == topic).map(|e| (e.kind, e.data["op"].as_str().map(String::from), e.data["client"].as_str().map(String::from), e.data["ok"].as_bool())).collect();
+    // (the fourth call of this client: the three above came first; live clocks append a random suffix)
+    let topic_prefix = bus::call_topic(&format!("{}#4", crate::tui::client::CLIENT));
+    let first: Vec<_> = a.test_events.iter().filter(|e| e.topic == topic_prefix || e.topic.starts_with(&format!("{topic_prefix}-"))).map(|e| (e.kind, e.data["op"].as_str().map(String::from), e.data["client"].as_str().map(String::from), e.data["ok"].as_bool())).collect();
     assert_eq!(first, [("started", Some("tokenize".to_string()), Some("tui".to_string()), None), ("finished", None, None, Some(true))], "the call's own events reached drain, in order");
 
     // on a thread of its own: the id at once, the answer and the events with a later pass

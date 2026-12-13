@@ -326,7 +326,7 @@ in another.
 |---|---|---|---|
 | Playground | `1` | every view | One model and one prompt: a completion streams into the output with the sampling values of the strip. |
 | Arena | `2` | every view | Two or more models on the same prompt and seed, side by side, and a token table that compares them. |
-| Chat | `3` | every view | Multi-turn chat with Lain at the NAVI: the agent's memory, the token protocol and the State panel. |
+| Chat | `3` | every view | Multi-turn chat with the agent's memory, the token protocol and the State panel. |
 | Eval | `4` | every view | The eval suite: exact cross-entropy and perplexity of every model in FP32 and N64-QAT, over the built-in prompts and your files. |
 | Lab | `5` | every view | Every operation of the registry behind one generated form, with its result and the jobs it started. |
 | Settings | `6` | every view | Every setting, by group, with where its value comes from. A change there is applied and saved at once. |
@@ -436,10 +436,10 @@ The fourth menu has the name of the view in front.
 
 | Entry | Key | Applies to | What the app says about it |
 |---|---|---|---|
-| Memory guard until exit | `Ctrl-G` | every view | What a load, session or job that does not fit in free memory meets until this app exits: default follows Settings, Memory guard; off checks nothing; enforce refuses. A click on the memory readout steps it too. |
+| Memory guard until exit | `Ctrl-G` | every view | What a load, session or job that does not fit meets until exit: default follows Settings; off checks nothing; enforce refuses. A click on the memory readout steps it too. |
 | Resources… |  | every view | Opens the Lab on this operation. |
 | Open in a browser |  | every view | Starts the web page of this app, on this machine only, and opens it in a browser: a second window on the same models, runs, jobs and settings. The address is on the status line and opens once; choose this again for another. Leaving the app stops the page. |
-| one entry per group of operations: Operations, Eval suite, Precision, Bulk and distill, Model diff and watch, Chat lab, RL, Corpus, Trace, Steer, Latent, Adapters, Other tools, Memory governor, Settings, Runs, Front end |  | every view | Opens the Lab on the operations of that group. |
+| one entry per group of operations: Operations, Eval suite, Precision, Bulk and distill, Model diff and watch, Chat lab, RL, Corpus, Trace, Steer, Latent, Adapters, Other tools, Memory governor, Settings, Runs, Front end, Workflows, Security, Cluster, Harness, Scripting & Scheduler |  | every view | Opens the Lab on the operations of that group. |
 
 ### Help
 

@@ -632,10 +632,21 @@ fn quit_is_graceful() {
     call(&w, "model_info", json!({"model": "tiny-dense"}));
     let job = call(&w, "bench", json!({"models": ["tiny-dense", "tiny-moe"], "new_tokens": 2000, "repeats": 200, "warmup": 0, "seed": 1, "out_dir": out.to_str().unwrap()}));
     let job_id = job["job_id"].as_str().expect("the job's status").to_string();
+    let (status, mut stream) = w.open_stream(None, &["job:", "call:"]);
+    assert_eq!(status, 200);
     let big = "the wired is a second layer of reality ".repeat(60_000);
     let in_flight = w.begin("score", json!({"model": "tiny-dense", "text": big}));
-    let (status, mut stream) = w.open_stream(None, &["job:"]);
-    assert_eq!(status, 200);
+    // wait until the in-flight call is registered on the bus so /api/quit cannot beat its 2.3 MB body parse
+    let call_topic = tachibana::bus::call_topic(&in_flight);
+    let t0 = Instant::now();
+    loop {
+        assert!(t0.elapsed() < WAIT, "in-flight call never started");
+        if let Some(ev) = Web::next_event(&mut stream, Duration::from_secs(1)) {
+            if ev.topic == call_topic && ev.kind == "started" {
+                break;
+            }
+        }
+    }
     // wait until the job runs, so that it is a running job that is stopped
     let t0 = Instant::now();
     while call(&w, "job_status", json!({"job_id": job_id}))["state"] == "queued" {

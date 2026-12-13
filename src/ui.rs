@@ -960,7 +960,7 @@ mod tests {
 
     #[test]
     fn every_op_is_in_one_group_and_the_new_ones_have_their_own() {
-        assert_eq!(GROUPS.len(), 17);
+        assert_eq!(GROUPS.len(), 22);
         for op in ops::OPS {
             assert!(group_of(op.name) < GROUPS.len(), "{}", op.name);
         }

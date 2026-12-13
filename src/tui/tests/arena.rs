@@ -163,7 +163,7 @@ fn mouse_arena_panes_scroll_independently_and_slots_are_clickable() {
 /// agreement matrix, and a model against itself with the same settings agrees fully.
 #[test]
 fn arena_five_slots_run_and_summarise() {
-    let mut a = app();
+    let (_probe, mut a) = lab_app(64 * GIB);
     let ids = runnable_ids(&a);
     a.max_tokens = 24;
     a.mem_exit_ok = true;
@@ -365,7 +365,7 @@ fn arena_paces_every_slot_at_its_own_n64_speed() {
 
 #[test]
 fn arena_winner_pick_writes_one_preference_per_loser() {
-    let mut a = app();
+    let (_probe, mut a) = lab_app(64 * GIB);
     assert_ledger_is_temp(&a);
     let ids = runnable_ids(&a);
     a.max_tokens = 12;

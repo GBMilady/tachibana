@@ -912,7 +912,9 @@ fn red_team_security_hardening_all_seven_findings() {
 
 #[test]
 fn phase_d_target_profiles_and_dynamic_dag_notebook_playbooks() {
-    let ctx = Ctx::open(tiny_root()).unwrap();
+    let probe = std::sync::Arc::new(tachibana::resources::FixedProbe::machine(64 << 30, 32 << 30, 8));
+    let gov = tachibana::resources::Governor::new(probe, tachibana::resources::GovernorConfig::default(), None);
+    let ctx = Ctx::open_with(tiny_root(), gov).unwrap();
     let admin = Caller::cli();
 
     // 1. `models` emits hardware-agnostic `target_profile` metadata for every entry

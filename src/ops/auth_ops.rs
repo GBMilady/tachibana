@@ -87,7 +87,7 @@ pub fn auth_user_upsert_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "username": {"type": "string", "description": "Username (1..=64 ASCII letters, digits, '_', '-' or '.')."},
+            "username": {"type": "string", "description": "Username (1 to 64 ASCII letters, digits, '_', '-' or '.')."},
             "password": {"type": "string", "description": "Password (min 8 chars, hashed with Argon2id). Required when creating a new user; optional on update."},
             "role": {"type": "string", "enum": ["viewer", "researcher", "operator", "admin"], "default": "researcher", "description": "RBAC privilege tier."},
             "active": {"type": "boolean", "default": true, "description": "Whether the account can sign in (default true)."}
@@ -227,7 +227,7 @@ pub fn auth_key_revoke_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "id": {"type": "string", "description": "Key id (`key_...`) or key prefix (`tch_...`) to revoke immediately."}
+            "id": {"type": "string", "description": "Key id (`key_<id>`) or key prefix (`tch_<prefix>`) to revoke immediately."}
         },
         "required": ["id"],
         "additionalProperties": false

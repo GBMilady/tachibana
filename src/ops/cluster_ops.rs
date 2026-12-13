@@ -80,7 +80,7 @@ pub fn cluster_node_add_schema() -> Value {
         "properties": {
             "name": {"type": "string", "description": "Unique peer label (e.g. 'lab-mac-studio' or 'gpu-box-2')."},
             "url": {"type": "string", "description": "Base URL of the remote `tachibana serve` node (e.g. 'https://10.0.0.42:7164')."},
-            "token": {"type": "string", "description": "Scoped Bearer API key (`tch_...`) minted on the peer node."},
+            "token": {"type": "string", "description": "Scoped Bearer API key (`tch_<token>`) minted on the peer node."},
             "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional labels such as ['arm64', 'high-ram', 'homelab']."},
             "insecure_tls": {"type": "boolean", "default": false, "description": "Accept self-signed TLS certificates on this peer (homelab networks only)."},
             "probe": {"type": "boolean", "default": true, "description": "Immediately probe the peer after registration (default true)."}

@@ -209,7 +209,7 @@ pub fn artifact_read_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "id": {"type": "string", "description": "Artifact ID (`art-...`) or full URI (`tachibana://artifact/art-...`)."}
+            "id": {"type": "string", "description": "Artifact ID (`art-<id>`) or full URI (`tachibana://artifact/art-<id>`)."}
         },
         "required": ["id"],
         "additionalProperties": false
