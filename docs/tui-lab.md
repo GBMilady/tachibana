@@ -55,7 +55,7 @@ them. tools/check_docs.py (make check-docs) checks the rest of the page. -->
      precision_report job││  ops marked job run here, side by side   │
    Bulk and distill      ││                                          │
  run   save form   load form   raw JSON   open result                         nothing is written unless a path is given
- lab: 128 operations in 22 groups                   a-z filter   ↑↓ op   Enter form   Ctrl-R run   F1 menus   ? explain
+ lab: 129 operations in 22 groups                   a-z filter   ↑↓ op   Enter form   Ctrl-R run   F1 menus   ? explain
 ```
 <!-- /snapshot:frame-lab-120x36 -->
 

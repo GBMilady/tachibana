@@ -1,6 +1,6 @@
 # Architecture
 
-Tachibana is organized around **one operations registry** (`src/ops/mod.rs`, 128 operations), **one bus** (`src/bus.rs`), and **one authorization door** (`Ctx::call` / `Ctx::open_call`). Every front end—TUI, headless CLI, local `tachibana web`, production `tachibana serve`, stdio MCP, Streamable HTTP `/mcp`, Cluster Mesh peers, Lab DAG Workflows, TachibanaScript notebooks, and scheduled timers—calls the exact same operations through the exact same enforcement layer.
+Tachibana is organized around **one operations registry** (`src/ops/mod.rs`, 129 operations), **one bus** (`src/bus.rs`), and **one authorization door** (`Ctx::call` / `Ctx::open_call`). Every front end—TUI, headless CLI, local `tachibana web`, production `tachibana serve`, stdio MCP, Streamable HTTP `/mcp`, Cluster Mesh peers, Lab DAG Workflows, TachibanaScript notebooks, and scheduled timers—calls the exact same operations through the exact same enforcement layer.
 
 ## System Topology
 
@@ -44,7 +44,7 @@ flowchart TB
 
 | Module | Responsibility |
 |---|---|
-| `src/ops/` | Single source of truth for all 128 operations, JSON schemas, uniform envelopes (`schema`, `tool`, `generated_utc`, `provenance`), and result-view adapters (`src/ops/view.rs`). |
+| `src/ops/` | Single source of truth for all 129 operations, JSON schemas, uniform envelopes (`schema`, `tool`, `generated_utc`, `provenance`), and result-view adapters (`src/ops/view.rs`). |
 | `src/bus.rs` | Single call door (`Ctx::open_call` / `Call::run`), caller/principal propagation via `CallFrame`, cancellation, and the 65,536-event ordered ring buffer (`Bus::subscribe`). |
 | `src/auth.rs` | Argon2id password hashing, 192-bit SHA-256-hashed Bearer API keys (`tch_...`), browser sessions with CSRF tokens, four built-in RBAC tiers, per-key call/wall budgets, canonicalized filesystem path sandboxing, login rate limiting, and JSONL audit logging. |
 | `src/server.rs` | Production async HTTP/1.1 + HTTP/2 + SSE network daemon (`tachibana serve`) on Tokio, Axum, Tower-HTTP, and optional native Rustls TLS. Serves `/api/auth/*`, `/api/v1/*`, `/mcp`, `/healthz`, `/readyz`, and the embedded SPA. |

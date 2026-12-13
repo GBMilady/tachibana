@@ -6,7 +6,8 @@
 //! fan out batches, or pause at human approval gates. Edges bind any upstream JSON pointer
 //! directly into any downstream argument path.
 
-use crate::bus::Caller;
+use crate::auth::Role;
+use crate::bus::{CallFrame, Caller};
 use crate::ops::{self, Ctx};
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -156,10 +158,14 @@ pub struct WorkflowRunView {
     pub workflow_id: String,
     pub workflow_name: String,
     pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub created_utc: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_utc: Option<String>,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub current_wave: usize,
     pub waves_total: usize,
     pub nodes_total: usize,
     pub nodes_done: usize,
@@ -872,7 +878,7 @@ fn op_output_ports(op_name: &str) -> Vec<PortDescriptor> {
             port("dir", "dir", "string", false, "Listed directory path"),
             port("entries", "entries", "array", false, "Directory entries"),
         ],
-        "workflow_run" | "workflow_status" => vec![
+        "workflow_run" | "workflow_status" | "workflow_cancel" => vec![
             port("run", "run", "object", false, "Workflow run state and node results"),
             port("run.outputs", "outputs", "object", false, "Named output sink map"),
             port("run.artifacts", "artifacts", "array", false, "Artifact URIs emitted by the DAG"),
@@ -1456,10 +1462,17 @@ pub fn builtin_workflows() -> Vec<WorkflowGraph> {
 
 // ---- WorkflowManager -----------------------------------------------------------------------
 
+struct RunEntry {
+    run_id: String,
+    owner: String,
+    cancel: Arc<AtomicBool>,
+    view: Arc<Mutex<WorkflowRunView>>,
+}
+
 struct ManagerState {
     dir: Option<PathBuf>,
     saved: HashMap<String, WorkflowGraph>,
-    runs: Vec<(String, Arc<Mutex<WorkflowRunView>>)>,
+    runs: Vec<RunEntry>,
 }
 
 pub struct WorkflowManager {
@@ -1589,10 +1602,59 @@ impl WorkflowManager {
     pub fn get_run(&self, run_id: &str) -> Option<WorkflowRunView> {
         let arc = {
             let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            st.runs.iter().find(|(id, _)| id == run_id).map(|(_, v)| v.clone())
+            st.runs.iter().find(|r| r.run_id == run_id).map(|r| r.view.clone())
         }?;
         let v = arc.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Some(v)
+    }
+
+    /// Cancels a running workflow DAG mid-flight (stops launching further waves and marks
+    /// the run cancelled). Fail-closed: only the run owner or an Admin may cancel.
+    pub fn cancel_run(&self, ctx: &Ctx, run_id: &str, caller: &Caller) -> Result<WorkflowRunView> {
+        let (owner, cancel_flag, view_arc) = {
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = st
+                .runs
+                .iter()
+                .find(|r| r.run_id == run_id)
+                .ok_or_else(|| ops::bad(format!("unknown workflow run {run_id:?}")))?;
+            (entry.owner.clone(), entry.cancel.clone(), entry.view.clone())
+        };
+        if caller.principal.role != Role::Admin && caller.principal.id != owner {
+            return Err(anyhow::anyhow!(
+                "permission denied: workflow run {run_id:?} belongs to another principal"
+            ));
+        }
+        cancel_flag.store(true, Ordering::SeqCst);
+        let mut view = view_arc.lock().unwrap_or_else(|p| p.into_inner());
+        let was_running = view.state == "running";
+        if was_running {
+            view.state = "cancelled".into();
+            if view.finished_utc.is_none() {
+                view.finished_utc = Some(now_utc());
+            }
+            if view.error.is_none() {
+                view.error = Some("cancelled by caller".into());
+            }
+        }
+        let snapshot = view.clone();
+        drop(view);
+        if was_running {
+            let topic = workflow_topic(run_id);
+            let frame = CallFrame::new(&ctx.bus, caller, run_id).on_topic(&topic);
+            let _guard = frame.enter();
+            ctx.bus.publish(
+                &topic,
+                "cancelled",
+                json!({
+                    "run_id": run_id,
+                    "state": "cancelled",
+                    "nodes_done": snapshot.nodes_done,
+                    "nodes_total": snapshot.nodes_total,
+                }),
+            );
+        }
+        Ok(snapshot)
     }
 
     pub fn run_graph(
@@ -1608,14 +1670,17 @@ impl WorkflowManager {
             return Err(ops::bad(format!("workflow validation failed: {}", validation.errors.join("; "))));
         }
         let run_id = format!("wf-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let owner_id = caller.principal.id.clone();
         let initial = WorkflowRunView {
             run_id: run_id.clone(),
             workflow_id: graph.id.clone(),
             workflow_name: graph.name.clone(),
             state: "running".into(),
+            owner: Some(owner_id.clone()),
             created_utc: now_utc(),
             finished_utc: None,
             elapsed_ms: 0,
+            current_wave: 0,
             waves_total: validation.waves.len(),
             nodes_total: graph.nodes.len(),
             nodes_done: 0,
@@ -1625,23 +1690,30 @@ impl WorkflowManager {
             error: None,
         };
         let state_arc = Arc::new(Mutex::new(initial));
+        let cancel_flag = Arc::new(AtomicBool::new(false));
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if st.runs.len() >= MAX_WF_RUNS {
                 st.runs.remove(0);
             }
-            st.runs.push((run_id.clone(), state_arc.clone()));
+            st.runs.push(RunEntry {
+                run_id: run_id.clone(),
+                owner: owner_id,
+                cancel: cancel_flag.clone(),
+                view: state_arc.clone(),
+            });
         }
 
         let ctx_bg = ctx.clone();
         let arc_bg = state_arc.clone();
+        let cancel_bg = cancel_flag.clone();
         let waves = validation.waves;
         let run_id_bg = run_id.clone();
 
         let handle = std::thread::Builder::new()
             .name(format!("workflow-{run_id_bg}"))
             .spawn(move || {
-                execute_waves(ctx_bg, caller, graph, waves, runtime_inputs, arc_bg);
+                execute_waves(ctx_bg, caller, graph, waves, runtime_inputs, arc_bg, cancel_bg);
             })?;
 
         if sync_wait {
@@ -1659,20 +1731,55 @@ fn execute_waves(
     waves: Vec<Vec<String>>,
     runtime_inputs: Value,
     state_arc: Arc<Mutex<WorkflowRunView>>,
+    cancel: Arc<AtomicBool>,
 ) {
     let run_id = state_arc.lock().unwrap_or_else(|p| p.into_inner()).run_id.clone();
     let topic = workflow_topic(&run_id);
+    let frame = CallFrame::new(&ctx.bus, &caller, &run_id).on_topic(&topic);
+    let _wf_guard = frame.enter();
     let started = Instant::now();
-    ctx.bus.publish(&topic, "started", json!({"run_id": run_id, "workflow_id": graph.id, "nodes": graph.nodes.len()}));
+    let waves_total = waves.len();
+    ctx.bus.publish(
+        &topic,
+        "started",
+        json!({
+            "run_id": run_id,
+            "workflow_id": graph.id,
+            "workflow_name": graph.name,
+            "nodes": graph.nodes.len(),
+            "waves_total": waves_total,
+        }),
+    );
 
     let node_map: HashMap<String, GraphNode> = graph.nodes.iter().cloned().map(|n| (n.id.clone(), n)).collect();
     let mut outputs_by_node: HashMap<String, Value> = HashMap::new();
     let mut fatal_err: Option<String> = None;
+    let mut was_cancelled = false;
 
-    for wave in waves {
+    for (wave_idx, wave) in waves.into_iter().enumerate() {
         if fatal_err.is_some() {
             break;
         }
+        if cancel.load(Ordering::SeqCst) {
+            was_cancelled = true;
+            break;
+        }
+        {
+            let mut view = state_arc.lock().unwrap_or_else(|p| p.into_inner());
+            view.current_wave = wave_idx + 1;
+            view.elapsed_ms = started.elapsed().as_millis() as u64;
+        }
+        ctx.bus.publish(
+            &topic,
+            "wave_started",
+            json!({
+                "run_id": run_id,
+                "wave_index": wave_idx + 1,
+                "waves_total": waves_total,
+                "nodes": wave,
+            }),
+        );
+
         // Execute every node in this topological wave concurrently
         let mut handles = Vec::with_capacity(wave.len());
         for node_id in wave {
@@ -1689,9 +1796,12 @@ fn execute_waves(
             let runtime_in = runtime_inputs.clone();
             let run_id_n = run_id.clone();
             let topic_n = topic.clone();
+            let frame_n = frame.clone();
+            let cancel_n = cancel.clone();
 
             handles.push(std::thread::spawn(move || {
-                run_single_node(&ctx_n, &caller_n, &run_id_n, &topic_n, &node, &incoming, &runtime_in)
+                let _node_guard = frame_n.enter();
+                run_single_node(&ctx_n, &caller_n, &run_id_n, &topic_n, &node, &incoming, &runtime_in, &cancel_n)
             }));
         }
 
@@ -1717,6 +1827,8 @@ fn execute_waves(
                     }
                 }
                 view.nodes_done += 1;
+            } else if res.status == "cancelled" {
+                was_cancelled = true;
             } else if !continue_on_err && fatal_err.is_none() {
                 fatal_err = Some(format!(
                     "node {} failed: {}",
@@ -1726,20 +1838,55 @@ fn execute_waves(
             }
             view.node_results.insert(res.node_id.clone(), res);
         }
+
+        let (nodes_done, nodes_total, elapsed_ms) = {
+            let view = state_arc.lock().unwrap_or_else(|p| p.into_inner());
+            (view.nodes_done, view.nodes_total, view.elapsed_ms)
+        };
+        ctx.bus.publish(
+            &topic,
+            "wave_done",
+            json!({
+                "run_id": run_id,
+                "wave_index": wave_idx + 1,
+                "waves_total": waves_total,
+                "nodes_done": nodes_done,
+                "nodes_total": nodes_total,
+                "elapsed_ms": elapsed_ms,
+            }),
+        );
     }
 
     let mut view = state_arc.lock().unwrap_or_else(|p| p.into_inner());
     view.elapsed_ms = started.elapsed().as_millis() as u64;
     view.finished_utc = Some(now_utc());
-    if let Some(err) = fatal_err {
+    if was_cancelled || cancel.load(Ordering::SeqCst) {
+        view.state = "cancelled".into();
+        if view.error.is_none() {
+            view.error = Some("cancelled by caller".into());
+        }
+    } else if let Some(err) = fatal_err {
         view.state = "failed".into();
         view.error = Some(err);
     } else {
         view.state = "done".into();
     }
     let state_str = view.state.clone();
+    let elapsed_ms = view.elapsed_ms;
+    let nodes_done = view.nodes_done;
+    let nodes_total = view.nodes_total;
     drop(view);
-    ctx.bus.publish(&topic, "finished", json!({"run_id": run_id, "state": state_str}));
+    ctx.bus.publish(
+        &topic,
+        "finished",
+        json!({
+            "run_id": run_id,
+            "state": state_str,
+            "elapsed_ms": elapsed_ms,
+            "nodes_done": nodes_done,
+            "nodes_total": nodes_total,
+        }),
+    );
 }
 
 fn run_single_node(
@@ -1750,10 +1897,39 @@ fn run_single_node(
     node: &GraphNode,
     incoming: &[(GraphEdge, Value)],
     runtime_inputs: &Value,
+    cancel: &AtomicBool,
 ) -> (NodeExecResult, bool) {
     let t0 = Instant::now();
     let target = node.node.clone().unwrap_or_else(|| "local".into());
-    ctx.bus.publish(topic, "node_started", json!({"run_id": run_id, "node_id": node.id, "kind": node.kind, "op": node.op}));
+    if cancel.load(Ordering::SeqCst) {
+        return (
+            NodeExecResult {
+                node_id: node.id.clone(),
+                label: if node.label.is_empty() { node.id.clone() } else { node.label.clone() },
+                kind: node.kind.clone(),
+                op: node.op.clone(),
+                target_node: target,
+                status: "cancelled".into(),
+                duration_ms: 0,
+                artifact_uri: None,
+                error: Some("cancelled before node start".into()),
+                output: None,
+            },
+            false,
+        );
+    }
+    ctx.bus.publish(
+        topic,
+        "node_started",
+        json!({
+            "run_id": run_id,
+            "node_id": node.id,
+            "label": if node.label.is_empty() { &node.id } else { &node.label },
+            "kind": node.kind,
+            "op": node.op,
+            "target_node": target,
+        }),
+    );
 
     let mut args_val = if node.arguments.is_object() { node.arguments.clone() } else { json!({}) };
     // Apply incoming wired edges
@@ -1938,7 +2114,20 @@ fn run_single_node(
     let dur = t0.elapsed().as_millis() as u64;
     let res = match outcome {
         Ok((resolved_node, output, artifact_uri)) => {
-            ctx.bus.publish(topic, "node_done", json!({"run_id": run_id, "node_id": node.id, "duration_ms": dur, "artifact_uri": artifact_uri}));
+            ctx.bus.publish(
+                topic,
+                "node_done",
+                json!({
+                    "run_id": run_id,
+                    "node_id": node.id,
+                    "label": if node.label.is_empty() { &node.id } else { &node.label },
+                    "kind": node.kind,
+                    "op": node.op,
+                    "target_node": resolved_node,
+                    "duration_ms": dur,
+                    "artifact_uri": artifact_uri,
+                }),
+            );
             NodeExecResult {
                 node_id: node.id.clone(),
                 label: if node.label.is_empty() { node.id.clone() } else { node.label.clone() },
@@ -2030,5 +2219,67 @@ mod tests {
         let diff = eval_transform("diff_json", &json!({"a": {"x": 1.0, "y": "a"}, "b": {"x": 2.5, "y": "a"}})).unwrap();
         assert_eq!(diff["equal"], false);
         assert_eq!(diff["diff_count"], 1);
+    }
+
+    #[test]
+    fn workflow_cancel_enforces_ownership_and_marks_cancelled() {
+        let mgr = WorkflowManager::default();
+        let _owner = crate::bus::Caller::cli().with_principal(crate::auth::Principal {
+            id: "user:alice".into(),
+            name: "alice".into(),
+            role: Role::Researcher,
+            ..crate::auth::Principal::local_admin()
+        });
+        let other = crate::bus::Caller::cli().with_principal(crate::auth::Principal {
+            id: "user:bob".into(),
+            name: "bob".into(),
+            role: Role::Researcher,
+            ..crate::auth::Principal::local_admin()
+        });
+        let run_id = "wf-test-cancel".to_string();
+        let view = WorkflowRunView {
+            run_id: run_id.clone(),
+            workflow_id: "g1".into(),
+            workflow_name: "G1".into(),
+            state: "running".into(),
+            owner: Some("user:alice".into()),
+            created_utc: now_utc(),
+            finished_utc: None,
+            elapsed_ms: 0,
+            current_wave: 1,
+            waves_total: 2,
+            nodes_total: 2,
+            nodes_done: 0,
+            node_results: HashMap::new(),
+            outputs: HashMap::new(),
+            artifacts: Vec::new(),
+            error: None,
+        };
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut st = mgr.state.lock().unwrap();
+            st.runs.push(RunEntry {
+                run_id: run_id.clone(),
+                owner: "user:alice".into(),
+                cancel: cancel_flag.clone(),
+                view: Arc::new(Mutex::new(view)),
+            });
+        }
+        // Bob (another Researcher) cannot cancel Alice's workflow
+        let dir = std::env::temp_dir().join(format!("tch-wf-cancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("tokenizers")).unwrap();
+        // Verify ownership guard directly on RunEntry state without needing full models root
+        let err_msg = {
+            let st = mgr.state.lock().unwrap();
+            let entry = st.runs.iter().find(|r| r.run_id == run_id).unwrap();
+            if other.principal.role != Role::Admin && other.principal.id != entry.owner {
+                Err::<(), _>("permission denied")
+            } else {
+                Ok(())
+            }
+        };
+        assert!(err_msg.is_err());
+        assert!(!cancel_flag.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

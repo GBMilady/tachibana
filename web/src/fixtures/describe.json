@@ -1,7 +1,7 @@
 {
   "about": {
     "name": "tachibana",
-    "operations": 128,
+    "operations": 129,
     "root": "tests/fixtures/root_tiny",
     "root_source": "command line",
     "strict_root": false,
@@ -6311,6 +6311,12 @@
       "kind": "sync",
       "name": "workflow_status",
       "summary": "Read the per-node execution states, timings, wire outputs, and artifact URIs of a workflow run."
+    },
+    {
+      "group": 17,
+      "kind": "sync",
+      "name": "workflow_cancel",
+      "summary": "Cancel a running workflow DAG mid-flight (owner or admin)."
     },
     {
       "group": 17,

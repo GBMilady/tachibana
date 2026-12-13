@@ -2416,6 +2416,10 @@ export interface OpArgs {
     mem_guard?: "enforce" | "warn" | "off";
     run_id: string;
   };
+  workflow_cancel: {
+    mem_guard?: "enforce" | "warn" | "off";
+    run_id: string;
+  };
   workflow_save: {
     graph: Record<string, unknown>;
     mem_guard?: "enforce" | "warn" | "off";

@@ -1,6 +1,7 @@
 //! Lab DAG Workflow Compositor & Expanded Dataflow Operations:
-//! `workflow_run`, `workflow_status`, `workflow_save`, `workflow_load`, `workflow_list`,
-//! `workflow_delete`, `workflow_validate`, `data_transform`, `prompt_template`, `batch_fanout`.
+//! `workflow_run`, `workflow_status`, `workflow_cancel`, `workflow_save`, `workflow_load`,
+//! `workflow_list`, `workflow_delete`, `workflow_validate`, `data_transform`, `prompt_template`,
+//! `batch_fanout`.
 
 use super::{args, bad, Ctx, JobCtl};
 use crate::bus::{self, Caller};
@@ -111,6 +112,31 @@ pub fn workflow_status(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
         .get_run(&a.run_id)
         .ok_or_else(|| bad(format!("unknown workflow run {:?}", a.run_id)))?;
     Ok(ctx.finish("workflow_status", json!({"run": view}), &[]))
+}
+
+// ---- workflow_cancel -----------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkflowCancelArgs {
+    run_id: String,
+}
+
+pub fn workflow_cancel_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string", "description": "Active workflow run ID returned by `workflow_run` to cancel mid-flight."}
+        },
+        "required": ["run_id"],
+        "additionalProperties": false
+    })
+}
+
+pub fn workflow_cancel(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
+    let a: WorkflowCancelArgs = args(a)?;
+    let view = ctx.workflows.cancel_run(ctx, &a.run_id, &current_caller())?;
+    Ok(ctx.finish("workflow_cancel", json!({"run": view}), &[]))
 }
 
 // ---- workflow_save -------------------------------------------------------------------------

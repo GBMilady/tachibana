@@ -245,6 +245,7 @@ pub fn good_arguments(s: &mut dyn Setup, dir: &Path) -> Vec<Good> {
         good("workflow_list", json!({})),
         good("workflow_run", json!({"graph": wf_graph, "inputs": {"who": "Tachibana"}, "wait": true})).either(&["id", "graph"]),
         good("workflow_status", json!({"run_id": wf_run})),
+        good("workflow_cancel", json!({"run_id": wf_run})),
         good("workflow_delete", json!({"id": "test-wf"})),
         good("data_transform", json!({"mode": "math", "config": {"op": "add", "a": 2, "b": 3}})),
         good("prompt_template", json!({"template": "Hello {{name}}", "vars": {"name": "Lain"}})),

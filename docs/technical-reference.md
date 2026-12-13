@@ -61,7 +61,7 @@ client ── HTTP/SSE or stdio ──► server / mcp / tui
                                   Bus ──► event ring ──► SSE / MCP notifications / TUI
                                    │
                                    ▼
-                             ops::run_op (128 operations)
+                             ops::run_op (129 operations)
                                    │
        ┌───────────┬───────────────┼────────────────┬───────────────┐
        ▼           ▼               ▼                ▼               ▼

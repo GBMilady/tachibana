@@ -253,13 +253,13 @@ The Lab is one generic front end for every operation, in four modes:
 - **Compositor.** A React Flow visual DAG editor inside resizable, collapsible side
   docks with a MiniMap, zoom/fit controls, toggleable 16px snap-to-grid, box-select
   (`Shift+drag`), keyboard deletion, and Undo/Redo (`Cmd+Z` / `Cmd+Shift+Z`). Drop
-  nodes (Input, any of the 128 operations, Transform, Fanout, Script, Branch, Output),
+  nodes (Input, any of the 129 operations, Transform, Fanout, Script, Branch, Output),
   wire typed output sockets to typed input sockets, configure each wire's source path
   and destination argument, then validate and run. Independent nodes execute in parallel
   waves. Workflows can be saved, loaded, exported and imported as JSON.
 - **Notebook.** A Jupyter-style multi-cell editor for TachibanaScript powered by
   CodeMirror 6 (line numbers, bracket matching, code folding, `Mod+F` search, live `@op`
-  autocomplete across all 128 operations, `Shift+Enter` / `Mod+Enter` execution) and a
+  autocomplete across all 129 operations, `Shift+Enter` / `Mod+Enter` execution) and a
   persistent kernel: variables survive between cells. Notebooks can be compiled to a DAG
   and a DAG decompiled back to script.
 - **Schedules.** Create cron, interval or one-shot timers that run a saved workflow,
