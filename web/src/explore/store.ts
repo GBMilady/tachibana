@@ -29,45 +29,19 @@ import type {
   SnapshotRecord,
 } from "./types";
 
+import {
+  loadPersistedSlots,
+  parseRecipeDrafts,
+  parseSlotsBundle,
+  persistSlots,
+  serializeSlotsBundle,
+  SLOT_COUNT,
+  slotReportCache,
+  summarizeReport,
+} from "./slotsStorage";
+
+export { SLOT_COUNT };
 export const EXPLORE_SCOPE = "explore";
-export const SLOT_COUNT = 12;
-const SLOTS_STORAGE_KEY = "tachibana.explore.slots.v1";
-
-/** In-memory cache of full FlowReports for saved slots (too large for localStorage quota). */
-const slotReportCache = new Map<number, FlowReport>();
-
-function loadPersistedSlots(): (SaveSlot | null)[] {
-  const empty: (SaveSlot | null)[] = Array.from({ length: SLOT_COUNT }, () => null);
-  try {
-    const raw = localStorage.getItem(SLOTS_STORAGE_KEY);
-    if (!raw) return empty;
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return empty;
-    for (let i = 0; i < SLOT_COUNT; i++) {
-      const item = parsed[i] as SaveSlot | null | undefined;
-      if (item && typeof item === "object" && typeof item.model === "string") {
-        empty[i] = { ...item, slot: i, report: slotReportCache.get(i) };
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return empty;
-}
-
-function persistSlots(slots: (SaveSlot | null)[]): void {
-  try {
-    const stripped = slots.map((sl) => {
-      if (!sl) return null;
-      const copy = { ...sl };
-      delete copy.report;
-      return copy;
-    });
-    localStorage.setItem(SLOTS_STORAGE_KEY, JSON.stringify(stripped));
-  } catch {
-    // ignore quota errors
-  }
-}
 
 export interface ExploreState {
   // Run configuration
@@ -766,26 +740,6 @@ export function triggerCameraPreset(preset: CameraPreset): void {
 
 // ---- 12-Slot Experiment Save / Load Bank & A/B Comparison Pinning -------------------------------
 
-function summarizeReport(rep: FlowReport | null): SaveSlot["summary"] {
-  if (!rep) {
-    return { steps: 0, layers: 0, peakKl: 0, meanEntropy: 0, firstDiff: null, pcaTotal: 0, editedPreview: "" };
-  }
-  const peakKl = rep.steps.reduce((m, st) => Math.max(m, st.kl_from_base ?? 0), 0);
-  const meanEntropy = rep.steps.length
-    ? rep.steps.reduce((a, st) => a + st.entropy, 0) / rep.steps.length
-    : 0;
-  const pcaTotal = rep.pca.explained.reduce((a, b) => a + b, 0);
-  return {
-    steps: rep.steps.length,
-    layers: rep.arch.n_layers,
-    peakKl,
-    meanEntropy,
-    firstDiff: rep.first_difference ?? null,
-    pcaTotal,
-    editedPreview: (rep.edited_text || "").replace(/\s+/g, " ").trim().slice(0, 64),
-  };
-}
-
 /** Save the current Observatory setup + active 3D trace into slot `0..11`. */
 export function saveToSlot(slot: number, customName?: string): void {
   if (slot < 0 || slot >= SLOT_COUNT) return;
@@ -906,28 +860,12 @@ export function resolveCompareRef(
 }
 
 export function exportSlotsBundleJson(): string {
-  const s = explore.get();
-  const nonNull = s.slots.map((sl) => {
-    if (!sl) return null;
-    const copy = { ...sl };
-    delete copy.report;
-    return copy;
-  });
-  return JSON.stringify({ schema: "tachibana/explore-slots/v1", slots: nonNull }, null, 2);
+  return serializeSlotsBundle(explore.get().slots);
 }
 
 export function importSlotsBundleJson(raw: string): boolean {
   try {
-    const parsed = JSON.parse(raw) as { slots?: (SaveSlot | null)[] };
-    if (!Array.isArray(parsed.slots)) {
-      status("Slot bundle must contain a `slots` array.", "error");
-      return false;
-    }
-    const next: (SaveSlot | null)[] = Array.from({ length: SLOT_COUNT }, (_, i) => {
-      const item = parsed.slots?.[i];
-      if (!item || typeof item !== "object" || typeof item.model !== "string") return null;
-      return { ...item, slot: i, report: slotReportCache.get(i) };
-    });
+    const next = parseSlotsBundle(raw);
     persistSlots(next);
     patchExplore({ slots: next });
     const count = next.filter(Boolean).length;
@@ -955,48 +893,9 @@ export function exportRecipeJson(): string {
 
 export function importRecipeJson(raw: string): boolean {
   try {
-    const parsed = JSON.parse(raw) as { interventions?: Record<string, unknown>[]; doses?: Record<string, unknown>[] };
-    const nextIv: InterventionDraft[] = [];
-    for (const iv of parsed.interventions ?? []) {
-      const kind = String(iv.kind ?? "");
-      if (kind === "ablate" || kind === "boost" || kind === "clamp") {
-        nextIv.push({
-          id: uid("iv"),
-          enabled: true,
-          kind,
-          layer: Number(iv.layer ?? 0),
-          target: (iv.target as "ffn" | "anchor" | "shared") ?? "ffn",
-          ...(iv.expert !== undefined ? { expert: Number(iv.expert) } : {}),
-          indices: Array.isArray(iv.indices) ? iv.indices.map(Number) : [0],
-          ...(kind === "boost" ? { factor: Number(iv.factor ?? 2) } : {}),
-          ...(kind === "clamp" ? { value: Number(iv.value ?? 1) } : {}),
-        } as InterventionDraft);
-      } else if (kind === "force_experts" || kind === "ban_experts") {
-        nextIv.push({
-          id: uid("iv"),
-          enabled: true,
-          kind,
-          layer: Number(iv.layer ?? 0),
-          experts: Array.isArray(iv.experts) ? iv.experts.map(Number) : [],
-        });
-      }
-    }
-    const nextDoses: DoseDraft[] = (parsed.doses ?? []).map((d, i) => {
-      const vec = Array.isArray(d.vector) ? d.vector.map(Number) : [];
-      return {
-        id: uid("dose"),
-        enabled: true,
-        label: String(d.label ?? `imported dose ${i + 1}`),
-        site: String(d.site ?? "resid_post.0"),
-        scale: Number(d.scale ?? 1),
-        include_prompt: d.include_prompt !== false,
-        vector: vec,
-        norm: Math.sqrt(vec.reduce((a, x) => a + x * x, 0)),
-        source: "import",
-      };
-    });
-    patchExplore({ interventions: nextIv, doses: nextDoses });
-    status(`Imported ${nextIv.length} intervention(s) and ${nextDoses.length} dose(s).`);
+    const { interventions, doses } = parseRecipeDrafts(raw, uid);
+    patchExplore({ interventions, doses });
+    status(`Imported ${interventions.length} intervention(s) and ${doses.length} dose(s).`);
     return true;
   } catch (e) {
     status(`Recipe JSON error: ${errorText(e)}`, "error");

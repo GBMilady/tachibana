@@ -12,7 +12,7 @@ security (`script-src 'self'`, zero inline scripts, zero raw colors).
 | Phase | Name | Status | Scope |
 | :--- | :--- | :--- | :--- |
 | **Phase A** | Shell & Reliability Foundation | **Shipped** | Unified `WorkbenchViewRegistry`, deep-link hydration, pane `ErrorBoundary` + WebGL context-loss recovery, Global Activity & Approval Center, Toast Stack, Studio Bar Cluster Target switcher |
-| **Phase B** | Unified Design Kit & Studio Ergonomics | **Planned (Locked)** | Consolidate TUI controls + `plat-*` + Studio CSS into one cohesive themed primitive kit; bring TanStack `DataTable` to Eval & Arena; Studio-native inline controls; decompose giant view monoliths (`Chat`, `Compositor`, `explore/store`, `Arena`, `Settings`) |
+| **Phase B** | Unified Design Kit & Studio Ergonomics | **Shipped** | Unified themed primitive kit (`primitives.tsx`), Radix-backed `Dialog`, Studio inline quick bars on Playground & Eval (with live filtering & CSV export), decomposed `Compositor` (`compositor/*`), `explore/store` (`slotsStorage.ts`), and `Chat` (`TranscriptPane.tsx`) |
 | **Phase C** | Superlab Workflows & Persistence | **Planned (Locked)** | IndexedDB/localStorage auto-saved drafts + dirty badges + multi-document tabs for DAGs, Notebooks & Observatory Slots; live wave-by-wave SSE streaming & mid-flight cancellation in React Flow DAGs; Unified Artifact & Experiment Lineage Hub (`tachibana://artifact/*`) |
 | **Phase D** | Hardware-Agnostic & Pluggable Platform | **Planned (Locked)** | Backend-driven Deployment Target Profiles (replacing hardcoded hardware labels); dynamic active-model defaults everywhere; pluggable registries for Views, Lab Result Renderers, 3D Observatory Scenes, and Harness Playbooks (launch any saved DAG or Notebook as a gated playbook) |
 
