@@ -119,8 +119,9 @@ fn gguf_inspect_qwen4_dflash_and_inkling2_loop() {
         .add_meta("qwen4exp.hyper_connection.count", GgufValue::U32(4))
         .add_meta("tokenizer.ggml.pre", GgufValue::String("qwen4".into()))
         .add_meta("tokenizer.chat_template", GgufValue::String("{% for m in messages %}{{ m.content }}{% endfor %}".into()));
-    // Q5_K (type 13): 1 block of 256 elems = 176 bytes
-    q4.add_tensor("blk.0.ffn_gate_exps.weight", vec![256, 1], GgmlType::Other(13), vec![0u8; 176]);
+    // Q5_K (type 13, native): 1 block of 256 elems = 176 bytes; Q2_K (type 10, external-only): 84 bytes
+    q4.add_tensor("blk.0.ffn_gate_exps.weight", vec![256, 1], GgmlType::Q5K, vec![0u8; 176]);
+    q4.add_tensor("blk.0.ffn_down_exps.weight", vec![256, 1], GgmlType::Other(10), vec![0u8; 84]);
     let q4_bytes = q4.build();
     let q4_file = GgufFile::from_bytes(q4_bytes.clone()).unwrap();
     let q4_sum = q4_file.summary();
@@ -133,7 +134,9 @@ fn gguf_inspect_qwen4_dflash_and_inkling2_loop() {
     assert!(!q4_sum.native_runnable);
     assert_eq!(q4_sum.recommended_provider, "llama_server");
     assert_eq!(q4_sum.tensor_types.get("Q5_K"), Some(&1));
-    assert!(q4_file.load_weight_2d("blk.0.ffn_gate_exps.weight").is_err());
+    assert_eq!(q4_sum.tensor_types.get("Q2_K"), Some(&1));
+    assert!(q4_file.load_weight_2d("blk.0.ffn_gate_exps.weight").is_ok());
+    assert!(q4_file.load_weight_2d("blk.0.ffn_down_exps.weight").is_err());
 
     // Verify `model_info` op inspects a `.gguf` file on disk directly!
     let tmp = std::env::temp_dir().join(format!("tachibana-qwen4-test-{}.gguf", std::process::id()));
@@ -175,15 +178,18 @@ fn gguf_inspect_qwen4_dflash_and_inkling2_loop() {
         .add_meta("inkling2_loop.loop_count", GgufValue::U32(3))
         .add_meta("inkling2_loop.context_length", GgufValue::U32(1_048_576))
         .add_meta("inkling2_loop.expert_count", GgufValue::U32(64));
-    // MXFP4 (type 39): 1 block of 32 elems = 17 bytes
-    ink.add_tensor("blk.6.ffn_up_exps.weight", vec![32, 1], GgmlType::Other(39), vec![0u8; 17]);
-    let ink_sum = GgufFile::from_bytes(ink.build()).unwrap().summary();
+    // MXFP4 (type 39, native): 1 block of 32 elems = 17 bytes
+    ink.add_tensor("blk.6.ffn_up_exps.weight", vec![32, 1], GgmlType::Mxfp4, vec![0u8; 17]);
+    let ink_file = GgufFile::from_bytes(ink.build()).unwrap();
+    assert!(ink_file.load_weight_2d("blk.6.ffn_up_exps.weight").is_ok());
+    let ink_sum = ink_file.summary();
     assert_eq!(ink_sum.architecture, "inkling2_loop");
     assert!(ink_sum.is_looped_transformer);
     assert_eq!(ink_sum.block_count, Some(24));
     assert_eq!(ink_sum.effective_layers, Some(48));
     assert_eq!(ink_sum.tensor_types.get("MXFP4"), Some(&1));
-    assert_eq!(ink_sum.recommended_provider, "llama_server");
+    assert!(ink_sum.native_runnable);
+    assert_eq!(ink_sum.recommended_provider, "native");
 
     // ChatTemplate family mapping & inline reasoning splitter
     assert_eq!(ChatTemplate::for_family("qwen4exp"), ChatTemplate::ChatMl);

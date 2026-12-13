@@ -1061,6 +1061,13 @@ fn serve_cmd(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, ses
     let mut data_dirs: Vec<_> = a.values("--data-dir")?.iter().map(|d| registry::expand_home(d)).collect();
     let node_name = a.value("--node-name")?;
     let node_tags = tachibana::cluster::merge_tags(a.values("--node-tag")?);
+    let backend_opt = a.value("--backend")?;
+    if let Some(ref b) = backend_opt {
+        if tachibana::gpu::BackendPreference::parse(b).is_none() {
+            return Err(bad(format!("--backend must be auto|cpu|simd|metal|cuda|rocm|wgpu, got {b:?}")));
+        }
+        std::env::set_var("TACHIBANA_BACKEND", b);
+    }
     let peers = a.values("--peer")?;
     let peer_token = a.value("--peer-token")?;
     let admin_user = a.value("--admin-user")?.unwrap_or_else(|| "admin".into());

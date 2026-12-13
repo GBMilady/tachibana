@@ -20,6 +20,7 @@ pub enum DeviceKind {
     Cpu,
     Metal,
     Cuda,
+    Rocm,
     Wgpu,
     Wasm,
 }
@@ -438,6 +439,341 @@ pub mod simd {
         s
     }
 
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    unsafe fn dot4_rows_neon(w0: &[f32], w1: &[f32], w2: &[f32], w3: &[f32], x: &[f32]) -> [f32; 4] {
+        use std::arch::aarch64::*;
+        let n = x.len();
+        let xp = x.as_ptr();
+        let p0 = w0.as_ptr();
+        let p1 = w1.as_ptr();
+        let p2 = w2.as_ptr();
+        let p3 = w3.as_ptr();
+        let (mut a0, mut a1, mut a2, mut a3) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0), vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        let (mut b0, mut b1, mut b2, mut b3) = (vdupq_n_f32(0.0), vdupq_n_f32(0.0), vdupq_n_f32(0.0), vdupq_n_f32(0.0));
+        let mut i = 0usize;
+        while i + 8 <= n {
+            let xv0 = vld1q_f32(xp.add(i));
+            let xv1 = vld1q_f32(xp.add(i + 4));
+            a0 = vfmaq_f32(a0, vld1q_f32(p0.add(i)), xv0);
+            b0 = vfmaq_f32(b0, vld1q_f32(p0.add(i + 4)), xv1);
+            a1 = vfmaq_f32(a1, vld1q_f32(p1.add(i)), xv0);
+            b1 = vfmaq_f32(b1, vld1q_f32(p1.add(i + 4)), xv1);
+            a2 = vfmaq_f32(a2, vld1q_f32(p2.add(i)), xv0);
+            b2 = vfmaq_f32(b2, vld1q_f32(p2.add(i + 4)), xv1);
+            a3 = vfmaq_f32(a3, vld1q_f32(p3.add(i)), xv0);
+            b3 = vfmaq_f32(b3, vld1q_f32(p3.add(i + 4)), xv1);
+            i += 8;
+        }
+        while i + 4 <= n {
+            let xv = vld1q_f32(xp.add(i));
+            a0 = vfmaq_f32(a0, vld1q_f32(p0.add(i)), xv);
+            a1 = vfmaq_f32(a1, vld1q_f32(p1.add(i)), xv);
+            a2 = vfmaq_f32(a2, vld1q_f32(p2.add(i)), xv);
+            a3 = vfmaq_f32(a3, vld1q_f32(p3.add(i)), xv);
+            i += 4;
+        }
+        let mut out = [
+            vaddvq_f32(vaddq_f32(a0, b0)),
+            vaddvq_f32(vaddq_f32(a1, b1)),
+            vaddvq_f32(vaddq_f32(a2, b2)),
+            vaddvq_f32(vaddq_f32(a3, b3)),
+        ];
+        while i < n {
+            let xv = *xp.add(i);
+            out[0] += *p0.add(i) * xv;
+            out[1] += *p1.add(i) * xv;
+            out[2] += *p2.add(i) * xv;
+            out[3] += *p3.add(i) * xv;
+            i += 1;
+        }
+        out
+    }
+
+    /// 4-row × 4-batch register-blocked NEON FMA microkernel (16 NEON accumulators,
+    /// 4× weight reuse and 4× activation reuse in registers!).
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    unsafe fn gemm_4x4_neon(
+        w0: &[f32],
+        w1: &[f32],
+        w2: &[f32],
+        w3: &[f32],
+        x0: &[f32],
+        x1: &[f32],
+        x2: &[f32],
+        x3: &[f32],
+    ) -> [[f32; 4]; 4] {
+        use std::arch::aarch64::*;
+        let n = x0.len();
+        let (pw0, pw1, pw2, pw3) = (w0.as_ptr(), w1.as_ptr(), w2.as_ptr(), w3.as_ptr());
+        let (px0, px1, px2, px3) = (x0.as_ptr(), x1.as_ptr(), x2.as_ptr(), x3.as_ptr());
+        let z = vdupq_n_f32(0.0);
+        let (mut c00, mut c01, mut c02, mut c03) = (z, z, z, z);
+        let (mut c10, mut c11, mut c12, mut c13) = (z, z, z, z);
+        let (mut c20, mut c21, mut c22, mut c23) = (z, z, z, z);
+        let (mut c30, mut c31, mut c32, mut c33) = (z, z, z, z);
+        let mut i = 0usize;
+        while i + 4 <= n {
+            let vx0 = vld1q_f32(px0.add(i));
+            let vx1 = vld1q_f32(px1.add(i));
+            let vx2 = vld1q_f32(px2.add(i));
+            let vx3 = vld1q_f32(px3.add(i));
+
+            let vw0 = vld1q_f32(pw0.add(i));
+            c00 = vfmaq_f32(c00, vw0, vx0);
+            c01 = vfmaq_f32(c01, vw0, vx1);
+            c02 = vfmaq_f32(c02, vw0, vx2);
+            c03 = vfmaq_f32(c03, vw0, vx3);
+
+            let vw1 = vld1q_f32(pw1.add(i));
+            c10 = vfmaq_f32(c10, vw1, vx0);
+            c11 = vfmaq_f32(c11, vw1, vx1);
+            c12 = vfmaq_f32(c12, vw1, vx2);
+            c13 = vfmaq_f32(c13, vw1, vx3);
+
+            let vw2 = vld1q_f32(pw2.add(i));
+            c20 = vfmaq_f32(c20, vw2, vx0);
+            c21 = vfmaq_f32(c21, vw2, vx1);
+            c22 = vfmaq_f32(c22, vw2, vx2);
+            c23 = vfmaq_f32(c23, vw2, vx3);
+
+            let vw3 = vld1q_f32(pw3.add(i));
+            c30 = vfmaq_f32(c30, vw3, vx0);
+            c31 = vfmaq_f32(c31, vw3, vx1);
+            c32 = vfmaq_f32(c32, vw3, vx2);
+            c33 = vfmaq_f32(c33, vw3, vx3);
+            i += 4;
+        }
+        let mut out = [
+            [vaddvq_f32(c00), vaddvq_f32(c01), vaddvq_f32(c02), vaddvq_f32(c03)],
+            [vaddvq_f32(c10), vaddvq_f32(c11), vaddvq_f32(c12), vaddvq_f32(c13)],
+            [vaddvq_f32(c20), vaddvq_f32(c21), vaddvq_f32(c22), vaddvq_f32(c23)],
+            [vaddvq_f32(c30), vaddvq_f32(c31), vaddvq_f32(c32), vaddvq_f32(c33)],
+        ];
+        while i < n {
+            let (xv0, xv1, xv2, xv3) = (*px0.add(i), *px1.add(i), *px2.add(i), *px3.add(i));
+            for (r, pw) in [pw0, pw1, pw2, pw3].into_iter().enumerate() {
+                let w = *pw.add(i);
+                out[r][0] += w * xv0;
+                out[r][1] += w * xv1;
+                out[r][2] += w * xv2;
+                out[r][3] += w * xv3;
+            }
+            i += 1;
+        }
+        out
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn hsum256_ps(v: std::arch::x86_64::__m256) -> f32 {
+        use std::arch::x86_64::*;
+        let lo = _mm256_castps256_ps128(v);
+        let hi = _mm256_extractf128_ps(v, 1);
+        let sum128 = _mm_add_ps(lo, hi);
+        let shuf = _mm_movehdup_ps(sum128);
+        let sums = _mm_add_ps(sum128, shuf);
+        let shuf2 = _mm_movehl_ps(shuf, sums);
+        _mm_cvtss_f32(_mm_add_ss(sums, shuf2))
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn dot4_rows_avx2(w0: &[f32], w1: &[f32], w2: &[f32], w3: &[f32], x: &[f32]) -> [f32; 4] {
+        use std::arch::x86_64::*;
+        let n = x.len();
+        let xp = x.as_ptr();
+        let (p0, p1, p2, p3) = (w0.as_ptr(), w1.as_ptr(), w2.as_ptr(), w3.as_ptr());
+        let z = _mm256_setzero_ps();
+        let (mut a0, mut a1, mut a2, mut a3) = (z, z, z, z);
+        let mut i = 0usize;
+        while i + 8 <= n {
+            let xv = _mm256_loadu_ps(xp.add(i));
+            a0 = _mm256_fmadd_ps(_mm256_loadu_ps(p0.add(i)), xv, a0);
+            a1 = _mm256_fmadd_ps(_mm256_loadu_ps(p1.add(i)), xv, a1);
+            a2 = _mm256_fmadd_ps(_mm256_loadu_ps(p2.add(i)), xv, a2);
+            a3 = _mm256_fmadd_ps(_mm256_loadu_ps(p3.add(i)), xv, a3);
+            i += 8;
+        }
+        let mut out = [hsum256_ps(a0), hsum256_ps(a1), hsum256_ps(a2), hsum256_ps(a3)];
+        while i < n {
+            let xv = *xp.add(i);
+            out[0] += *p0.add(i) * xv;
+            out[1] += *p1.add(i) * xv;
+            out[2] += *p2.add(i) * xv;
+            out[3] += *p3.add(i) * xv;
+            i += 1;
+        }
+        out
+    }
+
+    /// 3-row × 4-batch register-blocked AVX2+FMA microkernel (12 accumulators + 4 regs = 16 YMM).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn gemm_3x4_avx2(
+        w0: &[f32],
+        w1: &[f32],
+        w2: &[f32],
+        x0: &[f32],
+        x1: &[f32],
+        x2: &[f32],
+        x3: &[f32],
+    ) -> [[f32; 4]; 3] {
+        use std::arch::x86_64::*;
+        let n = x0.len();
+        let (pw0, pw1, pw2) = (w0.as_ptr(), w1.as_ptr(), w2.as_ptr());
+        let (px0, px1, px2, px3) = (x0.as_ptr(), x1.as_ptr(), x2.as_ptr(), x3.as_ptr());
+        let z = _mm256_setzero_ps();
+        let (mut c00, mut c01, mut c02, mut c03) = (z, z, z, z);
+        let (mut c10, mut c11, mut c12, mut c13) = (z, z, z, z);
+        let (mut c20, mut c21, mut c22, mut c23) = (z, z, z, z);
+        let mut i = 0usize;
+        while i + 8 <= n {
+            let vx0 = _mm256_loadu_ps(px0.add(i));
+            let vx1 = _mm256_loadu_ps(px1.add(i));
+            let vx2 = _mm256_loadu_ps(px2.add(i));
+            let vx3 = _mm256_loadu_ps(px3.add(i));
+
+            let vw0 = _mm256_loadu_ps(pw0.add(i));
+            c00 = _mm256_fmadd_ps(vw0, vx0, c00);
+            c01 = _mm256_fmadd_ps(vw0, vx1, c01);
+            c02 = _mm256_fmadd_ps(vw0, vx2, c02);
+            c03 = _mm256_fmadd_ps(vw0, vx3, c03);
+
+            let vw1 = _mm256_loadu_ps(pw1.add(i));
+            c10 = _mm256_fmadd_ps(vw1, vx0, c10);
+            c11 = _mm256_fmadd_ps(vw1, vx1, c11);
+            c12 = _mm256_fmadd_ps(vw1, vx2, c12);
+            c13 = _mm256_fmadd_ps(vw1, vx3, c13);
+
+            let vw2 = _mm256_loadu_ps(pw2.add(i));
+            c20 = _mm256_fmadd_ps(vw2, vx0, c20);
+            c21 = _mm256_fmadd_ps(vw2, vx1, c21);
+            c22 = _mm256_fmadd_ps(vw2, vx2, c22);
+            c23 = _mm256_fmadd_ps(vw2, vx3, c23);
+            i += 8;
+        }
+        let mut out = [
+            [hsum256_ps(c00), hsum256_ps(c01), hsum256_ps(c02), hsum256_ps(c03)],
+            [hsum256_ps(c10), hsum256_ps(c11), hsum256_ps(c12), hsum256_ps(c13)],
+            [hsum256_ps(c20), hsum256_ps(c21), hsum256_ps(c22), hsum256_ps(c23)],
+        ];
+        while i < n {
+            let (xv0, xv1, xv2, xv3) = (*px0.add(i), *px1.add(i), *px2.add(i), *px3.add(i));
+            for (r, pw) in [pw0, pw1, pw2].into_iter().enumerate() {
+                let w = *pw.add(i);
+                out[r][0] += w * xv0;
+                out[r][1] += w * xv1;
+                out[r][2] += w * xv2;
+                out[r][3] += w * xv3;
+            }
+            i += 1;
+        }
+        out
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f")]
+    unsafe fn dot_avx512(x: &[f32], y: &[f32]) -> f32 {
+        use std::arch::x86_64::*;
+        let n = x.len().min(y.len());
+        let (xp, yp) = (x.as_ptr(), y.as_ptr());
+        let (mut a0, mut a1, mut a2, mut a3) = (_mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps(), _mm512_setzero_ps());
+        let mut i = 0usize;
+        while i + 64 <= n {
+            a0 = _mm512_fmadd_ps(_mm512_loadu_ps(xp.add(i)), _mm512_loadu_ps(yp.add(i)), a0);
+            a1 = _mm512_fmadd_ps(_mm512_loadu_ps(xp.add(i + 16)), _mm512_loadu_ps(yp.add(i + 16)), a1);
+            a2 = _mm512_fmadd_ps(_mm512_loadu_ps(xp.add(i + 32)), _mm512_loadu_ps(yp.add(i + 32)), a2);
+            a3 = _mm512_fmadd_ps(_mm512_loadu_ps(xp.add(i + 48)), _mm512_loadu_ps(yp.add(i + 48)), a3);
+            i += 64;
+        }
+        while i + 16 <= n {
+            a0 = _mm512_fmadd_ps(_mm512_loadu_ps(xp.add(i)), _mm512_loadu_ps(yp.add(i)), a0);
+            i += 16;
+        }
+        let sum = _mm512_add_ps(_mm512_add_ps(a0, a1), _mm512_add_ps(a2, a3));
+        let mut s = _mm512_reduce_add_ps(sum);
+        while i < n {
+            s += *xp.add(i) * *yp.add(i);
+            i += 1;
+        }
+        s
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx512f")]
+    unsafe fn gemm_4x4_avx512(
+        w0: &[f32],
+        w1: &[f32],
+        w2: &[f32],
+        w3: &[f32],
+        x0: &[f32],
+        x1: &[f32],
+        x2: &[f32],
+        x3: &[f32],
+    ) -> [[f32; 4]; 4] {
+        use std::arch::x86_64::*;
+        let n = x0.len();
+        let (pw0, pw1, pw2, pw3) = (w0.as_ptr(), w1.as_ptr(), w2.as_ptr(), w3.as_ptr());
+        let (px0, px1, px2, px3) = (x0.as_ptr(), x1.as_ptr(), x2.as_ptr(), x3.as_ptr());
+        let z = _mm512_setzero_ps();
+        let (mut c00, mut c01, mut c02, mut c03) = (z, z, z, z);
+        let (mut c10, mut c11, mut c12, mut c13) = (z, z, z, z);
+        let (mut c20, mut c21, mut c22, mut c23) = (z, z, z, z);
+        let (mut c30, mut c31, mut c32, mut c33) = (z, z, z, z);
+        let mut i = 0usize;
+        while i + 16 <= n {
+            let vx0 = _mm512_loadu_ps(px0.add(i));
+            let vx1 = _mm512_loadu_ps(px1.add(i));
+            let vx2 = _mm512_loadu_ps(px2.add(i));
+            let vx3 = _mm512_loadu_ps(px3.add(i));
+
+            let vw0 = _mm512_loadu_ps(pw0.add(i));
+            c00 = _mm512_fmadd_ps(vw0, vx0, c00);
+            c01 = _mm512_fmadd_ps(vw0, vx1, c01);
+            c02 = _mm512_fmadd_ps(vw0, vx2, c02);
+            c03 = _mm512_fmadd_ps(vw0, vx3, c03);
+
+            let vw1 = _mm512_loadu_ps(pw1.add(i));
+            c10 = _mm512_fmadd_ps(vw1, vx0, c10);
+            c11 = _mm512_fmadd_ps(vw1, vx1, c11);
+            c12 = _mm512_fmadd_ps(vw1, vx2, c12);
+            c13 = _mm512_fmadd_ps(vw1, vx3, c13);
+
+            let vw2 = _mm512_loadu_ps(pw2.add(i));
+            c20 = _mm512_fmadd_ps(vw2, vx0, c20);
+            c21 = _mm512_fmadd_ps(vw2, vx1, c21);
+            c22 = _mm512_fmadd_ps(vw2, vx2, c22);
+            c23 = _mm512_fmadd_ps(vw2, vx3, c23);
+
+            let vw3 = _mm512_loadu_ps(pw3.add(i));
+            c30 = _mm512_fmadd_ps(vw3, vx0, c30);
+            c31 = _mm512_fmadd_ps(vw3, vx1, c31);
+            c32 = _mm512_fmadd_ps(vw3, vx2, c32);
+            c33 = _mm512_fmadd_ps(vw3, vx3, c33);
+            i += 16;
+        }
+        let mut out = [
+            [_mm512_reduce_add_ps(c00), _mm512_reduce_add_ps(c01), _mm512_reduce_add_ps(c02), _mm512_reduce_add_ps(c03)],
+            [_mm512_reduce_add_ps(c10), _mm512_reduce_add_ps(c11), _mm512_reduce_add_ps(c12), _mm512_reduce_add_ps(c13)],
+            [_mm512_reduce_add_ps(c20), _mm512_reduce_add_ps(c21), _mm512_reduce_add_ps(c22), _mm512_reduce_add_ps(c23)],
+            [_mm512_reduce_add_ps(c30), _mm512_reduce_add_ps(c31), _mm512_reduce_add_ps(c32), _mm512_reduce_add_ps(c33)],
+        ];
+        while i < n {
+            let (xv0, xv1, xv2, xv3) = (*px0.add(i), *px1.add(i), *px2.add(i), *px3.add(i));
+            for (r, pw) in [pw0, pw1, pw2, pw3].into_iter().enumerate() {
+                let w = *pw.add(i);
+                out[r][0] += w * xv0;
+                out[r][1] += w * xv1;
+                out[r][2] += w * xv2;
+                out[r][3] += w * xv3;
+            }
+            i += 1;
+        }
+        out
+    }
+
     /// Best SIMD dot product available on the active CPU architecture.
     #[inline]
     pub fn dot(x: &[f32], y: &[f32]) -> f32 {
@@ -447,6 +783,9 @@ pub mod simd {
         }
         #[cfg(target_arch = "x86_64")]
         {
+            if std::is_x86_feature_detected!("avx512f") {
+                return unsafe { dot_avx512(x, y) };
+            }
             if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
                 return unsafe { dot_avx2_fma(x, y) };
             }
@@ -467,16 +806,101 @@ pub mod simd {
         if alpha == 0.0 {
             return;
         }
-        for (yc, &xc) in y.iter_mut().zip(x) {
+        let n = y.len().min(x.len());
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            use std::arch::aarch64::*;
+            let va = vdupq_n_f32(alpha);
+            let yp = y.as_mut_ptr();
+            let xp = x.as_ptr();
+            let mut i = 0usize;
+            while i + 16 <= n {
+                vst1q_f32(yp.add(i), vfmaq_f32(vld1q_f32(yp.add(i)), vld1q_f32(xp.add(i)), va));
+                vst1q_f32(yp.add(i + 4), vfmaq_f32(vld1q_f32(yp.add(i + 4)), vld1q_f32(xp.add(i + 4)), va));
+                vst1q_f32(yp.add(i + 8), vfmaq_f32(vld1q_f32(yp.add(i + 8)), vld1q_f32(xp.add(i + 8)), va));
+                vst1q_f32(yp.add(i + 12), vfmaq_f32(vld1q_f32(yp.add(i + 12)), vld1q_f32(xp.add(i + 12)), va));
+                i += 16;
+            }
+            while i + 4 <= n {
+                vst1q_f32(yp.add(i), vfmaq_f32(vld1q_f32(yp.add(i)), vld1q_f32(xp.add(i)), va));
+                i += 4;
+            }
+            while i < n {
+                *yp.add(i) += alpha * *xp.add(i);
+                i += 1;
+            }
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            #[target_feature(enable = "avx2,fma")]
+            unsafe fn axpy_avx2(y: &mut [f32], alpha: f32, x: &[f32], n: usize) {
+                use std::arch::x86_64::*;
+                let va = _mm256_set1_ps(alpha);
+                let yp = y.as_mut_ptr();
+                let xp = x.as_ptr();
+                let mut i = 0usize;
+                while i + 16 <= n {
+                    _mm256_storeu_ps(yp.add(i), _mm256_fmadd_ps(_mm256_loadu_ps(xp.add(i)), va, _mm256_loadu_ps(yp.add(i))));
+                    _mm256_storeu_ps(yp.add(i + 8), _mm256_fmadd_ps(_mm256_loadu_ps(xp.add(i + 8)), va, _mm256_loadu_ps(yp.add(i + 8))));
+                    i += 16;
+                }
+                while i + 8 <= n {
+                    _mm256_storeu_ps(yp.add(i), _mm256_fmadd_ps(_mm256_loadu_ps(xp.add(i)), va, _mm256_loadu_ps(yp.add(i))));
+                    i += 8;
+                }
+                while i < n {
+                    *yp.add(i) += alpha * *xp.add(i);
+                    i += 1;
+                }
+            }
+            unsafe { axpy_avx2(y, alpha, x, n) };
+            return;
+        }
+        #[allow(unreachable_code)]
+        for (yc, &xc) in y[..n].iter_mut().zip(&x[..n]) {
             *yc += alpha * xc;
         }
     }
 
     pub fn gemv_slice(a: &[f32], cols: usize, x: &[f32], y: &mut [f32]) {
         let x = &x[..cols];
-        for (r, out) in y.iter_mut().enumerate() {
+        let rows = y.len();
+        let mut r = 0usize;
+        #[cfg(target_arch = "aarch64")]
+        while r + 4 <= rows {
+            let res = unsafe {
+                dot4_rows_neon(
+                    &a[r * cols..(r + 1) * cols],
+                    &a[(r + 1) * cols..(r + 2) * cols],
+                    &a[(r + 2) * cols..(r + 3) * cols],
+                    &a[(r + 3) * cols..(r + 4) * cols],
+                    x,
+                )
+            };
+            y[r..r + 4].copy_from_slice(&res);
+            r += 4;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            while r + 4 <= rows {
+                let res = unsafe {
+                    dot4_rows_avx2(
+                        &a[r * cols..(r + 1) * cols],
+                        &a[(r + 1) * cols..(r + 2) * cols],
+                        &a[(r + 2) * cols..(r + 3) * cols],
+                        &a[(r + 3) * cols..(r + 4) * cols],
+                        x,
+                    )
+                };
+                y[r..r + 4].copy_from_slice(&res);
+                r += 4;
+            }
+        }
+        while r < rows {
             let row = &a[r * cols..(r + 1) * cols];
-            *out = dot(row, x);
+            y[r] = dot(row, x);
+            r += 1;
         }
     }
 
@@ -494,7 +918,8 @@ pub mod simd {
         }
     }
 
-    /// Tiled 4-batch micro-kernel reusing each weight row across 4 tokens in L1 cache.
+    /// Register-blocked FMA GEMM micro-kernel (`4×4` NEON / AVX-512, `3×4` AVX2+FMA) reusing
+    /// each weight row and activation vector simultaneously in SIMD registers.
     pub fn gemm_rows(a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32]) {
         let mut b = 0usize;
         while b + 4 <= batch {
@@ -502,12 +927,84 @@ pub mod simd {
             let x1 = &x[(b + 1) * cols..(b + 2) * cols];
             let x2 = &x[(b + 2) * cols..(b + 3) * cols];
             let x3 = &x[(b + 3) * cols..(b + 4) * cols];
-            for r in 0..rows {
+            let mut r = 0usize;
+
+            #[cfg(target_arch = "aarch64")]
+            while r + 4 <= rows {
+                let block = unsafe {
+                    gemm_4x4_neon(
+                        &a[r * cols..(r + 1) * cols],
+                        &a[(r + 1) * cols..(r + 2) * cols],
+                        &a[(r + 2) * cols..(r + 3) * cols],
+                        &a[(r + 3) * cols..(r + 4) * cols],
+                        x0,
+                        x1,
+                        x2,
+                        x3,
+                    )
+                };
+                for dr in 0..4 {
+                    y[b * rows + r + dr] = block[dr][0];
+                    y[(b + 1) * rows + r + dr] = block[dr][1];
+                    y[(b + 2) * rows + r + dr] = block[dr][2];
+                    y[(b + 3) * rows + r + dr] = block[dr][3];
+                }
+                r += 4;
+            }
+
+            #[cfg(target_arch = "x86_64")]
+            if std::is_x86_feature_detected!("avx512f") {
+                while r + 4 <= rows {
+                    let block = unsafe {
+                        gemm_4x4_avx512(
+                            &a[r * cols..(r + 1) * cols],
+                            &a[(r + 1) * cols..(r + 2) * cols],
+                            &a[(r + 2) * cols..(r + 3) * cols],
+                            &a[(r + 3) * cols..(r + 4) * cols],
+                            x0,
+                            x1,
+                            x2,
+                            x3,
+                        )
+                    };
+                    for dr in 0..4 {
+                        y[b * rows + r + dr] = block[dr][0];
+                        y[(b + 1) * rows + r + dr] = block[dr][1];
+                        y[(b + 2) * rows + r + dr] = block[dr][2];
+                        y[(b + 3) * rows + r + dr] = block[dr][3];
+                    }
+                    r += 4;
+                }
+            } else if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+                while r + 3 <= rows {
+                    let block = unsafe {
+                        gemm_3x4_avx2(
+                            &a[r * cols..(r + 1) * cols],
+                            &a[(r + 1) * cols..(r + 2) * cols],
+                            &a[(r + 2) * cols..(r + 3) * cols],
+                            x0,
+                            x1,
+                            x2,
+                            x3,
+                        )
+                    };
+                    for dr in 0..3 {
+                        y[b * rows + r + dr] = block[dr][0];
+                        y[(b + 1) * rows + r + dr] = block[dr][1];
+                        y[(b + 2) * rows + r + dr] = block[dr][2];
+                        y[(b + 3) * rows + r + dr] = block[dr][3];
+                    }
+                    r += 3;
+                }
+            }
+
+            while r < rows {
                 let w = &a[r * cols..(r + 1) * cols];
                 y[b * rows + r] = dot(w, x0);
                 y[(b + 1) * rows + r] = dot(w, x1);
                 y[(b + 2) * rows + r] = dot(w, x2);
                 y[(b + 3) * rows + r] = dot(w, x3);
+                r += 1;
             }
             b += 4;
         }
@@ -528,9 +1025,11 @@ pub mod simd {
 
 // ---- CpuBackend --------------------------------------------------------------------------
 
-/// Minimum MACs before spawning `std::thread::scope` workers in portable CPU mode.
+/// Minimum MACs before dispatching to the persistent `WorkPool` in portable CPU mode.
 #[cfg(all(not(target_arch = "wasm32"), feature = "threads"))]
-const PARALLEL_MAC_THRESHOLD: usize = 262_144;
+const PARALLEL_GEMV_MAC_THRESHOLD: usize = 393_216;
+#[cfg(all(not(target_arch = "wasm32"), feature = "threads"))]
+const PARALLEL_GEMM_MAC_THRESHOLD: usize = 65_536;
 
 /// Tier 1 pure-Rust CPU backend (Accelerate on macOS when enabled, else portable SIMD + optional threads).
 #[derive(Debug, Clone, Copy)]
@@ -597,7 +1096,9 @@ impl ComputeBackend for CpuBackend {
         }
         #[cfg(target_arch = "x86_64")]
         {
-            if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            if std::is_x86_feature_detected!("avx512f") {
+                "cpu-avx512"
+            } else if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
                 "cpu-avx2-fma"
             } else {
                 "cpu-scalar"
@@ -656,18 +1157,18 @@ impl ComputeBackend for CpuBackend {
         }
 
         #[cfg(all(not(target_arch = "wasm32"), feature = "threads"))]
-        if self.max_threads > 1 && rows >= 64 && rows.saturating_mul(cols) >= PARALLEL_MAC_THRESHOLD {
+        if self.max_threads > 1 && rows >= 32 && rows.saturating_mul(cols) >= PARALLEL_GEMV_MAC_THRESHOLD {
             let n_threads = self.max_threads.min(rows / 16).max(1);
             let chunk_rows = rows.div_ceil(n_threads);
-            std::thread::scope(|s| {
-                for (t_idx, y_chunk) in y[..rows].chunks_mut(chunk_rows).enumerate() {
-                    let r0 = t_idx * chunk_rows;
-                    let r_len = y_chunk.len();
-                    let a_chunk = &a[r0 * cols..(r0 + r_len) * cols];
-                    s.spawn(move || {
-                        simd::gemv_slice(a_chunk, cols, x, y_chunk);
-                    });
-                }
+            let n_chunks = rows.div_ceil(chunk_rows);
+            let y_ptr = y.as_mut_ptr() as usize;
+            crate::pool::WorkPool::global().parallel_for(n_chunks, n_threads, |c| {
+                let r0 = c * chunk_rows;
+                let r_end = (r0 + chunk_rows).min(rows);
+                let r_len = r_end - r0;
+                let a_chunk = &a[r0 * cols..r_end * cols];
+                let y_chunk = unsafe { std::slice::from_raw_parts_mut((y_ptr as *mut f32).add(r0), r_len) };
+                simd::gemv_slice(a_chunk, cols, x, y_chunk);
             });
             return;
         }
@@ -723,18 +1224,18 @@ impl ComputeBackend for CpuBackend {
         }
 
         #[cfg(all(not(target_arch = "wasm32"), feature = "threads"))]
-        if policy == ExecutionPolicy::Fast && self.max_threads > 1 && batch >= 4 && batch.saturating_mul(rows).saturating_mul(cols) >= PARALLEL_MAC_THRESHOLD {
-            let n_threads = self.max_threads.min(batch / 2).max(1);
+        if policy == ExecutionPolicy::Fast && self.max_threads > 1 && batch >= 2 && batch.saturating_mul(rows).saturating_mul(cols) >= PARALLEL_GEMM_MAC_THRESHOLD {
+            let n_threads = self.max_threads.min(batch.div_ceil(2)).max(1);
             let chunk_b = batch.div_ceil(n_threads);
-            std::thread::scope(|s| {
-                for (t_idx, y_chunk) in y[..batch * rows].chunks_mut(chunk_b * rows).enumerate() {
-                    let b0 = t_idx * chunk_b;
-                    let b_len = y_chunk.len() / rows;
-                    let x_chunk = &x[b0 * cols..(b0 + b_len) * cols];
-                    s.spawn(move || {
-                        simd::gemm_rows(a, rows, cols, x_chunk, b_len, y_chunk);
-                    });
-                }
+            let n_chunks = batch.div_ceil(chunk_b);
+            let y_ptr = y.as_mut_ptr() as usize;
+            crate::pool::WorkPool::global().parallel_for(n_chunks, n_threads, |c| {
+                let b0 = c * chunk_b;
+                let b_end = (b0 + chunk_b).min(batch);
+                let b_len = b_end - b0;
+                let x_chunk = &x[b0 * cols..b_end * cols];
+                let y_chunk = unsafe { std::slice::from_raw_parts_mut((y_ptr as *mut f32).add(b0 * rows), b_len * rows) };
+                simd::gemm_rows(a, rows, cols, x_chunk, b_len, y_chunk);
             });
             return;
         }

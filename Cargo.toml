@@ -26,6 +26,7 @@ backend-candle = []
 # Forwarded Tier 2 GPU backend features on tachibana-core.
 gpu-metal = ["tachibana-core/gpu-metal"]
 gpu-cuda = ["tachibana-core/gpu-cuda"]
+gpu-rocm = ["tachibana-core/gpu-rocm"]
 gpu-wgpu = ["tachibana-core/gpu-wgpu"]
 
 [dependencies]

@@ -13,7 +13,7 @@ use crate::model::probe::{ExtSite, Probe, ProbeState, Site, Trace, TraceSink};
 use crate::model::{QuantMode, QuantPlan};
 use crate::peft::AdapterStack;
 use crate::quant_kernels::{matmul_tensor, matvec_tensor};
-use crate::state::LayerState;
+use crate::state::{KvDtype, LayerState};
 use crate::tensor::{SafeTensorsArchive, WeightTensor};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -39,7 +39,21 @@ pub enum ActivationKind {
     Relu2,
 }
 
-/// Declarative configuration unifying Llama, Qwen2/3, Mistral/Mixtral, Gemma/2/3, Phi-3/4, and MoE.
+/// Sequence-mixing mechanism executed by a physical transformer layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerKind {
+    /// Standard causal multi-head / grouped-query full attention.
+    #[default]
+    FullAttn,
+    /// Causal sliding-window attention (`window > 0`).
+    SlidingAttn,
+    /// Constant-memory linear-recurrent SSM / Gated DeltaNet (`S <- alpha*S + beta*k_hat*(v - S^T k_hat)`).
+    LinearRecurrentSsm,
+}
+
+/// Declarative configuration unifying Llama, Qwen2/3, Mistral/Mixtral, Gemma/2/3, Phi-3/4,
+/// MoE, Inkling 2 Mini looped-core transformers, and hybrid Gated DeltaNet / SSM models.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransformerConfig {
     pub id: String,
@@ -69,6 +83,21 @@ pub struct TransformerConfig {
     pub alternating_window: bool,
     pub n_experts: usize,
     pub n_experts_active: usize,
+    /// Looped transformer core bounds (`[loop_start..loop_end)` repeated `loop_count` times;
+    /// e.g. Inkling 2 Mini: `24` physical layers with `loop_start=6, loop_end=18, loop_count=3` -> `48` logical layers).
+    #[serde(default)]
+    pub loop_start: usize,
+    #[serde(default)]
+    pub loop_end: usize,
+    #[serde(default = "default_loop_count")]
+    pub loop_count: usize,
+    /// Per-physical-layer sequence-mixer kind (empty -> infer `FullAttn`/`SlidingAttn` from window).
+    #[serde(default)]
+    pub layer_kinds: Vec<LayerKind>,
+}
+
+fn default_loop_count() -> usize {
+    1
 }
 
 impl TransformerConfig {
@@ -80,6 +109,50 @@ impl TransformerConfig {
     }
     pub fn is_moe(&self) -> bool {
         self.n_experts >= 2
+    }
+    pub fn is_looped(&self) -> bool {
+        self.loop_count > 1 && self.loop_end > self.loop_start && self.loop_end <= self.n_layers
+    }
+    /// Total logical layer executions per token (equals `n_layers` unless looped).
+    pub fn logical_layers(&self) -> usize {
+        if self.is_looped() {
+            let core = self.loop_end - self.loop_start;
+            self.n_layers - core + core * self.loop_count
+        } else {
+            self.n_layers
+        }
+    }
+    /// Ordered execution schedule of `(logical_layer_idx, physical_layer_idx)` pairs.
+    pub fn layer_schedule(&self) -> Vec<(usize, usize)> {
+        if !self.is_looped() {
+            return (0..self.n_layers).map(|i| (i, i)).collect();
+        }
+        let mut sched = Vec::with_capacity(self.logical_layers());
+        let mut logical = 0usize;
+        for phys in 0..self.loop_start {
+            sched.push((logical, phys));
+            logical += 1;
+        }
+        for _ in 0..self.loop_count {
+            for phys in self.loop_start..self.loop_end {
+                sched.push((logical, phys));
+                logical += 1;
+            }
+        }
+        for phys in self.loop_end..self.n_layers {
+            sched.push((logical, phys));
+            logical += 1;
+        }
+        sched
+    }
+    pub fn layer_kind(&self, phys_layer: usize) -> LayerKind {
+        if let Some(&k) = self.layer_kinds.get(phys_layer) {
+            k
+        } else if self.layer_window(phys_layer) > 0 {
+            LayerKind::SlidingAttn
+        } else {
+            LayerKind::FullAttn
+        }
     }
     pub fn layer_window(&self, layer: usize) -> usize {
         if self.sliding_window == 0 {
@@ -142,6 +215,29 @@ impl TransformerConfig {
         let alternating_window = model_type == "gemma2";
         let n_experts = u("num_local_experts").or_else(|| u("n_routed_experts")).unwrap_or(0);
         let n_experts_active = u("num_experts_per_tok").unwrap_or(if n_experts > 0 { 2 } else { 0 });
+        let mut loop_start = u("loop_start").unwrap_or(0);
+        let mut loop_end = u("loop_end").unwrap_or(0);
+        let mut loop_count = u("loop_count").or_else(|| u("recurrent_depth")).unwrap_or(1);
+        if model_type.contains("inkling") && n_layers == 24 && loop_count <= 1 {
+            loop_start = 6;
+            loop_end = 18;
+            loop_count = 3;
+        }
+        let layer_kinds: Vec<LayerKind> = v
+            .get("layer_types")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .enumerate()
+                    .map(|(idx, item)| match item.as_str().unwrap_or("") {
+                        "linear_attention" | "ssm" | "deltanet" | "gated_deltanet" => LayerKind::LinearRecurrentSsm,
+                        "sliding_attention" => LayerKind::SlidingAttn,
+                        _ if sliding_window > 0 && (!alternating_window || idx % 2 == 0) => LayerKind::SlidingAttn,
+                        _ => LayerKind::FullAttn,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         Ok(Self {
             id: id.into(),
@@ -170,6 +266,10 @@ impl TransformerConfig {
             alternating_window,
             n_experts,
             n_experts_active,
+            loop_start,
+            loop_end,
+            loop_count,
+            layer_kinds,
         })
     }
 
@@ -195,6 +295,30 @@ impl TransformerConfig {
         let tied_emb = !g.tensors.contains_key("output.weight");
         let n_experts = gu("expert_count").unwrap_or(0);
         let n_experts_active = gu("expert_used_count").unwrap_or(if n_experts > 0 { 2 } else { 0 });
+        let mut loop_start = gu("loop_start").unwrap_or(0);
+        let mut loop_end = gu("loop_end").unwrap_or(0);
+        let mut loop_count = gu("loop_count").or_else(|| gu("recurrent_depth")).or_else(|| gu("loop.count")).unwrap_or(1);
+        if arch.contains("inkling") && n_layers == 24 && loop_count <= 1 {
+            loop_start = 6;
+            loop_end = 18;
+            loop_count = 3;
+        }
+        let sliding_window = gu("attention.sliding_window").unwrap_or(0);
+        let alternating_window = arch == "gemma2";
+        let layer_kinds: Vec<LayerKind> = (0..n_layers)
+            .map(|i| {
+                if g.tensors.contains_key(&format!("blk.{i}.ssm_alpha.weight"))
+                    || g.tensors.contains_key(&format!("blk.{i}.deltanet_alpha.weight"))
+                    || g.get_str(&format!("{arch}.layer_type.{i}")).map_or(false, |s| matches!(s, "linear_attention" | "ssm" | "deltanet" | "gated_deltanet"))
+                {
+                    LayerKind::LinearRecurrentSsm
+                } else if sliding_window > 0 && (!alternating_window || i % 2 == 0) {
+                    LayerKind::SlidingAttn
+                } else {
+                    LayerKind::FullAttn
+                }
+            })
+            .collect();
 
         Ok(Self {
             id: id.into(),
@@ -219,10 +343,14 @@ impl TransformerConfig {
             attn_scale: 1.0 / (head_dim as f32).sqrt(),
             attn_softcap: gf("attn_logit_softcapping").filter(|&c| c > 0.0),
             final_softcap: gf("final_logit_softcapping").filter(|&c| c > 0.0),
-            sliding_window: gu("attention.sliding_window").unwrap_or(0),
-            alternating_window: arch == "gemma2",
+            sliding_window,
+            alternating_window,
             n_experts,
             n_experts_active,
+            loop_start,
+            loop_end,
+            loop_count,
+            layer_kinds,
         })
     }
 }
@@ -245,6 +373,7 @@ enum BlockMlp {
 }
 
 struct TransformerLayer {
+    kind: LayerKind,
     attn_norm: Vec<f32>,
     post_attn_norm: Option<Vec<f32>>,
     ffn_norm: Vec<f32>,
@@ -253,6 +382,10 @@ struct TransformerLayer {
     wk: WeightTensor,
     wv: WeightTensor,
     wo: WeightTensor,
+    /// Optional per-head retention (`alpha`) and update (`beta`) gate projections `[n_heads, dim]`
+    /// for `LayerKind::LinearRecurrentSsm` (Gated DeltaNet).
+    ssm_alpha: Option<WeightTensor>,
+    ssm_beta: Option<WeightTensor>,
     bq: Option<Vec<f32>>,
     bk: Option<Vec<f32>>,
     bv: Option<Vec<f32>>,
@@ -264,13 +397,16 @@ struct TransformerLayer {
 }
 
 /// Pure-Rust multi-architecture Transformer model (`Llama`, `Qwen2/3`, `Mistral/Mixtral`,
-/// `Gemma/2/3`, `Phi-3/4`, MoE) backed by zero-copy `WeightTensor` storage.
+/// `Gemma/2/3`, `Phi-3/4`, MoE, `Inkling 2 Mini` looped core, and hybrid Gated DeltaNet SSM)
+/// backed by zero-copy `WeightTensor` storage.
 pub struct StandardTransformerArch {
     pub cfg: TransformerConfig,
     tok_emb: WeightTensor,
     lm_head: Option<WeightTensor>,
     final_norm: Vec<f32>,
     layers: Vec<TransformerLayer>,
+    /// Execution schedule of `(logical_layer_idx, physical_layer_idx)` supporting looped cores.
+    schedule: Vec<(usize, usize)>,
     rope_inv_freq: Vec<f32>,
     n_params: u64,
 }
@@ -366,6 +502,22 @@ impl StandardTransformerArch {
             let bo = opt_vec(format!("{p}.self_attn.o_proj.bias"))?;
             let q_norm = opt_vec(format!("{p}.self_attn.q_norm.weight"))?;
             let k_norm = opt_vec(format!("{p}.self_attn.k_norm.weight"))?;
+            let opt_wt = |name: String| -> Result<Option<WeightTensor>> {
+                if st.contains(&name) {
+                    Ok(Some(st.load_weight_2d(&name)?))
+                } else {
+                    Ok(None)
+                }
+            };
+            let ssm_alpha = opt_wt(format!("{p}.self_attn.ssm_alpha.weight"))?
+                .or(opt_wt(format!("{p}.linear_attn.alpha_proj.weight"))?);
+            let ssm_beta = opt_wt(format!("{p}.self_attn.ssm_beta.weight"))?
+                .or(opt_wt(format!("{p}.linear_attn.beta_proj.weight"))?);
+            let kind = if ssm_alpha.is_some() || ssm_beta.is_some() {
+                LayerKind::LinearRecurrentSsm
+            } else {
+                cfg.layer_kind(i)
+            };
 
             let load_dense = |prefix: &str| -> Result<DenseMlp> {
                 let (w_gate, w_up) = if st.contains(&format!("{prefix}.gate_up_proj.weight")) {
@@ -459,6 +611,7 @@ impl StandardTransformerArch {
             }
 
             layers.push(TransformerLayer {
+                kind,
                 attn_norm,
                 post_attn_norm,
                 ffn_norm,
@@ -467,6 +620,8 @@ impl StandardTransformerArch {
                 wk,
                 wv,
                 wo,
+                ssm_alpha,
+                ssm_beta,
                 bq,
                 bk,
                 bv,
@@ -478,8 +633,9 @@ impl StandardTransformerArch {
             });
         }
 
+        let schedule = cfg.layer_schedule();
         let rope_inv_freq = build_rope_inv_freq(cfg.rope_dim, cfg.rope_theta, cfg.rope_scale);
-        Ok(Arc::new(Self { cfg, tok_emb, lm_head, final_norm, layers, rope_inv_freq, n_params }))
+        Ok(Arc::new(Self { cfg, tok_emb, lm_head, final_norm, layers, schedule, rope_inv_freq, n_params }))
     }
 
     /// Loads a Transformer directly from a `GGUF` v2/v3 file (zero-copy `mmap`, fused quantized weights).
@@ -524,18 +680,86 @@ impl StandardTransformerArch {
             let bo = opt_vec(format!("{p}.attn_output.bias"))?;
             let q_norm = opt_vec(format!("{p}.attn_q_norm.weight"))?;
             let k_norm = opt_vec(format!("{p}.attn_k_norm.weight"))?;
-
-            let w_gate = g.load_weight_2d(&format!("{p}.ffn_gate.weight"))?;
-            let w_up = if g.tensors.contains_key(&format!("{p}.ffn_up.weight")) {
-                Some(g.load_weight_2d(&format!("{p}.ffn_up.weight"))?)
-            } else {
-                None
+            let opt_wt = |name: String| -> Result<Option<WeightTensor>> {
+                if g.tensors.contains_key(&name) {
+                    Ok(Some(g.load_weight_2d(&name)?))
+                } else {
+                    Ok(None)
+                }
             };
-            let w_down = g.load_weight_2d(&format!("{p}.ffn_down.weight"))?;
+            let ssm_alpha = opt_wt(format!("{p}.ssm_alpha.weight"))?
+                .or(opt_wt(format!("{p}.deltanet_alpha.weight"))?);
+            let ssm_beta = opt_wt(format!("{p}.ssm_beta.weight"))?
+                .or(opt_wt(format!("{p}.deltanet_beta.weight"))?);
+            let kind = if ssm_alpha.is_some() || ssm_beta.is_some() {
+                LayerKind::LinearRecurrentSsm
+            } else {
+                cfg.layer_kind(i)
+            };
+
+            let mlp = if cfg.is_moe() && g.tensors.contains_key(&format!("{p}.ffn_gate_inp.weight")) {
+                let router = g.load_weight_2d(&format!("{p}.ffn_gate_inp.weight"))?;
+                let mut experts = Vec::with_capacity(cfg.n_experts);
+                if g.tensors.contains_key(&format!("{p}.ffn_gate_exps.weight")) {
+                    let gates = g.load_weight_3d_slices(&format!("{p}.ffn_gate_exps.weight"))?;
+                    let ups = if g.tensors.contains_key(&format!("{p}.ffn_up_exps.weight")) {
+                        Some(g.load_weight_3d_slices(&format!("{p}.ffn_up_exps.weight"))?)
+                    } else {
+                        None
+                    };
+                    let downs = g.load_weight_3d_slices(&format!("{p}.ffn_down_exps.weight"))?;
+                    for e in 0..gates.len() {
+                        experts.push(DenseMlp {
+                            w_gate: gates[e].clone(),
+                            w_up: ups.as_ref().map(|u| u[e].clone()),
+                            w_down: downs[e].clone(),
+                        });
+                    }
+                } else {
+                    for e in 0..cfg.n_experts {
+                        let w_gate = g.load_weight_2d(&format!("{p}.ffn_gate.{e}.weight"))?;
+                        let w_up = opt_wt(format!("{p}.ffn_up.{e}.weight"))?;
+                        let w_down = g.load_weight_2d(&format!("{p}.ffn_down.{e}.weight"))?;
+                        experts.push(DenseMlp { w_gate, w_up, w_down });
+                    }
+                }
+                let shared = if g.tensors.contains_key(&format!("{p}.ffn_gate_shexp.weight")) {
+                    Some(DenseMlp {
+                        w_gate: g.load_weight_2d(&format!("{p}.ffn_gate_shexp.weight"))?,
+                        w_up: opt_wt(format!("{p}.ffn_up_shexp.weight"))?,
+                        w_down: g.load_weight_2d(&format!("{p}.ffn_down_shexp.weight"))?,
+                    })
+                } else {
+                    None
+                };
+                BlockMlp::Moe(MoeMlp { router, shared, experts })
+            } else {
+                let w_gate = g.load_weight_2d(&format!("{p}.ffn_gate.weight"))?;
+                let w_up = opt_wt(format!("{p}.ffn_up.weight"))?;
+                let w_down = g.load_weight_2d(&format!("{p}.ffn_down.weight"))?;
+                BlockMlp::Dense(DenseMlp { w_gate, w_up, w_down })
+            };
+
             n_params += count_wt_params(&wq) + count_wt_params(&wk) + count_wt_params(&wv) + count_wt_params(&wo);
-            n_params += count_wt_params(&w_gate) + w_up.as_ref().map_or(0, count_wt_params) + count_wt_params(&w_down);
+            if let Some(a) = &ssm_alpha { n_params += count_wt_params(a); }
+            if let Some(b) = &ssm_beta { n_params += count_wt_params(b); }
+            match &mlp {
+                BlockMlp::Dense(m) => {
+                    n_params += count_wt_params(&m.w_gate) + m.w_up.as_ref().map_or(0, count_wt_params) + count_wt_params(&m.w_down);
+                }
+                BlockMlp::Moe(mo) => {
+                    n_params += count_wt_params(&mo.router);
+                    if let Some(s) = &mo.shared {
+                        n_params += count_wt_params(&s.w_gate) + s.w_up.as_ref().map_or(0, count_wt_params) + count_wt_params(&s.w_down);
+                    }
+                    for ex in &mo.experts {
+                        n_params += count_wt_params(&ex.w_gate) + ex.w_up.as_ref().map_or(0, count_wt_params) + count_wt_params(&ex.w_down);
+                    }
+                }
+            }
 
             layers.push(TransformerLayer {
+                kind,
                 attn_norm,
                 post_attn_norm,
                 ffn_norm,
@@ -544,6 +768,8 @@ impl StandardTransformerArch {
                 wk,
                 wv,
                 wo,
+                ssm_alpha,
+                ssm_beta,
                 bq,
                 bk,
                 bv,
@@ -551,12 +777,13 @@ impl StandardTransformerArch {
                 q_norm,
                 k_norm,
                 window: cfg.layer_window(i),
-                mlp: BlockMlp::Dense(DenseMlp { w_gate, w_up, w_down }),
+                mlp,
             });
         }
 
+        let schedule = cfg.layer_schedule();
         let rope_inv_freq = build_rope_inv_freq(cfg.rope_dim, cfg.rope_theta, cfg.rope_scale);
-        Ok(Arc::new(Self { cfg, tok_emb, lm_head, final_norm, layers, rope_inv_freq, n_params }))
+        Ok(Arc::new(Self { cfg, tok_emb, lm_head, final_norm, layers, schedule, rope_inv_freq, n_params }))
     }
 
     fn all_weights(&self) -> Vec<&WeightTensor> {
@@ -566,6 +793,8 @@ impl StandardTransformerArch {
         }
         for l in &self.layers {
             v.extend([&l.wq, &l.wk, &l.wv, &l.wo]);
+            if let Some(a) = &l.ssm_alpha { v.push(a); }
+            if let Some(b) = &l.ssm_beta { v.push(b); }
             match &l.mlp {
                 BlockMlp::Dense(m) => {
                     v.push(&m.w_gate);
@@ -638,6 +867,87 @@ impl StandardTransformerArch {
             }
         }
     }
+
+    fn new_layer_states_with_dtype(&self, kv_dtype: KvDtype) -> Vec<LayerState> {
+        let hd = self.cfg.head_dim;
+        self.schedule
+            .iter()
+            .map(|&(_, phys)| {
+                if self.layers[phys].kind == LayerKind::LinearRecurrentSsm {
+                    LayerState::recurrent(0, self.cfg.n_heads * hd * hd)
+                } else {
+                    LayerState::kv_with_dtype(self.cfg.n_kv_heads, hd, kv_dtype)
+                }
+            })
+            .collect()
+    }
+}
+
+#[inline]
+fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+/// Executes one token step of a Gated DeltaNet / Linear-Recurrent SSM layer on `state`:
+/// `k_hat = k / (||k||_2 + 1e-6)`, `v_old = S^T k_hat`, `S <- alpha * S + beta * outer(k_hat, v - v_old)`,
+/// `y_h = S^T q_h`. Mutates `state.ssm_state` via `Arc::make_mut` so `fork()` stays O(1) CoW!
+#[allow(clippy::too_many_arguments)]
+fn deltanet_step_one(
+    state: &mut crate::state::RecurrentLayerState,
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    alphas: &[f32],
+    betas: &[f32],
+    n_heads: usize,
+    n_kv_heads: usize,
+    hd: usize,
+    y_out: &mut [f32],
+) {
+    let kv_mul = (n_heads / n_kv_heads.max(1)).max(1);
+    let ssm = Arc::make_mut(&mut state.ssm_state);
+    let mut k_hat = [0f32; 256];
+    let mut k_heap = Vec::new();
+    let kh_buf: &mut [f32] = if hd <= k_hat.len() {
+        &mut k_hat[..hd]
+    } else {
+        k_heap.resize(hd, 0.0);
+        &mut k_heap[..hd]
+    };
+    for hh in 0..n_heads {
+        let g = hh / kv_mul;
+        let qh = &q[hh * hd..(hh + 1) * hd];
+        let kh = &k[g * hd..(g + 1) * hd];
+        let vh = &v[g * hd..(g + 1) * hd];
+        let yh = &mut y_out[hh * hd..(hh + 1) * hd];
+        let alpha = alphas.get(hh).copied().unwrap_or(0.95);
+        let beta = betas.get(hh).copied().unwrap_or(0.25);
+
+        let norm = kh.iter().map(|&x| x * x).sum::<f32>().sqrt() + 1e-6;
+        let inv_n = 1.0 / norm;
+        for j in 0..hd {
+            kh_buf[j] = kh[j] * inv_n;
+        }
+
+        // State matrix S[hh] has shape [hd, hd] row-major: S[row_k * hd + col_v]
+        let s_mat = &mut ssm[hh * hd * hd..(hh + 1) * hd * hd];
+        for col in 0..hd {
+            // v_old[col] = sum_r S[r, col] * k_hat[r]
+            let mut v_old = 0.0f32;
+            for r in 0..hd {
+                v_old += s_mat[r * hd + col] * kh_buf[r];
+            }
+            let delta = beta * (vh[col] - v_old);
+            let mut y_acc = 0.0f32;
+            for r in 0..hd {
+                let s_new = alpha * s_mat[r * hd + col] + delta * kh_buf[r];
+                s_mat[r * hd + col] = s_new;
+                y_acc += s_new * qh[r];
+            }
+            yh[col] = y_acc;
+        }
+    }
+    state.step += 1;
 }
 
 fn build_rope_inv_freq(rope_dim: usize, theta: f32, scale: f32) -> Vec<f32> {
@@ -684,6 +994,7 @@ impl Architecture for StandardTransformerArch {
             "gemma2" => "gemma2",
             "gemma3" | "gemma3_text" => "gemma3",
             "phi3" | "phi" => "phi3",
+            "inkling2" | "inkling2_loop" => "inkling2_loop",
             _ => "transformer",
         }
     }
@@ -693,7 +1004,7 @@ impl Architecture for StandardTransformerArch {
             id: self.cfg.id.clone(),
             family: self.cfg.family.clone(),
             dim: self.cfg.dim,
-            n_layers: self.cfg.n_layers,
+            n_layers: self.schedule.len(),
             n_heads: self.cfg.n_heads,
             n_kv_heads: self.cfg.n_kv_heads,
             vocab_size: self.cfg.vocab_size,
@@ -714,15 +1025,18 @@ impl Architecture for StandardTransformerArch {
             editable: true,
             semantic_role: SiteRole::Residual,
         }];
-        for l in 0..c.n_layers {
+        for &(l, phys) in &self.schedule {
+            let layer = &self.layers[phys];
             out.push(SiteDescriptor { id: SiteId::Base(Site::ResidPre(l)), shape_hint: vec![c.dim], editable: true, semantic_role: SiteRole::Residual });
-            for h in 0..c.n_heads {
-                out.push(SiteDescriptor { id: SiteId::Base(Site::AttnPattern(l, h)), shape_hint: vec![], editable: true, semantic_role: SiteRole::Attention });
-                out.push(SiteDescriptor { id: SiteId::Ext(ExtSite::HeadOut(l, h)), shape_hint: vec![c.head_dim], editable: true, semantic_role: SiteRole::Attention });
+            if layer.kind != LayerKind::LinearRecurrentSsm {
+                for h in 0..c.n_heads {
+                    out.push(SiteDescriptor { id: SiteId::Base(Site::AttnPattern(l, h)), shape_hint: vec![], editable: true, semantic_role: SiteRole::Attention });
+                    out.push(SiteDescriptor { id: SiteId::Ext(ExtSite::HeadOut(l, h)), shape_hint: vec![c.head_dim], editable: true, semantic_role: SiteRole::Attention });
+                }
             }
             out.push(SiteDescriptor { id: SiteId::Base(Site::AttnOut(l)), shape_hint: vec![c.dim], editable: true, semantic_role: SiteRole::Attention });
             out.push(SiteDescriptor { id: SiteId::Base(Site::ResidMid(l)), shape_hint: vec![c.dim], editable: true, semantic_role: SiteRole::Residual });
-            if c.is_moe() {
+            if matches!(layer.mlp, BlockMlp::Moe(_)) {
                 out.push(SiteDescriptor { id: SiteId::Base(Site::Router(l)), shape_hint: vec![c.n_experts], editable: true, semantic_role: SiteRole::Router });
                 out.push(SiteDescriptor { id: SiteId::Base(Site::RouterTopK(l)), shape_hint: vec![2 * c.n_experts_active], editable: false, semantic_role: SiteRole::Router });
                 out.push(SiteDescriptor { id: SiteId::Ext(ExtSite::ExpertGates(l)), shape_hint: vec![c.n_experts], editable: false, semantic_role: SiteRole::Router });
@@ -738,7 +1052,7 @@ impl Architecture for StandardTransformerArch {
     }
 
     fn new_layer_states(&self, _cap: usize) -> Vec<LayerState> {
-        (0..self.cfg.n_layers).map(|_| LayerState::kv(self.cfg.n_kv_heads, self.cfg.head_dim)).collect()
+        self.new_layer_states_with_dtype(KvDtype::F32)
     }
 
     fn resident_bytes(&self) -> usize {
@@ -807,7 +1121,8 @@ impl Architecture for StandardTransformerArch {
     }
 
     fn head_write(&self, _quant: QuantPlan, layer: usize, head: usize, head_out: &[f32]) -> Option<Vec<f32>> {
-        let l = self.layers.get(layer)?;
+        let &(_, phys) = self.schedule.get(layer)?;
+        let l = self.layers.get(phys)?;
         let hd = self.cfg.head_dim;
         if head >= self.cfg.n_heads || head_out.len() != hd {
             return None;
@@ -822,12 +1137,13 @@ impl Architecture for StandardTransformerArch {
     }
 
     fn hidden_unit_direction(&self, _quant: QuantPlan, site: &SiteId, unit: usize) -> Option<Vec<f32>> {
+        let phys_of = |logical: usize| self.schedule.get(logical).map(|&(_, p)| p);
         let w_down = match site {
-            SiteId::Base(Site::FfnHidden(l)) | SiteId::Ext(ExtSite::FfnGained(l)) => match &self.layers.get(*l)?.mlp {
+            SiteId::Base(Site::FfnHidden(l)) | SiteId::Ext(ExtSite::FfnGained(l)) => match &self.layers.get(phys_of(*l)?)?.mlp {
                 BlockMlp::Dense(m) => &m.w_down,
                 BlockMlp::Moe(mo) => &mo.shared.as_ref()?.w_down,
             },
-            SiteId::Base(Site::ExpertHidden(l, e)) | SiteId::Ext(ExtSite::ExpertGained(l, e)) => match &self.layers.get(*l)?.mlp {
+            SiteId::Base(Site::ExpertHidden(l, e)) | SiteId::Ext(ExtSite::ExpertGained(l, e)) => match &self.layers.get(phys_of(*l)?)?.mlp {
                 BlockMlp::Moe(mo) => &mo.experts.get(*e)?.w_down,
                 BlockMlp::Dense(_) => return None,
             },
@@ -878,7 +1194,8 @@ macro_rules! tap_t_ext {
 
 impl TransformerSession {
     pub fn new(model: Arc<StandardTransformerArch>, cap: usize, backend: Arc<dyn ComputeBackend>, policy: ExecutionPolicy) -> Self {
-        let states = model.new_layer_states(cap);
+        let kv_dtype = if policy == ExecutionPolicy::ParityStrict { KvDtype::F32 } else { KvDtype::from_env() };
+        let states = model.new_layer_states_with_dtype(kv_dtype);
         let logits = vec![0f32; model.cfg.vocab_size];
         Self {
             model,
@@ -1016,9 +1333,11 @@ impl TransformerSession {
         let mut ffn_out = vec![0f32; b * d];
         let mut cos = vec![0f32; half];
         let mut sin = vec![0f32; half];
-        let mut sc = Vec::new();
+        let mut alphas = vec![0.95f32; nh];
+        let mut betas = vec![0.25f32; nh];
 
-        for (i, layer) in m.layers.iter().enumerate() {
+        for &(i, phys_i) in &m.schedule {
+            let layer = &m.layers[phys_i];
             for t in 0..b {
                 m.apply_norm(&x[t * d..(t + 1) * d], &layer.attn_norm, &mut h[t * d..(t + 1) * d], backend, policy);
             }
@@ -1026,56 +1345,69 @@ impl TransformerSession {
             matmul_tensor(backend, &layer.wk, &h, b, &mut k, policy, &mut sbuf);
             matmul_tensor(backend, &layer.wv, &h, b, &mut v, policy, &mut sbuf);
 
-            for t in 0..b {
-                let qr = &mut q[t * qd..(t + 1) * qd];
-                let kr = &mut k[t * kvd..(t + 1) * kvd];
-                let vr = &mut v[t * kvd..(t + 1) * kvd];
-                add_bias(qr, layer.bq.as_deref());
-                add_bias(kr, layer.bk.as_deref());
-                add_bias(vr, layer.bv.as_deref());
-                if let Some(qn) = &layer.q_norm {
-                    for qh in qr.chunks_exact_mut(hd) {
-                        m.apply_head_norm(qh, qn, backend, policy);
+            if layer.kind == LayerKind::LinearRecurrentSsm {
+                let rec = self.states[i].as_recurrent_mut().unwrap();
+                for t in 0..b {
+                    let hr = &h[t * d..(t + 1) * d];
+                    let qr = &mut q[t * qd..(t + 1) * qd];
+                    let kr = &mut k[t * kvd..(t + 1) * kvd];
+                    let vr = &mut v[t * kvd..(t + 1) * kvd];
+                    add_bias(qr, layer.bq.as_deref());
+                    add_bias(kr, layer.bk.as_deref());
+                    add_bias(vr, layer.bv.as_deref());
+                    if let Some(wa) = &layer.ssm_alpha {
+                        matvec_tensor(backend, wa, hr, &mut alphas, policy, &mut sbuf);
+                        for v in &mut alphas { *v = sigmoid(*v); }
+                    } else {
+                        alphas.fill(0.95);
                     }
-                }
-                if let Some(kn) = &layer.k_norm {
-                    for kh in kr.chunks_exact_mut(hd) {
-                        m.apply_head_norm(kh, kn, backend, policy);
+                    if let Some(wb) = &layer.ssm_beta {
+                        matvec_tensor(backend, wb, hr, &mut betas, policy, &mut sbuf);
+                        for v in &mut betas { *v = sigmoid(*v); }
+                    } else {
+                        betas.fill(0.25);
                     }
+                    deltanet_step_one(rec, qr, kr, vr, &alphas, &betas, nh, nkv, hd, &mut y[t * qd..(t + 1) * qd]);
                 }
-                let pos = p0 + t;
-                for j in 0..half {
-                    let ang = pos as f32 * m.rope_inv_freq[j];
-                    cos[j] = ang.cos();
-                    sin[j] = ang.sin();
-                }
-                backend.rope_inplace(qr, hd, &cos, &sin, c.rope_style);
-                backend.rope_inplace(kr, hd, &cos, &sin, c.rope_style);
-                self.states[i].as_kv_mut().unwrap().push(kr, vr);
-            }
-
-            let kv = self.states[i].as_kv().unwrap();
-            for t in 0..b {
-                let len = p0 + t + 1;
-                let start = if layer.window > 0 && len > layer.window { len - layer.window } else { 0 };
-                let n = len - start;
-                if sc.len() < n {
-                    sc.resize(n, 0.0);
-                }
-                let qr = &q[t * qd..(t + 1) * qd];
-                let yr = &mut y[t * qd..(t + 1) * qd];
-                for hh in 0..nh {
-                    let g = hh / kv_mul;
-                    let s = &mut sc[..n];
-                    kv.k_scores(g, start, len, &qr[hh * hd..(hh + 1) * hd], s, backend, policy);
-                    for sv in s.iter_mut() {
-                        *sv *= c.attn_scale;
-                        if let Some(cap) = c.attn_softcap {
-                            *sv = cap * (*sv / cap).tanh();
+            } else {
+                for t in 0..b {
+                    let qr = &mut q[t * qd..(t + 1) * qd];
+                    let kr = &mut k[t * kvd..(t + 1) * kvd];
+                    let vr = &mut v[t * kvd..(t + 1) * kvd];
+                    add_bias(qr, layer.bq.as_deref());
+                    add_bias(kr, layer.bk.as_deref());
+                    add_bias(vr, layer.bv.as_deref());
+                    if let Some(qn) = &layer.q_norm {
+                        for qh in qr.chunks_exact_mut(hd) {
+                            m.apply_head_norm(qh, qn, backend, policy);
                         }
                     }
-                    backend.softmax_inplace(s);
-                    kv.v_weighted_sum(g, start, len, s, &mut yr[hh * hd..(hh + 1) * hd], backend, policy);
+                    if let Some(kn) = &layer.k_norm {
+                        for kh in kr.chunks_exact_mut(hd) {
+                            m.apply_head_norm(kh, kn, backend, policy);
+                        }
+                    }
+                    let pos = p0 + t;
+                    for j in 0..half {
+                        let ang = pos as f32 * m.rope_inv_freq[j];
+                        cos[j] = ang.cos();
+                        sin[j] = ang.sin();
+                    }
+                    backend.rope_inplace(qr, hd, &cos, &sin, c.rope_style);
+                    backend.rope_inplace(kr, hd, &cos, &sin, c.rope_style);
+                    self.states[i].as_kv_mut().unwrap().push(kr, vr);
+                }
+
+                let kv = self.states[i].as_kv().unwrap();
+                for t in 0..b {
+                    let len = p0 + t + 1;
+                    let start = if layer.window > 0 && len > layer.window { len - layer.window } else { 0 };
+                    let qr = &q[t * qd..(t + 1) * qd];
+                    let yr = &mut y[t * qd..(t + 1) * qd];
+                    for hh in 0..nh {
+                        let g = hh / kv_mul;
+                        kv.attend_head(g, start, len, &qr[hh * hd..(hh + 1) * hd], c.attn_scale, c.attn_softcap, &mut yr[hh * hd..(hh + 1) * hd], backend, policy);
+                    }
                 }
             }
             matmul_tensor(backend, &layer.wo, &y, b, &mut attn_out, policy, &mut sbuf);
@@ -1228,9 +1560,11 @@ impl TransformerSession {
         let mut ffn_out = vec![0f32; b * d];
         let mut cos = vec![0f32; half];
         let mut sin = vec![0f32; half];
-        let mut sc = Vec::new();
+        let mut alphas = vec![0.95f32; nh];
+        let mut betas = vec![0.25f32; nh];
 
-        for (i, layer) in m.layers.iter().enumerate() {
+        for &(i, phys_i) in &m.schedule {
+            let layer = &m.layers[phys_i];
             for bi in 0..b {
                 m.apply_norm(&x[bi * d..(bi + 1) * d], &layer.attn_norm, &mut h[bi * d..(bi + 1) * d], backend.as_ref(), policy);
             }
@@ -1245,47 +1579,52 @@ impl TransformerSession {
                 add_bias(qr, layer.bq.as_deref());
                 add_bias(kr, layer.bk.as_deref());
                 add_bias(vr, layer.bv.as_deref());
-                if let Some(qn) = &layer.q_norm {
-                    for qh in qr.chunks_exact_mut(hd) {
-                        m.apply_head_norm(qh, qn, backend.as_ref(), policy);
-                    }
-                }
-                if let Some(kn) = &layer.k_norm {
-                    for kh in kr.chunks_exact_mut(hd) {
-                        m.apply_head_norm(kh, kn, backend.as_ref(), policy);
-                    }
-                }
-                let pos = sessions[bi].pos;
-                for j in 0..half {
-                    let ang = pos as f32 * m.rope_inv_freq[j];
-                    cos[j] = ang.cos();
-                    sin[j] = ang.sin();
-                }
-                backend.rope_inplace(qr, hd, &cos, &sin, c.rope_style);
-                backend.rope_inplace(kr, hd, &cos, &sin, c.rope_style);
-
-                let kv = sessions[bi].states[i].as_kv_mut().unwrap();
-                kv.push(kr, vr);
-
-                let len = pos + 1;
-                let start = if layer.window > 0 && len > layer.window { len - layer.window } else { 0 };
-                let n = len - start;
-                if sc.len() < n {
-                    sc.resize(n, 0.0);
-                }
                 let yr = &mut y[bi * qd..(bi + 1) * qd];
-                for hh in 0..nh {
-                    let g = hh / kv_mul;
-                    let s = &mut sc[..n];
-                    kv.k_scores(g, start, len, &qr[hh * hd..(hh + 1) * hd], s, backend.as_ref(), policy);
-                    for sv in s.iter_mut() {
-                        *sv *= c.attn_scale;
-                        if let Some(cap) = c.attn_softcap {
-                            *sv = cap * (*sv / cap).tanh();
+                if layer.kind == LayerKind::LinearRecurrentSsm {
+                    let hr = &h[bi * d..(bi + 1) * d];
+                    if let Some(wa) = &layer.ssm_alpha {
+                        matvec_tensor(backend.as_ref(), wa, hr, &mut alphas, policy, &mut sbuf);
+                        for v in &mut alphas { *v = sigmoid(*v); }
+                    } else {
+                        alphas.fill(0.95);
+                    }
+                    if let Some(wb) = &layer.ssm_beta {
+                        matvec_tensor(backend.as_ref(), wb, hr, &mut betas, policy, &mut sbuf);
+                        for v in &mut betas { *v = sigmoid(*v); }
+                    } else {
+                        betas.fill(0.25);
+                    }
+                    let rec = sessions[bi].states[i].as_recurrent_mut().unwrap();
+                    deltanet_step_one(rec, qr, kr, vr, &alphas, &betas, nh, nkv, hd, yr);
+                } else {
+                    if let Some(qn) = &layer.q_norm {
+                        for qh in qr.chunks_exact_mut(hd) {
+                            m.apply_head_norm(qh, qn, backend.as_ref(), policy);
                         }
                     }
-                    backend.softmax_inplace(s);
-                    kv.v_weighted_sum(g, start, len, s, &mut yr[hh * hd..(hh + 1) * hd], backend.as_ref(), policy);
+                    if let Some(kn) = &layer.k_norm {
+                        for kh in kr.chunks_exact_mut(hd) {
+                            m.apply_head_norm(kh, kn, backend.as_ref(), policy);
+                        }
+                    }
+                    let pos = sessions[bi].pos;
+                    for j in 0..half {
+                        let ang = pos as f32 * m.rope_inv_freq[j];
+                        cos[j] = ang.cos();
+                        sin[j] = ang.sin();
+                    }
+                    backend.rope_inplace(qr, hd, &cos, &sin, c.rope_style);
+                    backend.rope_inplace(kr, hd, &cos, &sin, c.rope_style);
+
+                    let kv = sessions[bi].states[i].as_kv_mut().unwrap();
+                    kv.push(kr, vr);
+
+                    let len = pos + 1;
+                    let start = if layer.window > 0 && len > layer.window { len - layer.window } else { 0 };
+                    for hh in 0..nh {
+                        let g = hh / kv_mul;
+                        kv.attend_head(g, start, len, &qr[hh * hd..(hh + 1) * hd], c.attn_scale, c.attn_softcap, &mut yr[hh * hd..(hh + 1) * hd], backend.as_ref(), policy);
+                    }
                 }
             }
 
@@ -1460,8 +1799,11 @@ impl ArchSession for TransformerSession {
         let half = m.rope_inv_freq.len();
         let cos: Vec<f32> = (0..half).map(|j| (pos as f32 * m.rope_inv_freq[j]).cos()).collect();
         let sin: Vec<f32> = (0..half).map(|j| (pos as f32 * m.rope_inv_freq[j]).sin()).collect();
+        let mut alphas = vec![0.95f32; nh];
+        let mut betas = vec![0.25f32; nh];
 
-        for (i, layer) in m.layers.iter().enumerate() {
+        for &(i, phys_i) in &m.schedule {
+            let layer = &m.layers[phys_i];
             tap_t!(probe, Site::ResidPre(i), pos, &mut x);
             m.apply_norm(&x, &layer.attn_norm, &mut h, backend.as_ref(), policy);
 
@@ -1477,38 +1819,62 @@ impl ArchSession for TransformerSession {
                 self.adapters.apply_delta(i, "v_proj", &h, &mut v);
             }
 
-            if let Some(qn) = &layer.q_norm {
-                for qh in q.chunks_exact_mut(hd) {
-                    m.apply_head_norm(qh, qn, backend.as_ref(), policy);
+            if layer.kind == LayerKind::LinearRecurrentSsm {
+                if let Some(wa) = &layer.ssm_alpha {
+                    matvec_tensor(backend.as_ref(), wa, &h, &mut alphas, policy, &mut sbuf);
+                    for v in &mut alphas { *v = sigmoid(*v); }
+                } else {
+                    alphas.fill(0.95);
                 }
-            }
-            if let Some(kn) = &layer.k_norm {
-                for kh in k.chunks_exact_mut(hd) {
-                    m.apply_head_norm(kh, kn, backend.as_ref(), policy);
+                if let Some(wb) = &layer.ssm_beta {
+                    matvec_tensor(backend.as_ref(), wb, &h, &mut betas, policy, &mut sbuf);
+                    for v in &mut betas { *v = sigmoid(*v); }
+                } else {
+                    betas.fill(0.25);
                 }
-            }
-            backend.rope_inplace(&mut q, hd, &cos, &sin, c.rope_style);
-            backend.rope_inplace(&mut k, hd, &cos, &sin, c.rope_style);
-            self.states[i].as_kv_mut().unwrap().push(&k, &v);
-
-            let t_len = pos + 1;
-            let start = if layer.window > 0 && t_len > layer.window { t_len - layer.window } else { 0 };
-            let n = t_len - start;
-            let mut sc = vec![0f32; n];
-            let kv = self.states[i].as_kv().unwrap();
-            for hh in 0..nh {
-                let g = hh / kv_mul;
-                kv.k_scores(g, start, t_len, &q[hh * hd..(hh + 1) * hd], &mut sc, backend.as_ref(), policy);
-                for sv in &mut sc {
-                    *sv *= c.attn_scale;
-                    if let Some(cap) = c.attn_softcap {
-                        *sv = cap * (*sv / cap).tanh();
+                let rec = self.states[i].as_recurrent_mut().unwrap();
+                deltanet_step_one(rec, &q, &k, &v, &alphas, &betas, nh, nkv, hd, &mut y);
+            } else {
+                if let Some(qn) = &layer.q_norm {
+                    for qh in q.chunks_exact_mut(hd) {
+                        m.apply_head_norm(qh, qn, backend.as_ref(), policy);
                     }
                 }
-                backend.softmax_inplace(&mut sc);
-                tap_t!(probe, Site::AttnPattern(i, hh), pos, &mut sc);
-                kv.v_weighted_sum(g, start, t_len, &sc, &mut y[hh * hd..(hh + 1) * hd], backend.as_ref(), policy);
-                tap_t_ext!(probe, ExtSite::HeadOut(i, hh), pos, &mut y[hh * hd..(hh + 1) * hd]);
+                if let Some(kn) = &layer.k_norm {
+                    for kh in k.chunks_exact_mut(hd) {
+                        m.apply_head_norm(kh, kn, backend.as_ref(), policy);
+                    }
+                }
+                backend.rope_inplace(&mut q, hd, &cos, &sin, c.rope_style);
+                backend.rope_inplace(&mut k, hd, &cos, &sin, c.rope_style);
+                self.states[i].as_kv_mut().unwrap().push(&k, &v);
+
+                let t_len = pos + 1;
+                let start = if layer.window > 0 && t_len > layer.window { t_len - layer.window } else { 0 };
+                let kv = self.states[i].as_kv().unwrap();
+                if policy == ExecutionPolicy::Fast && probe.is_none() {
+                    for hh in 0..nh {
+                        let g = hh / kv_mul;
+                        kv.attend_head(g, start, t_len, &q[hh * hd..(hh + 1) * hd], c.attn_scale, c.attn_softcap, &mut y[hh * hd..(hh + 1) * hd], backend.as_ref(), policy);
+                    }
+                } else {
+                    let n = t_len - start;
+                    let mut sc = vec![0f32; n];
+                    for hh in 0..nh {
+                        let g = hh / kv_mul;
+                        kv.k_scores(g, start, t_len, &q[hh * hd..(hh + 1) * hd], &mut sc, backend.as_ref(), policy);
+                        for sv in &mut sc {
+                            *sv *= c.attn_scale;
+                            if let Some(cap) = c.attn_softcap {
+                                *sv = cap * (*sv / cap).tanh();
+                            }
+                        }
+                        backend.softmax_inplace(&mut sc);
+                        tap_t!(probe, Site::AttnPattern(i, hh), pos, &mut sc);
+                        kv.v_weighted_sum(g, start, t_len, &sc, &mut y[hh * hd..(hh + 1) * hd], backend.as_ref(), policy);
+                        tap_t_ext!(probe, ExtSite::HeadOut(i, hh), pos, &mut y[hh * hd..(hh + 1) * hd]);
+                    }
+                }
             }
 
             matvec_tensor(backend.as_ref(), &layer.wo, &y, &mut attn_out, policy, &mut sbuf);
@@ -1654,5 +2020,199 @@ impl ArchSession for TransformerSession {
 
     fn unique_state_bytes(&self) -> usize {
         self.states.iter().map(LayerState::unique_bytes).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::default_backend;
+    use crate::gguf::{GgmlType, GgufBuilder, GgufValue};
+    use crate::quant_kernels::encode_mxfp4;
+
+    fn det_f32(n: usize, seed: u32, scale: f32) -> Vec<f32> {
+        let mut s = seed.wrapping_mul(747796405).wrapping_add(1);
+        (0..n)
+            .map(|_| {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                (((s >> 8) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0) * scale
+            })
+            .collect()
+    }
+
+    fn f32_bytes(v: &[f32]) -> Vec<u8> {
+        v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn inkling2_looped_core_mxfp4_gguf_prefill_batch_fork_and_probes() {
+        let (dim, hid, vocab, n_phys, nh, nkv, n_exp, k_act) = (32usize, 64usize, 48usize, 4usize, 4usize, 2usize, 4usize, 2usize);
+        let hd = dim / nh;
+        let kvd = nkv * hd;
+
+        let mut b = GgufBuilder::new();
+        b.add_meta("general.architecture", GgufValue::String("inkling2_loop".into()))
+            .add_meta("inkling2_loop.embedding_length", GgufValue::U32(dim as u32))
+            .add_meta("inkling2_loop.feed_forward_length", GgufValue::U32(hid as u32))
+            .add_meta("inkling2_loop.block_count", GgufValue::U32(n_phys as u32))
+            .add_meta("inkling2_loop.loop_start", GgufValue::U32(1))
+            .add_meta("inkling2_loop.loop_end", GgufValue::U32(3))
+            .add_meta("inkling2_loop.loop_count", GgufValue::U32(3))
+            .add_meta("inkling2_loop.attention.head_count", GgufValue::U32(nh as u32))
+            .add_meta("inkling2_loop.attention.head_count_kv", GgufValue::U32(nkv as u32))
+            .add_meta("inkling2_loop.context_length", GgufValue::U32(128))
+            .add_meta("inkling2_loop.expert_count", GgufValue::U32(n_exp as u32))
+            .add_meta("inkling2_loop.expert_used_count", GgufValue::U32(k_act as u32));
+
+        let add_mx = |dst: &mut GgufBuilder, name: String, rows: usize, cols: usize, seed: u32| {
+            dst.add_tensor(name, vec![cols, rows], GgmlType::Mxfp4, encode_mxfp4(&det_f32(rows * cols, seed, 0.25)));
+        };
+        add_mx(&mut b, "token_embd.weight".into(), vocab, dim, 1);
+        b.add_tensor("output_norm.weight", vec![dim], GgmlType::F32, f32_bytes(&vec![1.0; dim]));
+
+        for i in 0..n_phys {
+            let p = format!("blk.{i}");
+            let s = (i as u32 + 1) * 100;
+            b.add_tensor(format!("{p}.attn_norm.weight"), vec![dim], GgmlType::F32, f32_bytes(&vec![1.0; dim]));
+            b.add_tensor(format!("{p}.ffn_norm.weight"), vec![dim], GgmlType::F32, f32_bytes(&vec![1.0; dim]));
+            add_mx(&mut b, format!("{p}.attn_q.weight"), dim, dim, s + 1);
+            add_mx(&mut b, format!("{p}.attn_k.weight"), kvd, dim, s + 2);
+            add_mx(&mut b, format!("{p}.attn_v.weight"), kvd, dim, s + 3);
+            add_mx(&mut b, format!("{p}.attn_output.weight"), dim, dim, s + 4);
+            // MoE router (F32) + 3D stacked MXFP4 experts + MXFP4 shared expert
+            b.add_tensor(format!("{p}.ffn_gate_inp.weight"), vec![dim, n_exp], GgmlType::F32, f32_bytes(&det_f32(n_exp * dim, s + 5, 0.3)));
+            let mut gates_all = Vec::new();
+            let mut ups_all = Vec::new();
+            let mut downs_all = Vec::new();
+            for e in 0..n_exp {
+                gates_all.extend(encode_mxfp4(&det_f32(hid * dim, s + 10 + e as u32 * 3, 0.2)));
+                ups_all.extend(encode_mxfp4(&det_f32(hid * dim, s + 11 + e as u32 * 3, 0.2)));
+                downs_all.extend(encode_mxfp4(&det_f32(dim * hid, s + 12 + e as u32 * 3, 0.2)));
+            }
+            b.add_tensor(format!("{p}.ffn_gate_exps.weight"), vec![dim, hid, n_exp], GgmlType::Mxfp4, gates_all);
+            b.add_tensor(format!("{p}.ffn_up_exps.weight"), vec![dim, hid, n_exp], GgmlType::Mxfp4, ups_all);
+            b.add_tensor(format!("{p}.ffn_down_exps.weight"), vec![hid, dim, n_exp], GgmlType::Mxfp4, downs_all);
+            add_mx(&mut b, format!("{p}.ffn_gate_shexp.weight"), hid, dim, s + 50);
+            add_mx(&mut b, format!("{p}.ffn_up_shexp.weight"), hid, dim, s + 51);
+            add_mx(&mut b, format!("{p}.ffn_down_shexp.weight"), dim, hid, s + 52);
+        }
+
+        let g = GgufFile::from_bytes(b.build()).unwrap();
+        let sum = g.summary();
+        assert!(sum.is_looped_transformer);
+        assert!(sum.native_runnable);
+        assert_eq!(sum.effective_layers, Some(8));
+
+        let arch = StandardTransformerArch::from_gguf("inkling2-mini-test", &g).unwrap();
+        assert_eq!(arch.family(), "inkling2_loop");
+        assert_eq!(arch.summary().n_layers, 8);
+        assert_eq!(arch.cfg.layer_schedule(), vec![(0, 0), (1, 1), (2, 2), (3, 1), (4, 2), (5, 1), (6, 2), (7, 3)]);
+
+        let prompt: Vec<u32> = (0..12).map(|i| (i * 3 + 2) % vocab as u32).collect();
+        let mut s_strict = TransformerSession::new(arch.clone(), 64, default_backend(), ExecutionPolicy::ParityStrict);
+        let mut s_fast = TransformerSession::new(arch.clone(), 64, default_backend(), ExecutionPolicy::Fast);
+        let l_strict = s_strict.prefill(&prompt).to_vec();
+        let l_fast = s_fast.prefill(&prompt).to_vec();
+        let diff = l_strict.iter().zip(&l_fast).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!(diff < 1e-4, "Inkling2 looped-core prefill vs strict diff={diff}");
+
+        // CoW fork shares all 8 logical KV slots and produces bit-identical continuation!
+        let mut s_fork = s_fast.fork();
+        let (tot, sh) = s_fork.cow_stats();
+        assert_eq!(tot, 8);
+        assert_eq!(sh, 8);
+        assert_eq!(s_fork.unique_state_bytes(), 0);
+        let mut s_batch_a = s_fast.fork();
+        let mut s_batch_b = s_fast.fork();
+        let mut refs = [&mut s_batch_a, &mut s_batch_b];
+        TransformerSession::step_batch(&mut refs, &[5, 9]);
+        let l_ref_a = s_fast.step(5).to_vec();
+        let l_ref_b = s_fork.step(9).to_vec();
+        let da = s_batch_a.logits().iter().zip(&l_ref_a).map(|(u, v)| (u - v).abs()).fold(0f32, f32::max);
+        let db = s_batch_b.logits().iter().zip(&l_ref_b).map(|(u, v)| (u - v).abs()).fold(0f32, f32::max);
+        assert!(da < 1e-4 && db < 1e-4, "Inkling2 step_batch drift da={da} db={db}");
+
+        // White-box probes capture every logical layer 0..8!
+        let probe = Probe::capture([Site::ResidPre(0), Site::Router(3), Site::ResidPost(7), Site::Logits]);
+        s_strict.set_probe(Some(probe));
+        s_strict.step(11);
+        let tr = s_strict.take_trace();
+        assert_eq!(tr.get(Site::ResidPre(0)).unwrap().len(), dim);
+        assert_eq!(tr.get(Site::Router(3)).unwrap().len(), n_exp);
+        assert_eq!(tr.get(Site::ResidPost(7)).unwrap().len(), dim);
+        assert_eq!(tr.get(Site::Logits).unwrap().len(), vocab);
+    }
+
+    #[test]
+    fn hybrid_gated_deltanet_ssm_and_moe_shared_expert_parity_and_cow_fork() {
+        let (dim, hid, vocab, n_layers, nh, nkv) = (32usize, 64usize, 40usize, 2usize, 4usize, 2usize);
+        let hd = dim / nh;
+        let kvd = nkv * hd;
+
+        let mut b = GgufBuilder::new();
+        b.add_meta("general.architecture", GgufValue::String("qwen_hybrid".into()))
+            .add_meta("qwen_hybrid.embedding_length", GgufValue::U32(dim as u32))
+            .add_meta("qwen_hybrid.feed_forward_length", GgufValue::U32(hid as u32))
+            .add_meta("qwen_hybrid.block_count", GgufValue::U32(n_layers as u32))
+            .add_meta("qwen_hybrid.attention.head_count", GgufValue::U32(nh as u32))
+            .add_meta("qwen_hybrid.attention.head_count_kv", GgufValue::U32(nkv as u32))
+            .add_meta("qwen_hybrid.context_length", GgufValue::U32(64))
+            .add_meta("qwen_hybrid.layer_type.0", GgufValue::String("deltanet".into()));
+
+        let add_f32 = |dst: &mut GgufBuilder, name: String, rows: usize, cols: usize, seed: u32| {
+            dst.add_tensor(name, vec![cols, rows], GgmlType::F32, f32_bytes(&det_f32(rows * cols, seed, 0.2)));
+        };
+        add_f32(&mut b, "token_embd.weight".into(), vocab, dim, 1);
+        b.add_tensor("output_norm.weight", vec![dim], GgmlType::F32, f32_bytes(&vec![1.0; dim]));
+
+        for i in 0..n_layers {
+            let p = format!("blk.{i}");
+            let s = (i as u32 + 1) * 50;
+            b.add_tensor(format!("{p}.attn_norm.weight"), vec![dim], GgmlType::F32, f32_bytes(&vec![1.0; dim]));
+            b.add_tensor(format!("{p}.ffn_norm.weight"), vec![dim], GgmlType::F32, f32_bytes(&vec![1.0; dim]));
+            add_f32(&mut b, format!("{p}.attn_q.weight"), dim, dim, s + 1);
+            add_f32(&mut b, format!("{p}.attn_k.weight"), kvd, dim, s + 2);
+            add_f32(&mut b, format!("{p}.attn_v.weight"), kvd, dim, s + 3);
+            add_f32(&mut b, format!("{p}.attn_output.weight"), dim, dim, s + 4);
+            if i == 0 {
+                add_f32(&mut b, format!("{p}.ssm_alpha.weight"), nh, dim, s + 5);
+                add_f32(&mut b, format!("{p}.ssm_beta.weight"), nh, dim, s + 6);
+            }
+            add_f32(&mut b, format!("{p}.ffn_gate.weight"), hid, dim, s + 7);
+            add_f32(&mut b, format!("{p}.ffn_up.weight"), hid, dim, s + 8);
+            add_f32(&mut b, format!("{p}.ffn_down.weight"), dim, hid, s + 9);
+        }
+
+        let g = GgufFile::from_bytes(b.build()).unwrap();
+        let arch = StandardTransformerArch::from_gguf("hybrid-deltanet", &g).unwrap();
+        assert_eq!(arch.layers[0].kind, LayerKind::LinearRecurrentSsm);
+        assert_eq!(arch.layers[1].kind, LayerKind::FullAttn);
+
+        let prompt = [2u32, 7, 13, 19, 23, 31, 5, 11];
+        let mut s_strict = TransformerSession::new(arch.clone(), 64, default_backend(), ExecutionPolicy::ParityStrict);
+        let mut s_fast = TransformerSession::new(arch.clone(), 64, default_backend(), ExecutionPolicy::Fast);
+        let l_strict = s_strict.prefill(&prompt).to_vec();
+        let l_fast = s_fast.prefill(&prompt).to_vec();
+        let diff = l_strict.iter().zip(&l_fast).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!(diff < 1e-4, "Hybrid DeltaNet prefill vs strict diff={diff}");
+
+        // Recurrent layer 0 memory is constant (n_heads * hd * hd * 4 bytes) regardless of sequence length!
+        let rec_bytes_before = s_fast.states[0].resident_bytes();
+        assert_eq!(rec_bytes_before, nh * hd * hd * 4);
+
+        // CoW fork isolates DeltaNet recurrent state mutations cleanly!
+        let mut fork_a = s_fast.fork();
+        let mut fork_b = s_fast.fork();
+        assert_eq!(fork_a.unique_state_bytes(), 0);
+        let mut refs = [&mut fork_a, &mut fork_b];
+        TransformerSession::step_batch(&mut refs, &[4, 18]);
+        assert_eq!(fork_a.states[0].resident_bytes(), rec_bytes_before);
+
+        let ref_a = s_fast.step(4).to_vec();
+        let da = fork_a.logits().iter().zip(&ref_a).map(|(u, v)| (u - v).abs()).fold(0f32, f32::max);
+        assert!(da < 1e-4, "Hybrid DeltaNet step_batch drift={da}");
+        // fork_b took a different token -> must have diverged from fork_a
+        let div = fork_a.logits().iter().zip(fork_b.logits()).map(|(u, v)| (u - v).abs()).fold(0f32, f32::max);
+        assert!(div > 1e-4, "fork_b should diverge from fork_a");
     }
 }

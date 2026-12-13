@@ -16,7 +16,7 @@ use tachibana_core::chat_template::{ChatMessage, ChatTemplate};
 use tachibana_core::gguf::{GgmlType, GgufBuilder, GgufFile, GgufValue};
 use tachibana_core::model::{LoadOptions, Model, QuantMode, Session};
 use tachibana_core::peft::{AdapterStack, PeftAdapter};
-use tachibana_core::quant_kernels::{encode_q4_0, encode_q8_0, encode_tq2_0, matvec_tensor};
+use tachibana_core::quant_kernels::{encode_iq4_nl, encode_mxfp4, encode_q4_0, encode_q8_0, encode_tq2_0, matmul_tensor, matvec_tensor};
 use tachibana_core::sample::SampleParams;
 use tachibana_core::tensor::{f32_to_bf16, f32_to_f16, TensorStorage, WeightDtype, WeightTensor};
 use tachibana_core::tokenizer::{HfJsonTokenizer, TextTokenizer};
@@ -187,9 +187,9 @@ fn main() {
     }
 
     // =========================================================================
-    // BENCH 2: Fused Quantized Matvec Kernel Throughput (All 10 WeightDtypes)
+    // BENCH 2: Fused Quantized Matvec & Tile-Batched Matmul Throughput (All 13 WeightDtypes)
     // =========================================================================
-    println!("\n--- [BENCH 2] Fused Quantized Matvec Kernels (2048 x 2048, all 10 dtypes) ---");
+    println!("\n--- [BENCH 2] Fused Quantized Matvec Kernels (2048 x 2048, all 13 dtypes) ---");
     {
         let (rows, cols) = (2048usize, 2048usize);
         let fp = det_vec(rows * cols, 42);
@@ -203,6 +203,8 @@ fn main() {
         let fp8_bytes: Vec<u8> = (0..rows * cols).map(|i| ((i * 19 + 3) % 120) as u8).collect();
         let q8_bytes = encode_q8_0(&fp);
         let q4_bytes = encode_q4_0(&fp);
+        let iq4_bytes = encode_iq4_nl(&fp);
+        let mxfp4_bytes = encode_mxfp4(&fp);
         let tq2_bytes = encode_tq2_0(&fp);
 
         let n_k_blocks = (rows * cols) / 256;
@@ -210,6 +212,11 @@ fn main() {
         for b in 0..n_k_blocks {
             q4k_bytes[b * 144..b * 144 + 2].copy_from_slice(&f32_to_f16(0.05).to_le_bytes());
             q4k_bytes[b * 144 + 2..b * 144 + 4].copy_from_slice(&f32_to_f16(0.02).to_le_bytes());
+        }
+        let mut q5k_bytes: Vec<u8> = (0..n_k_blocks * 176).map(|i| ((i * 41 + 13) % 251) as u8).collect();
+        for b in 0..n_k_blocks {
+            q5k_bytes[b * 176..b * 176 + 2].copy_from_slice(&f32_to_f16(0.04).to_le_bytes());
+            q5k_bytes[b * 176 + 2..b * 176 + 4].copy_from_slice(&f32_to_f16(0.015).to_le_bytes());
         }
         let mut q6k_bytes: Vec<u8> = (0..n_k_blocks * 210).map(|i| ((i * 53 + 7) % 251) as u8).collect();
         for b in 0..n_k_blocks {
@@ -227,8 +234,11 @@ fn main() {
             ("Fp8E4M3", WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(fp8_bytes)), rows, cols, WeightDtype::Fp8E4M3).unwrap()),
             ("Q8_0", WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(q8_bytes)), rows, cols, WeightDtype::Q8_0).unwrap()),
             ("Q6_K", WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(q6k_bytes)), rows, cols, WeightDtype::Q6K).unwrap()),
+            ("Q5_K", WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(q5k_bytes)), rows, cols, WeightDtype::Q5K).unwrap()),
             ("Q4_K", WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(q4k_bytes)), rows, cols, WeightDtype::Q4K).unwrap()),
             ("Q4_0", WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(q4_bytes)), rows, cols, WeightDtype::Q4_0).unwrap()),
+            ("IQ4_NL", WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(iq4_bytes)), rows, cols, WeightDtype::Iq4Nl).unwrap()),
+            ("MXFP4", WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(mxfp4_bytes)), rows, cols, WeightDtype::Mxfp4).unwrap()),
             ("TQ2_0", WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(tq2_bytes)), rows, cols, WeightDtype::TQ2_0).unwrap()),
             ("TQ1_0", WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(tq1_bytes)), rows, cols, WeightDtype::TQ1_0).unwrap()),
         ];
@@ -241,6 +251,19 @@ fn main() {
             let gbps = (wt.storage.byte_len() as f64 / 1e9) / (ms / 1000.0);
             assert!(y.iter().all(|v| v.is_finite()), "{label} produced non-finite value!");
             println!("  {label:8} | size: {mb:5.2} MB | latency: {ms:6.3} ms | eff. BW: {gbps:6.2} GB/s");
+        }
+
+        // Quantized tile-batched prefill GEMM (B=32) for Q4_K, Q8_0, and MXFP4
+        let xb = det_vec(32 * cols, 123);
+        let mut yb = vec![0f32; 32 * rows];
+        let flops_b32 = 2.0 * (rows as f64) * (cols as f64) * 32.0;
+        println!("  [Tile-Batched Quantized GEMM B=32 (2048 x 2048)]");
+        for (label, wt) in tensors.iter().filter(|(l, _)| matches!(*l, "Q8_0" | "Q4_K" | "MXFP4")) {
+            let ms = bench_ms(2, 10, || {
+                matmul_tensor(cpu_native.as_ref(), wt, &xb, 32, &mut yb, ExecutionPolicy::Fast, &mut scratch);
+            });
+            let gf = flops_b32 / (ms * 1e6);
+            println!("    {label:8} B=32 | latency: {ms:6.3} ms | eff. compute: {gf:6.1} GF/s");
         }
     }
 

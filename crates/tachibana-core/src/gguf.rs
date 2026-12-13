@@ -28,10 +28,13 @@ pub enum GgmlType {
     Q4_0,
     Q8_0,
     Q4K,
+    Q5K,
     Q6K,
+    Iq4Nl,
     BF16,
     TQ1_0,
     TQ2_0,
+    Mxfp4,
     Other(u32),
 }
 
@@ -52,10 +55,13 @@ impl GgmlType {
             2 => GgmlType::Q4_0,
             8 => GgmlType::Q8_0,
             12 => GgmlType::Q4K,
+            13 => GgmlType::Q5K,
             14 => GgmlType::Q6K,
+            20 => GgmlType::Iq4Nl,
             30 => GgmlType::BF16,
             34 => GgmlType::TQ1_0,
             35 => GgmlType::TQ2_0,
+            39 => GgmlType::Mxfp4,
             other => GgmlType::Other(other),
         }
     }
@@ -67,10 +73,13 @@ impl GgmlType {
             GgmlType::Q4_0 => 2,
             GgmlType::Q8_0 => 8,
             GgmlType::Q4K => 12,
+            GgmlType::Q5K => 13,
             GgmlType::Q6K => 14,
+            GgmlType::Iq4Nl => 20,
             GgmlType::BF16 => 30,
             GgmlType::TQ1_0 => 34,
             GgmlType::TQ2_0 => 35,
+            GgmlType::Mxfp4 => 39,
             GgmlType::Other(id) => id,
         }
     }
@@ -161,9 +170,12 @@ impl GgmlType {
             GgmlType::Q4_0 => Some(WeightDtype::Q4_0),
             GgmlType::Q8_0 => Some(WeightDtype::Q8_0),
             GgmlType::Q4K => Some(WeightDtype::Q4K),
+            GgmlType::Q5K => Some(WeightDtype::Q5K),
             GgmlType::Q6K => Some(WeightDtype::Q6K),
+            GgmlType::Iq4Nl => Some(WeightDtype::Iq4Nl),
             GgmlType::TQ1_0 => Some(WeightDtype::TQ1_0),
             GgmlType::TQ2_0 => Some(WeightDtype::TQ2_0),
+            GgmlType::Mxfp4 => Some(WeightDtype::Mxfp4),
             GgmlType::Other(_) => None,
         }
     }
@@ -589,9 +601,9 @@ impl GgufFile {
 
         let standard_arch = matches!(
             arch_l.as_str(),
-            "llama" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3" | "mistral" | "mixtral" | "phi3"
+            "llama" | "qwen2" | "qwen3" | "gemma" | "gemma2" | "gemma3" | "mistral" | "mixtral" | "phi3" | "inkling2" | "inkling2_loop"
         );
-        let native_runnable = !is_drafter && !is_hybrid_ssm_qsa && !is_looped_transformer && standard_arch && unsupported_native_types.is_empty();
+        let native_runnable = !is_drafter && !is_hybrid_ssm_qsa && (standard_arch || is_looped_transformer) && unsupported_native_types.is_empty();
         let (recommended_provider, recommended_reason) = if native_runnable {
             ("native".to_string(), None)
         } else if is_drafter {
@@ -672,6 +684,32 @@ impl GgufFile {
         let offset = self.data_offset + info.rel_offset;
         let storage = self.backing.slice_storage(offset, info.byte_len);
         WeightTensor::from_storage(storage, rows, cols, dtype)
+    }
+
+    /// Loads a 3D stacked GGML MoE tensor (`dims = [cols, rows, n_experts]` in GGML order)
+    /// as `n_experts` zero-copy 2D `[rows, cols]` [`WeightTensor`] slices.
+    pub fn load_weight_3d_slices(&self, name: &str) -> Result<Vec<WeightTensor>> {
+        let info = self.tensors.get(name).ok_or_else(|| anyhow!("missing GGUF tensor {name}"))?;
+        let dtype = info.ggml_type.to_weight_dtype_opt().ok_or_else(|| {
+            anyhow!(
+                "GGUF tensor {name} uses GGML type {} which has no native pure-Rust kernel",
+                info.ggml_type.name()
+            )
+        })?;
+        if info.dims.len() != 3 {
+            bail!("GGUF tensor {name} has dims {:?}, expected 3D [cols, rows, experts]", info.dims);
+        }
+        let cols = info.dims[0];
+        let rows = info.dims[1];
+        let n_experts = info.dims[2];
+        let slice_bytes = dtype.row_bytes(cols)?.checked_mul(rows).ok_or_else(|| anyhow!("GGUF 3D slice size overflow"))?;
+        let base_off = self.data_offset + info.rel_offset;
+        let mut out = Vec::with_capacity(n_experts);
+        for e in 0..n_experts {
+            let storage = self.backing.slice_storage(base_off + e * slice_bytes, slice_bytes);
+            out.push(WeightTensor::from_storage(storage, rows, cols, dtype)?);
+        }
+        Ok(out)
     }
 
     /// Loads any 1D or 2D GGUF tensor as a flat `Vec<f32>` (dequantizing on the fly if needed).

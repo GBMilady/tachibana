@@ -1,4 +1,5 @@
-//! Opaque per-layer `LayerState` and O(1) Copy-on-Write `PagedKvLayer`.
+//! Opaque per-layer `LayerState`, O(1) Copy-on-Write `PagedKvLayer` with optional `F16`/`Q8_0`
+//! KV compression, and single-pass online tiled FlashAttention (`attend_head`).
 //!
 //! `PagedKvLayer` stores K/V activations in fixed-size [`KV_PAGE_TOKENS`] pages wrapped in
 //! `Arc<KvPage>`. Forking a [`crate::model::Session`] clones only the `Vec<Arc<KvPage>>`
@@ -6,35 +7,318 @@
 //! the touched page via `Arc::make_mut`.
 //!
 //! [`RecurrentLayerState`] and [`LayerState::Hybrid`] provide the same O(1) CoW contract for
-//! future SSM / Mamba / RWKV / hybrid architectures without changing `Session`.
+//! SSM / Gated DeltaNet / Mamba / RWKV / hybrid architectures without changing `Session`.
 
 use crate::backend::ComputeBackend;
 use crate::capabilities::ExecutionPolicy;
+use crate::tensor::{f16_to_f32, f32_to_f16};
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 
 /// Number of token positions stored per copy-on-write KV page.
-pub const KV_PAGE_TOKENS: usize = 16;
+///
+/// 32 tokens per page keeps every head's page L1-cache-resident (`32 * head_dim * 4 B`)
+/// while cutting page-dispatch overhead in half vs 16-token pages and preserving fine CoW
+/// fork granularity.
+pub const KV_PAGE_TOKENS: usize = 32;
+
+/// Storage precision for paged KV cache entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KvDtype {
+    /// Full IEEE-754 FP32 (default; required for `ParityStrict`).
+    #[default]
+    F32,
+    /// IEEE-754 FP16 (2x KV RAM reduction for long contexts).
+    F16,
+    /// Per-token-head symmetric INT8 (`Q8_0`-style scale + `i8`; ~3.8x KV RAM reduction).
+    Q8_0,
+}
+
+impl KvDtype {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "f32" | "fp32" => Some(Self::F32),
+            "f16" | "fp16" | "half" => Some(Self::F16),
+            "q8" | "q8_0" | "int8" | "i8" => Some(Self::Q8_0),
+            _ => None,
+        }
+    }
+
+    /// Reads optional `TACHIBANA_KV_DTYPE` (`f32|f16|q8_0`), defaulting to [`KvDtype::F32`].
+    pub fn from_env() -> Self {
+        std::env::var("TACHIBANA_KV_DTYPE")
+            .ok()
+            .and_then(|v| Self::parse(&v))
+            .unwrap_or(Self::F32)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::F32 => "f32",
+            Self::F16 => "f16",
+            Self::Q8_0 => "q8_0",
+        }
+    }
+}
+
+/// Backing storage inside a [`KvPage`].
+#[derive(Debug, Clone)]
+pub enum KvPageStorage {
+    F32 {
+        k: Vec<Vec<f32>>,
+        v: Vec<Vec<f32>>,
+    },
+    F16 {
+        k: Vec<Vec<u16>>,
+        v: Vec<Vec<u16>>,
+    },
+    Q8_0 {
+        k: Vec<Vec<i8>>,
+        k_scales: Vec<Vec<f32>>,
+        v: Vec<Vec<i8>>,
+        v_scales: Vec<Vec<f32>>,
+    },
+}
 
 /// One fixed-capacity KV cache page holding up to [`KV_PAGE_TOKENS`] positions across all KV heads.
 #[derive(Debug, Clone)]
 pub struct KvPage {
-    pub k: Vec<Vec<f32>>,
-    pub v: Vec<Vec<f32>>,
+    pub storage: KvPageStorage,
     pub len: usize,
 }
 
 impl KvPage {
     pub fn new(n_kv_heads: usize, head_dim: usize) -> Self {
+        Self::new_with_dtype(n_kv_heads, head_dim, KvDtype::F32)
+    }
+
+    pub fn new_with_dtype(n_kv_heads: usize, head_dim: usize, dtype: KvDtype) -> Self {
         let cap = KV_PAGE_TOKENS * head_dim;
-        Self {
-            k: (0..n_kv_heads).map(|_| Vec::with_capacity(cap)).collect(),
-            v: (0..n_kv_heads).map(|_| Vec::with_capacity(cap)).collect(),
-            len: 0,
-        }
+        let storage = match dtype {
+            KvDtype::F32 => KvPageStorage::F32 {
+                k: (0..n_kv_heads).map(|_| Vec::with_capacity(cap)).collect(),
+                v: (0..n_kv_heads).map(|_| Vec::with_capacity(cap)).collect(),
+            },
+            KvDtype::F16 => KvPageStorage::F16 {
+                k: (0..n_kv_heads).map(|_| Vec::with_capacity(cap)).collect(),
+                v: (0..n_kv_heads).map(|_| Vec::with_capacity(cap)).collect(),
+            },
+            KvDtype::Q8_0 => KvPageStorage::Q8_0 {
+                k: (0..n_kv_heads).map(|_| Vec::with_capacity(cap)).collect(),
+                k_scales: (0..n_kv_heads).map(|_| Vec::with_capacity(KV_PAGE_TOKENS)).collect(),
+                v: (0..n_kv_heads).map(|_| Vec::with_capacity(cap)).collect(),
+                v_scales: (0..n_kv_heads).map(|_| Vec::with_capacity(KV_PAGE_TOKENS)).collect(),
+            },
+        };
+        Self { storage, len: 0 }
     }
 
     pub fn resident_bytes(&self) -> usize {
-        self.k.iter().chain(self.v.iter()).map(|h| h.capacity() * 4).sum()
+        match &self.storage {
+            KvPageStorage::F32 { k, v } => k.iter().chain(v.iter()).map(|h| h.capacity() * 4).sum(),
+            KvPageStorage::F16 { k, v } => k.iter().chain(v.iter()).map(|h| h.capacity() * 2).sum(),
+            KvPageStorage::Q8_0 { k, k_scales, v, v_scales } => {
+                let q: usize = k.iter().chain(v.iter()).map(Vec::capacity).sum();
+                let s: usize = k_scales.iter().chain(v_scales.iter()).map(|h| h.capacity() * 4).sum();
+                q + s
+            }
+        }
+    }
+
+    #[inline]
+    fn push_tok(&mut self, k_tok: &[f32], v_tok: &[f32], nkv: usize, hd: usize) {
+        match &mut self.storage {
+            KvPageStorage::F32 { k, v } => {
+                for g in 0..nkv {
+                    k[g].extend_from_slice(&k_tok[g * hd..(g + 1) * hd]);
+                    v[g].extend_from_slice(&v_tok[g * hd..(g + 1) * hd]);
+                }
+            }
+            KvPageStorage::F16 { k, v } => {
+                for g in 0..nkv {
+                    k[g].extend(k_tok[g * hd..(g + 1) * hd].iter().map(|&x| f32_to_f16(x)));
+                    v[g].extend(v_tok[g * hd..(g + 1) * hd].iter().map(|&x| f32_to_f16(x)));
+                }
+            }
+            KvPageStorage::Q8_0 { k, k_scales, v, v_scales } => {
+                for g in 0..nkv {
+                    let ks = &k_tok[g * hd..(g + 1) * hd];
+                    let k_amax = ks.iter().fold(0f32, |m, &x| m.max(x.abs()));
+                    let kd = k_amax / 127.0;
+                    let k_inv = if kd == 0.0 { 0.0 } else { 1.0 / kd };
+                    k_scales[g].push(kd);
+                    k[g].extend(ks.iter().map(|&x| (x * k_inv).round().clamp(-127.0, 127.0) as i8));
+
+                    let vs = &v_tok[g * hd..(g + 1) * hd];
+                    let v_amax = vs.iter().fold(0f32, |m, &x| m.max(x.abs()));
+                    let vd = v_amax / 127.0;
+                    let v_inv = if vd == 0.0 { 0.0 } else { 1.0 / vd };
+                    v_scales[g].push(vd);
+                    v[g].extend(vs.iter().map(|&x| (x * v_inv).round().clamp(-127.0, 127.0) as i8));
+                }
+            }
+        }
+        self.len += 1;
+    }
+
+    #[inline]
+    fn truncate_to(&mut self, rem: usize, hd: usize) {
+        let keep_elems = rem * hd;
+        match &mut self.storage {
+            KvPageStorage::F32 { k, v } => {
+                for h in k.iter_mut().chain(v.iter_mut()) {
+                    h.truncate(keep_elems);
+                }
+            }
+            KvPageStorage::F16 { k, v } => {
+                for h in k.iter_mut().chain(v.iter_mut()) {
+                    h.truncate(keep_elems);
+                }
+            }
+            KvPageStorage::Q8_0 { k, k_scales, v, v_scales } => {
+                for h in k.iter_mut().chain(v.iter_mut()) {
+                    h.truncate(keep_elems);
+                }
+                for h in k_scales.iter_mut().chain(v_scales.iter_mut()) {
+                    h.truncate(rem);
+                }
+            }
+        }
+        self.len = rem;
+    }
+
+    /// Reads one decoded `(k_row, v_row)` at local slot `local` for head `g`.
+    #[inline]
+    fn decode_kv_slot(&self, g: usize, local: usize, hd: usize, k_out: &mut [f32], v_out: &mut [f32]) {
+        let lo = local * hd;
+        let hi = lo + hd;
+        match &self.storage {
+            KvPageStorage::F32 { k, v } => {
+                k_out.copy_from_slice(&k[g][lo..hi]);
+                v_out.copy_from_slice(&v[g][lo..hi]);
+            }
+            KvPageStorage::F16 { k, v } => {
+                for (o, &b) in k_out.iter_mut().zip(&k[g][lo..hi]) {
+                    *o = f16_to_f32(b);
+                }
+                for (o, &b) in v_out.iter_mut().zip(&v[g][lo..hi]) {
+                    *o = f16_to_f32(b);
+                }
+            }
+            KvPageStorage::Q8_0 { k, k_scales, v, v_scales } => {
+                let kd = k_scales[g][local];
+                let vd = v_scales[g][local];
+                for (o, &q) in k_out.iter_mut().zip(&k[g][lo..hi]) {
+                    *o = (q as f32) * kd;
+                }
+                for (o, &q) in v_out.iter_mut().zip(&v[g][lo..hi]) {
+                    *o = (q as f32) * vd;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn k_scores_range(
+        &self,
+        kv_head: usize,
+        lo: usize,
+        take: usize,
+        hd: usize,
+        q_head: &[f32],
+        out: &mut [f32],
+        backend: &dyn ComputeBackend,
+        policy: ExecutionPolicy,
+    ) {
+        match &self.storage {
+            KvPageStorage::F32 { k, .. } => {
+                let k_slice = &k[kv_head][lo * hd..(lo + take) * hd];
+                backend.gemv(k_slice, take, hd, q_head, &mut out[..take], policy);
+            }
+            KvPageStorage::F16 { k, .. } => {
+                let kh = &k[kv_head];
+                for r in 0..take {
+                    let row = &kh[(lo + r) * hd..(lo + r + 1) * hd];
+                    let mut acc = 0.0f32;
+                    for (&kb, &qv) in row.iter().zip(q_head) {
+                        acc += f16_to_f32(kb) * qv;
+                    }
+                    out[r] = acc;
+                }
+            }
+            KvPageStorage::Q8_0 { k, k_scales, .. } => {
+                let kh = &k[kv_head];
+                let ks = &k_scales[kv_head];
+                for r in 0..take {
+                    let row = &kh[(lo + r) * hd..(lo + r + 1) * hd];
+                    let d = ks[lo + r];
+                    let mut acc = 0.0f32;
+                    for (&qb, &qv) in row.iter().zip(q_head) {
+                        acc += (qb as f32) * qv;
+                    }
+                    out[r] = acc * d;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn v_accum_range(
+        &self,
+        kv_head: usize,
+        lo: usize,
+        take: usize,
+        hd: usize,
+        weights: &[f32],
+        y_head: &mut [f32],
+        first: bool,
+        backend: &dyn ComputeBackend,
+        policy: ExecutionPolicy,
+    ) {
+        match &self.storage {
+            KvPageStorage::F32 { v, .. } => {
+                let v_slice = &v[kv_head][lo * hd..(lo + take) * hd];
+                if first {
+                    backend.gemv_t(v_slice, take, hd, &weights[..take], y_head, policy);
+                } else {
+                    backend.gemv_t_accum(v_slice, take, hd, &weights[..take], y_head, policy);
+                }
+            }
+            KvPageStorage::F16 { v, .. } => {
+                if first {
+                    y_head[..hd].fill(0.0);
+                }
+                let vh = &v[kv_head];
+                for r in 0..take {
+                    let w = weights[r];
+                    if w == 0.0 {
+                        continue;
+                    }
+                    let row = &vh[(lo + r) * hd..(lo + r + 1) * hd];
+                    for (o, &vb) in y_head[..hd].iter_mut().zip(row) {
+                        *o += w * f16_to_f32(vb);
+                    }
+                }
+            }
+            KvPageStorage::Q8_0 { v, v_scales, .. } => {
+                if first {
+                    y_head[..hd].fill(0.0);
+                }
+                let vh = &v[kv_head];
+                let vs = &v_scales[kv_head];
+                for r in 0..take {
+                    let w = weights[r] * vs[lo + r];
+                    if w == 0.0 {
+                        continue;
+                    }
+                    let row = &vh[(lo + r) * hd..(lo + r + 1) * hd];
+                    for (o, &qb) in y_head[..hd].iter_mut().zip(row) {
+                        *o += w * (qb as f32);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -42,10 +326,11 @@ impl KvPage {
 pub struct PagedKvLayer {
     pub n_kv_heads: usize,
     pub head_dim: usize,
+    dtype: KvDtype,
     pages: Vec<Arc<KvPage>>,
     len: usize,
     /// Lazily materialized contiguous diagnostic view for legacy `kv_cache()` callers when
-    /// more than one page is populated; untouched (0 bytes) during normal inference.
+    /// more than one page is populated (or quantized KV); untouched (0 bytes) during normal inference.
     diag_flat: OnceLock<Vec<(Vec<f32>, Vec<f32>)>>,
 }
 
@@ -55,6 +340,7 @@ impl Clone for PagedKvLayer {
         Self {
             n_kv_heads: self.n_kv_heads,
             head_dim: self.head_dim,
+            dtype: self.dtype,
             pages: self.pages.clone(),
             len: self.len,
             diag_flat: OnceLock::new(),
@@ -64,13 +350,23 @@ impl Clone for PagedKvLayer {
 
 impl PagedKvLayer {
     pub fn new(n_kv_heads: usize, head_dim: usize) -> Self {
+        Self::new_with_dtype(n_kv_heads, head_dim, KvDtype::F32)
+    }
+
+    pub fn new_with_dtype(n_kv_heads: usize, head_dim: usize, dtype: KvDtype) -> Self {
         Self {
             n_kv_heads,
             head_dim,
+            dtype,
             pages: Vec::new(),
             len: 0,
             diag_flat: OnceLock::new(),
         }
+    }
+
+    #[inline]
+    pub fn dtype(&self) -> KvDtype {
+        self.dtype
     }
 
     #[inline]
@@ -102,14 +398,10 @@ impl PagedKvLayer {
         self.diag_flat = OnceLock::new();
         let need_new = self.pages.last().map_or(true, |p| p.len >= KV_PAGE_TOKENS);
         if need_new {
-            self.pages.push(Arc::new(KvPage::new(nkv, hd)));
+            self.pages.push(Arc::new(KvPage::new_with_dtype(nkv, hd, self.dtype)));
         }
         let page = Arc::make_mut(self.pages.last_mut().unwrap());
-        for g in 0..nkv {
-            page.k[g].extend_from_slice(&k_tok[g * hd..(g + 1) * hd]);
-            page.v[g].extend_from_slice(&v_tok[g * hd..(g + 1) * hd]);
-        }
-        page.len += 1;
+        page.push_tok(k_tok, v_tok, nkv, hd);
         self.len += 1;
     }
 
@@ -130,11 +422,7 @@ impl PagedKvLayer {
         self.pages.truncate(keep_pages);
         if rem > 0 {
             let page = Arc::make_mut(self.pages.last_mut().unwrap());
-            let keep_elems = rem * self.head_dim;
-            for h in page.k.iter_mut().chain(page.v.iter_mut()) {
-                h.truncate(keep_elems);
-            }
-            page.len = rem;
+            page.truncate_to(rem, self.head_dim);
         }
         self.len = n;
     }
@@ -148,40 +436,127 @@ impl PagedKvLayer {
         let hd = self.head_dim;
         let nkv = self.n_kv_heads;
         let new_len = self.len - drop;
-        let mut flat_k: Vec<Vec<f32>> = (0..nkv).map(|_| Vec::with_capacity(new_len * hd)).collect();
-        let mut flat_v: Vec<Vec<f32>> = (0..nkv).map(|_| Vec::with_capacity(new_len * hd)).collect();
+        let mut kept_k: Vec<Vec<f32>> = Vec::with_capacity(new_len);
+        let mut kept_v: Vec<Vec<f32>> = Vec::with_capacity(new_len);
         let mut pos = 0usize;
         for page in &self.pages {
             for local in 0..page.len {
                 if pos < keep || pos >= keep + drop {
+                    let mut kt = vec![0f32; nkv * hd];
+                    let mut vt = vec![0f32; nkv * hd];
                     for g in 0..nkv {
-                        flat_k[g].extend_from_slice(&page.k[g][local * hd..(local + 1) * hd]);
-                        flat_v[g].extend_from_slice(&page.v[g][local * hd..(local + 1) * hd]);
+                        page.decode_kv_slot(g, local, hd, &mut kt[g * hd..(g + 1) * hd], &mut vt[g * hd..(g + 1) * hd]);
                     }
+                    kept_k.push(kt);
+                    kept_v.push(vt);
                 }
                 pos += 1;
             }
         }
         self.pages.clear();
-        let n_pages = new_len.div_ceil(KV_PAGE_TOKENS);
-        for p in 0..n_pages {
-            let lo = p * KV_PAGE_TOKENS;
-            let hi = (lo + KV_PAGE_TOKENS).min(new_len);
-            let mut page = KvPage::new(nkv, hd);
-            for g in 0..nkv {
-                page.k[g].extend_from_slice(&flat_k[g][lo * hd..hi * hd]);
-                page.v[g].extend_from_slice(&flat_v[g][lo * hd..hi * hd]);
-            }
-            page.len = hi - lo;
-            self.pages.push(Arc::new(page));
+        self.len = 0;
+        for (kt, vt) in kept_k.iter().zip(&kept_v) {
+            self.push(kt, vt);
         }
-        self.len = new_len;
     }
 
     pub fn clear(&mut self) {
         self.pages.clear();
         self.len = 0;
         self.diag_flat = OnceLock::new();
+    }
+
+    /// Single-pass online tiled FlashAttention over paged KV cache (`O(1)` scratch RAM —
+    /// zero `sc[seq_len]` allocation regardless of context length!).
+    ///
+    /// Computes `y_head = softmax(scale * (K[start..end] @ q_head)) @ V[start..end]`
+    /// (with optional Gemma-style `softcap * tanh(s / softcap)`) in one streaming pass across
+    /// pages using numerically stable online max/normalizer rescaling.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attend_head(
+        &self,
+        kv_head: usize,
+        start: usize,
+        end: usize,
+        q_head: &[f32],
+        scale: f32,
+        softcap: Option<f32>,
+        y_head: &mut [f32],
+        backend: &dyn ComputeBackend,
+        policy: ExecutionPolicy,
+    ) {
+        let hd = self.head_dim;
+        if start >= end {
+            y_head[..hd].fill(0.0);
+            return;
+        }
+        let mut tile_sc = [0.0f32; KV_PAGE_TOKENS];
+        let mut p_idx = start / KV_PAGE_TOKENS;
+        let mut pos = start;
+        let mut m = f32::NEG_INFINITY;
+        let mut l = 0.0f32;
+        let mut first = true;
+
+        while pos < end {
+            let page = &self.pages[p_idx];
+            let lo = pos - p_idx * KV_PAGE_TOKENS;
+            let take = (page.len - lo).min(end - pos);
+            let sc = &mut tile_sc[..take];
+
+            page.k_scores_range(kv_head, lo, take, hd, q_head, sc, backend, policy);
+            let mut m_tile = f32::NEG_INFINITY;
+            if let Some(cap) = softcap {
+                let inv_cap = 1.0 / cap;
+                for v in sc.iter_mut() {
+                    let s = cap * (*v * scale * inv_cap).tanh();
+                    *v = s;
+                    if s > m_tile {
+                        m_tile = s;
+                    }
+                }
+            } else {
+                for v in sc.iter_mut() {
+                    let s = *v * scale;
+                    *v = s;
+                    if s > m_tile {
+                        m_tile = s;
+                    }
+                }
+            }
+
+            let m_new = m.max(m_tile);
+            if !first {
+                if m_new > m {
+                    let alpha = (m - m_new).exp();
+                    l *= alpha;
+                    for yv in y_head[..hd].iter_mut() {
+                        *yv *= alpha;
+                    }
+                }
+            }
+            for v in sc.iter_mut() {
+                *v -= m_new;
+            }
+            backend.exp_inplace(sc);
+            let mut tile_sum = 0.0f32;
+            for &w in sc.iter() {
+                tile_sum += w;
+            }
+            l += tile_sum;
+            m = m_new;
+
+            page.v_accum_range(kv_head, lo, take, hd, sc, y_head, first, backend, policy);
+            first = false;
+            pos += take;
+            p_idx += 1;
+        }
+
+        if l > 0.0 {
+            let inv_l = 1.0 / l;
+            for yv in y_head[..hd].iter_mut() {
+                *yv *= inv_l;
+            }
+        }
     }
 
     /// Computes `sc[0..(end - start)] = K[start..end, kv_head] * q_head` across pages.
@@ -203,8 +578,7 @@ impl PagedKvLayer {
             let page = &self.pages[p_idx];
             let lo = pos - p_idx * KV_PAGE_TOKENS;
             let take = (page.len - lo).min(end - pos);
-            let k_slice = &page.k[kv_head][lo * hd..(lo + take) * hd];
-            backend.gemv(k_slice, take, hd, q_head, &mut sc[out_off..out_off + take], policy);
+            page.k_scores_range(kv_head, lo, take, hd, q_head, &mut sc[out_off..out_off + take], backend, policy);
             pos += take;
             out_off += take;
             p_idx += 1;
@@ -229,7 +603,7 @@ impl PagedKvLayer {
         }
         let p_start = start / KV_PAGE_TOKENS;
         let p_end = (end - 1) / KV_PAGE_TOKENS;
-        if policy == ExecutionPolicy::ParityStrict && p_start != p_end {
+        if policy == ExecutionPolicy::ParityStrict && p_start != p_end && self.dtype == KvDtype::F32 {
             // Avoid intermediate f32 rounding across KV page boundaries under ParityStrict.
             let mut acc_stack = [0f64; 256];
             let mut acc_heap = Vec::new();
@@ -246,13 +620,15 @@ impl PagedKvLayer {
                 let page = &self.pages[p_idx];
                 let lo = pos - p_idx * KV_PAGE_TOKENS;
                 let take = (page.len - lo).min(end - pos);
-                let v_slice = &page.v[kv_head][lo * hd..(lo + take) * hd];
-                for r in 0..take {
-                    let w = sc[sc_off + r] as f64;
-                    if w != 0.0 {
-                        let row = &v_slice[r * hd..(r + 1) * hd];
-                        for c in 0..hd {
-                            acc[c] += w * (row[c] as f64);
+                if let KvPageStorage::F32 { v, .. } = &page.storage {
+                    let v_slice = &v[kv_head][lo * hd..(lo + take) * hd];
+                    for r in 0..take {
+                        let w = sc[sc_off + r] as f64;
+                        if w != 0.0 {
+                            let row = &v_slice[r * hd..(r + 1) * hd];
+                            for c in 0..hd {
+                                acc[c] += w * (row[c] as f64);
+                            }
                         }
                     }
                 }
@@ -273,27 +649,24 @@ impl PagedKvLayer {
             let page = &self.pages[p_idx];
             let lo = pos - p_idx * KV_PAGE_TOKENS;
             let take = (page.len - lo).min(end - pos);
-            let v_slice = &page.v[kv_head][lo * hd..(lo + take) * hd];
-            if first {
-                backend.gemv_t(v_slice, take, hd, &sc[sc_off..sc_off + take], y_head, policy);
-                first = false;
-            } else {
-                backend.gemv_t_accum(v_slice, take, hd, &sc[sc_off..sc_off + take], y_head, policy);
-            }
+            page.v_accum_range(kv_head, lo, take, hd, &sc[sc_off..sc_off + take], y_head, first, backend, policy);
+            first = false;
             pos += take;
             sc_off += take;
             p_idx += 1;
         }
     }
 
-    /// Contiguous diagnostic view `(&K, &V)` for `kv_head`. Zero-copy for 0–1 pages; lazily
-    /// cached on demand for multi-page caches.
+    /// Contiguous diagnostic view `(&K, &V)` for `kv_head`. Zero-copy for 0–1 FP32 pages; lazily
+    /// cached on demand for multi-page or quantized caches.
     pub fn kv_slice(&self, kv_head: usize) -> (&[f32], &[f32]) {
         if self.pages.is_empty() {
             return (&[], &[]);
         }
         if self.pages.len() == 1 {
-            return (&self.pages[0].k[kv_head], &self.pages[0].v[kv_head]);
+            if let KvPageStorage::F32 { k, v } = &self.pages[0].storage {
+                return (&k[kv_head], &v[kv_head]);
+            }
         }
         let flat = self.diag_flat.get_or_init(|| {
             let hd = self.head_dim;
@@ -301,9 +674,22 @@ impl PagedKvLayer {
             for g in 0..self.n_kv_heads {
                 let mut k = Vec::with_capacity(self.len * hd);
                 let mut v = Vec::with_capacity(self.len * hd);
+                let mut kt = vec![0f32; hd];
+                let mut vt = vec![0f32; hd];
                 for page in &self.pages {
-                    k.extend_from_slice(&page.k[g]);
-                    v.extend_from_slice(&page.v[g]);
+                    match &page.storage {
+                        KvPageStorage::F32 { k: pk, v: pv } => {
+                            k.extend_from_slice(&pk[g]);
+                            v.extend_from_slice(&pv[g]);
+                        }
+                        _ => {
+                            for local in 0..page.len {
+                                page.decode_kv_slot(g, local, hd, &mut kt, &mut vt);
+                                k.extend_from_slice(&kt);
+                                v.extend_from_slice(&vt);
+                            }
+                        }
+                    }
                 }
                 heads.push((k, v));
             }
@@ -323,7 +709,7 @@ impl PagedKvLayer {
     }
 }
 
-/// Copy-on-write recurrent / state-space state for Mamba, RWKV, and hybrid layers.
+/// Copy-on-write recurrent / state-space state for Gated DeltaNet, Mamba, RWKV, and hybrid layers.
 #[derive(Debug, Clone, Default)]
 pub struct RecurrentLayerState {
     pub conv_state: Arc<Vec<f32>>,
@@ -358,7 +744,7 @@ impl RecurrentLayerState {
 }
 
 /// Opaque per-layer mutable state owned by a session, supporting O(1) CoW fork across
-/// Transformer KV layers, recurrent SSM/RWKV layers, and hybrid blocks.
+/// Transformer KV layers, recurrent SSM/DeltaNet layers, and hybrid blocks.
 #[derive(Clone)]
 pub enum LayerState {
     Kv(PagedKvLayer),
@@ -369,6 +755,14 @@ pub enum LayerState {
 impl LayerState {
     pub fn kv(n_kv_heads: usize, head_dim: usize) -> Self {
         LayerState::Kv(PagedKvLayer::new(n_kv_heads, head_dim))
+    }
+
+    pub fn kv_with_dtype(n_kv_heads: usize, head_dim: usize, dtype: KvDtype) -> Self {
+        LayerState::Kv(PagedKvLayer::new_with_dtype(n_kv_heads, head_dim, dtype))
+    }
+
+    pub fn recurrent(conv_elems: usize, ssm_elems: usize) -> Self {
+        LayerState::Recurrent(RecurrentLayerState::new(conv_elems, ssm_elems))
     }
 
     #[inline]
@@ -384,6 +778,22 @@ impl LayerState {
         match self {
             LayerState::Kv(kv) | LayerState::Hybrid { kv, .. } => Some(kv),
             LayerState::Recurrent(_) => None,
+        }
+    }
+
+    #[inline]
+    pub fn as_recurrent(&self) -> Option<&RecurrentLayerState> {
+        match self {
+            LayerState::Recurrent(r) | LayerState::Hybrid { recurrent: r, .. } => Some(r),
+            LayerState::Kv(_) => None,
+        }
+    }
+
+    #[inline]
+    pub fn as_recurrent_mut(&mut self) -> Option<&mut RecurrentLayerState> {
+        match self {
+            LayerState::Recurrent(r) | LayerState::Hybrid { recurrent: r, .. } => Some(r),
+            LayerState::Kv(_) => None,
         }
     }
 
@@ -441,12 +851,13 @@ impl LayerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::CpuBackend;
 
     #[test]
     fn paged_kv_cow_fork_shares_prefix_pages_and_isolates_mutations() {
         let mut parent = PagedKvLayer::new(2, 4);
-        // Push 20 tokens -> 2 pages (16 + 4)
-        for t in 0..20usize {
+        let n_init = KV_PAGE_TOKENS + 4;
+        for t in 0..n_init {
             let k: Vec<f32> = (0..8).map(|i| (t * 10 + i) as f32).collect();
             let v: Vec<f32> = (0..8).map(|i| -((t * 10 + i) as f32)).collect();
             parent.push(&k, &v);
@@ -461,35 +872,92 @@ mod tests {
 
         // Appending to child clones ONLY page 1 (tail); page 0 stays shared!
         child.push(&[99.0; 8], &[-99.0; 8]);
-        assert_eq!(child.len(), 21);
-        assert_eq!(parent.len(), 20);
+        assert_eq!(child.len(), n_init + 1);
+        assert_eq!(parent.len(), n_init);
         assert_eq!(child.shared_page_count(), 1);
         assert_eq!(parent.shared_page_count(), 1);
         assert!(child.unique_bytes() > 0);
-        assert_eq!(parent.kv_slice(0).0.len(), 20 * 4);
-        assert_eq!(child.kv_slice(0).0.len(), 21 * 4);
-        assert_eq!(child.kv_slice(0).0[20 * 4], 99.0);
+        assert_eq!(parent.kv_slice(0).0.len(), n_init * 4);
+        assert_eq!(child.kv_slice(0).0.len(), (n_init + 1) * 4);
+        assert_eq!(child.kv_slice(0).0[n_init * 4], 99.0);
     }
 
     #[test]
     fn paged_kv_truncate_and_shift_preserve_exact_entries() {
         let mut kv = PagedKvLayer::new(1, 2);
-        for t in 0..35usize {
+        let n_total = 2 * KV_PAGE_TOKENS + 3;
+        for t in 0..n_total {
             kv.push(&[t as f32, (t as f32) * 0.5], &[-(t as f32), 1.0]);
         }
         assert_eq!(kv.page_count(), 3);
-        kv.truncate(20);
-        assert_eq!(kv.len(), 20);
+        let trunc_to = KV_PAGE_TOKENS + 4;
+        kv.truncate(trunc_to);
+        assert_eq!(kv.len(), trunc_to);
         assert_eq!(kv.page_count(), 2);
-        assert_eq!(kv.kv_slice(0).0[19 * 2], 19.0);
+        assert_eq!(kv.kv_slice(0).0[(trunc_to - 1) * 2], (trunc_to - 1) as f32);
 
-        // Shift: keep 2 sinks (0, 1), drop 5 (2..7) -> remaining [0, 1, 7..20] (15 tokens)
+        // Shift: keep 2 sinks (0, 1), drop 5 (2..7)
         kv.shift(2, 5);
-        assert_eq!(kv.len(), 15);
+        assert_eq!(kv.len(), trunc_to - 5);
         let (k, _) = kv.kv_slice(0);
         assert_eq!(k[0], 0.0);
         assert_eq!(k[2], 1.0);
         assert_eq!(k[4], 7.0);
-        assert_eq!(k[14 * 2], 19.0);
+        assert_eq!(k[(trunc_to - 6) * 2], (trunc_to - 1) as f32);
+    }
+
+    #[test]
+    fn online_flash_attention_matches_two_pass_and_quantized_kv_saves_ram() {
+        let backend = CpuBackend::native();
+        let (nkv, hd, seq_len) = (2usize, 32usize, 100usize);
+        let mut kv_f32 = PagedKvLayer::new_with_dtype(nkv, hd, KvDtype::F32);
+        let mut kv_f16 = PagedKvLayer::new_with_dtype(nkv, hd, KvDtype::F16);
+        let mut kv_q8 = PagedKvLayer::new_with_dtype(nkv, hd, KvDtype::Q8_0);
+
+        for t in 0..seq_len {
+            let k: Vec<f32> = (0..nkv * hd).map(|i| (((t * 31 + i * 17) as f32) * 0.03).sin()).collect();
+            let v: Vec<f32> = (0..nkv * hd).map(|i| (((t * 19 + i * 13) as f32) * 0.05).cos()).collect();
+            kv_f32.push(&k, &v);
+            kv_f16.push(&k, &v);
+            kv_q8.push(&k, &v);
+        }
+
+        // Verify memory savings
+        assert_eq!(kv_f16.resident_bytes() * 2, kv_f32.resident_bytes());
+        assert!(kv_q8.resident_bytes() * 3 < kv_f32.resident_bytes());
+
+        let q: Vec<f32> = (0..hd).map(|i| (i as f32 * 0.11).sin()).collect();
+        let scale = 1.0 / (hd as f32).sqrt();
+
+        for softcap in [None, Some(30.0f32)] {
+            // Reference two-pass attention
+            let mut sc = vec![0f32; seq_len - 7];
+            kv_f32.k_scores(1, 7, seq_len, &q, &mut sc, &backend, ExecutionPolicy::ParityStrict);
+            for s in &mut sc {
+                *s *= scale;
+                if let Some(cap) = softcap {
+                    *s = cap * (*s / cap).tanh();
+                }
+            }
+            backend.softmax_inplace(&mut sc);
+            let mut y_ref = vec![0f32; hd];
+            kv_f32.v_weighted_sum(1, 7, seq_len, &sc, &mut y_ref, &backend, ExecutionPolicy::ParityStrict);
+
+            // Online single-pass FlashAttention on F32, F16, and Q8_0
+            let mut y_flash = vec![0f32; hd];
+            kv_f32.attend_head(1, 7, seq_len, &q, scale, softcap, &mut y_flash, &backend, ExecutionPolicy::Fast);
+            let d_f32 = y_flash.iter().zip(&y_ref).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(d_f32 < 1e-5, "FlashAttention F32 drift={d_f32} (softcap={softcap:?})");
+
+            let mut y_f16 = vec![0f32; hd];
+            kv_f16.attend_head(1, 7, seq_len, &q, scale, softcap, &mut y_f16, &backend, ExecutionPolicy::Fast);
+            let d_f16 = y_f16.iter().zip(&y_ref).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(d_f16 < 5e-3, "FlashAttention F16 drift={d_f16}");
+
+            let mut y_q8 = vec![0f32; hd];
+            kv_q8.attend_head(1, 7, seq_len, &q, scale, softcap, &mut y_q8, &backend, ExecutionPolicy::Fast);
+            let d_q8 = y_q8.iter().zip(&y_ref).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(d_q8 < 2e-2, "FlashAttention Q8_0 drift={d_q8}");
+        }
     }
 }

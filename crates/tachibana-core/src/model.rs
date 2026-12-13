@@ -2238,26 +2238,16 @@ impl Session {
                 self.states[i].as_kv_mut().expect("KV layer").push(k_row, v_row);
             }
 
-            // Causal attention across all b tokens in the chunk.
+            // Causal attention across all b tokens in the chunk (single-pass online FlashAttention).
             let kv = self.states[i].as_kv().expect("KV layer");
             for t in 0..b {
                 let len = p0 + t + 1;
                 let start = if layer.window > 0 && len > layer.window { len - layer.window } else { 0 };
-                let n = len - start;
-                if ws.sc.len() < n {
-                    ws.sc.resize(n, 0.0);
-                }
                 let q_row = &ws.chunk.q[t * d..(t + 1) * d];
                 let y_row = &mut ws.chunk.y[t * d..(t + 1) * d];
                 for hh in 0..nh {
                     let g = hh / kv_mul;
-                    let sc = &mut ws.sc[..n];
-                    kv.k_scores(g, start, len, &q_row[hh * hd..(hh + 1) * hd], sc, backend.as_ref(), policy);
-                    for s in sc.iter_mut() {
-                        *s *= scale;
-                    }
-                    backend.softmax_inplace(sc);
-                    kv.v_weighted_sum(g, start, len, sc, &mut y_row[hh * hd..(hh + 1) * hd], backend.as_ref(), policy);
+                    kv.attend_head(g, start, len, &q_row[hh * hd..(hh + 1) * hd], scale, None, &mut y_row[hh * hd..(hh + 1) * hd], backend.as_ref(), policy);
                 }
                 if actq {
                     act_quant_g32(y_row, &mut ws.act_q);
@@ -2407,7 +2397,6 @@ impl Session {
         let mut cos = vec![0f32; half];
         let mut sin = vec![0f32; half];
         let scale = 1.0 / (hd as f32).sqrt();
-        let mut sc = Vec::new();
 
         // 2. Layer stack with coalesced GEMM projections across all B sessions.
         for i in 0..n_layers {
@@ -2522,20 +2511,10 @@ impl Session {
 
                 let len = pos + 1;
                 let start = if layer.window > 0 && len > layer.window { len - layer.window } else { 0 };
-                let n = len - start;
-                if sc.len() < n {
-                    sc.resize(n, 0.0);
-                }
                 let yr = &mut y[bi * d..(bi + 1) * d];
                 for hh in 0..nh {
                     let g = hh / kv_mul;
-                    let s_slice = &mut sc[..n];
-                    kv.k_scores(g, start, len, &qr[hh * hd..(hh + 1) * hd], s_slice, backend.as_ref(), policy);
-                    for sv in s_slice.iter_mut() {
-                        *sv *= scale;
-                    }
-                    backend.softmax_inplace(s_slice);
-                    kv.v_weighted_sum(g, start, len, s_slice, &mut yr[hh * hd..(hh + 1) * hd], backend.as_ref(), policy);
+                    kv.attend_head(g, start, len, &qr[hh * hd..(hh + 1) * hd], scale, None, &mut yr[hh * hd..(hh + 1) * hd], backend.as_ref(), policy);
                 }
                 if actq {
                     act_quant_g32(yr, &mut act_tmp);
@@ -3196,21 +3175,28 @@ impl Session {
         let start = if l.window > 0 && t > l.window { t - l.window } else { 0 };
         let n = t - start;
         let scale = 1.0 / (hd as f32).sqrt();
-        if ws.sc.len() < n {
-            ws.sc.resize(n, 0.0);
-        }
         let kv = self.states[i].as_kv().expect("KV layer");
-        for hh in 0..nh {
-            let g = hh / kv_mul;
-            let sc = &mut ws.sc[..n];
-            kv.k_scores(g, start, t, &ws.q[hh * hd..(hh + 1) * hd], sc, backend, policy);
-            for s in sc.iter_mut() {
-                *s *= scale;
+        if policy == ExecutionPolicy::Fast && probe.is_none() {
+            for hh in 0..nh {
+                let g = hh / kv_mul;
+                kv.attend_head(g, start, t, &ws.q[hh * hd..(hh + 1) * hd], scale, None, &mut ws.y[hh * hd..(hh + 1) * hd], backend, policy);
             }
-            backend.softmax_inplace(sc);
-            tap!(probe, Site::AttnPattern(i, hh), self.pos, sc);
-            kv.v_weighted_sum(g, start, t, sc, &mut ws.y[hh * hd..(hh + 1) * hd], backend, policy);
-            tap_ext!(probe, ExtSite::HeadOut(i, hh), pos, &mut ws.y[hh * hd..(hh + 1) * hd]);
+        } else {
+            if ws.sc.len() < n {
+                ws.sc.resize(n, 0.0);
+            }
+            for hh in 0..nh {
+                let g = hh / kv_mul;
+                let sc = &mut ws.sc[..n];
+                kv.k_scores(g, start, t, &ws.q[hh * hd..(hh + 1) * hd], sc, backend, policy);
+                for s in sc.iter_mut() {
+                    *s *= scale;
+                }
+                backend.softmax_inplace(sc);
+                tap!(probe, Site::AttnPattern(i, hh), self.pos, sc);
+                kv.v_weighted_sum(g, start, t, sc, &mut ws.y[hh * hd..(hh + 1) * hd], backend, policy);
+                tap_ext!(probe, ExtSite::HeadOut(i, hh), pos, &mut ws.y[hh * hd..(hh + 1) * hd]);
+            }
         }
         let yin: &[f32] = if actq {
             act_quant_g32(&ws.y[..d], &mut ws.act_q);

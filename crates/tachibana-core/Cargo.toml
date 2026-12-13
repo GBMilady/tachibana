@@ -9,18 +9,21 @@ license = "MPL-2.0"
 default = ["accelerate", "threads"]
 # Use Apple Accelerate (cblas_sgemv, cblas_sgemm, vForce) on macOS.
 accelerate = []
-# Enable multi-threaded CPU kernels via std::thread::scope on native targets.
+# Enable multi-threaded CPU kernels via persistent WorkPool on native targets.
 threads = []
 # Tier 2 GPU compute backends (opt-in; default build stays pure CPU).
 gpu-metal = []
 gpu-cuda = []
-gpu-wgpu = []
+gpu-rocm = []
+gpu-wgpu = ["dep:wgpu", "dep:pollster"]
 
 [dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 safetensors = "0.4"
+wgpu = { version = "23", optional = true }
+pollster = { version = "0.4", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
