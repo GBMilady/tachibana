@@ -538,27 +538,58 @@ impl Trace {
     }
 }
 
+/// Streaming consumer for activation captures (`compute -> hand off -> drop`).
+///
+/// Attach a `TraceSink` via `Session::set_probe_with_sink` or
+/// `TransformerSession::set_probe_with_sink` for long-context sweeps, activation dumps, or
+/// agent-mapped slices: each captured tensor is handed off directly as `&[f32]` without
+/// buffering copies inside `Trace::sites`, keeping probe memory O(1) across arbitrarily
+/// long sequences.
+pub trait TraceSink: Send {
+    fn on_step_begin(&mut self, _pos: usize, _token: u32) {}
+    fn on_site(&mut self, pos: usize, site: AnySite, values: &[f32]);
+    fn on_step_end(&mut self, _pos: usize) {}
+}
+
 /// A probe attached to a session, with its lookup sets and the current step's trace.
-pub(super) struct ProbeState {
+pub(crate) struct ProbeState {
     pub probe: Probe,
     capture: HashSet<Site>,
     capture_ext: HashSet<ExtSite>,
     pub trace: Trace,
+    pub sink: Option<Box<dyn TraceSink>>,
 }
 
 impl ProbeState {
     pub fn new(probe: Probe) -> Self {
         let capture = probe.capture.iter().copied().collect();
         let capture_ext = probe.capture_ext.iter().copied().collect();
-        Self { probe, capture, capture_ext, trace: Trace::default() }
+        Self { probe, capture, capture_ext, trace: Trace::default(), sink: None }
     }
 
-    /// Starts a step: the trace holds the last step only.
+    pub fn with_sink(probe: Probe, sink: Box<dyn TraceSink>) -> Self {
+        let mut st = Self::new(probe);
+        st.sink = Some(sink);
+        st
+    }
+
+    /// Starts a step: in buffered mode resets `self.trace`; in streaming mode notifies `sink`
+    /// without retaining any site buffers.
     pub fn begin(&mut self, pos: usize, token: u32) {
         self.trace = Trace { pos, token, sites: Vec::new(), ext: Vec::new() };
+        if let Some(sink) = &mut self.sink {
+            sink.on_step_begin(pos, token);
+        }
     }
 
-    /// Applies the edits for `site`, then records it if captured.
+    /// Marks the end of a step for streaming sinks.
+    pub fn finish_step(&mut self) {
+        if let Some(sink) = &mut self.sink {
+            sink.on_step_end(self.trace.pos);
+        }
+    }
+
+    /// Applies the edits for `site`, then records or streams it if captured.
     pub fn visit(&mut self, site: Site, pos: usize, v: &mut [f32]) {
         for e in &self.probe.edits {
             match e {
@@ -593,7 +624,11 @@ impl ProbeState {
             }
         }
         if self.capture.contains(&site) {
-            self.trace.sites.push((site, v.to_vec()));
+            if let Some(sink) = &mut self.sink {
+                sink.on_site(pos, AnySite::Base(site), v);
+            } else {
+                self.trace.sites.push((site, v.to_vec()));
+            }
         }
     }
 
@@ -607,21 +642,35 @@ impl ProbeState {
             }
         }
         if self.capture_ext.contains(&site) {
-            self.trace.ext.push((site, v.to_vec()));
+            if let Some(sink) = &mut self.sink {
+                sink.on_site(pos, AnySite::Ext(site), v);
+            } else {
+                self.trace.ext.push((site, v.to_vec()));
+            }
         }
     }
 
-    /// Records a capture-only extended site.
+    /// Records or streams a capture-only extended site.
     pub fn record_ext(&mut self, site: ExtSite, make: impl FnOnce() -> Vec<f32>) {
         if self.capture_ext.contains(&site) {
-            self.trace.ext.push((site, make()));
+            let v = make();
+            if let Some(sink) = &mut self.sink {
+                sink.on_site(self.trace.pos, AnySite::Ext(site), &v);
+            } else {
+                self.trace.ext.push((site, v));
+            }
         }
     }
 
-    /// Records a capture-only site.
+    /// Records or streams a capture-only site.
     pub fn record(&mut self, site: Site, make: impl FnOnce() -> Vec<f32>) {
         if self.capture.contains(&site) {
-            self.trace.sites.push((site, make()));
+            let v = make();
+            if let Some(sink) = &mut self.sink {
+                sink.on_site(self.trace.pos, AnySite::Base(site), &v);
+            } else {
+                self.trace.sites.push((site, v));
+            }
         }
     }
 

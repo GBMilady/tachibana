@@ -71,6 +71,16 @@ pub fn refusal_json(a: &Assessment) -> Value {
     json!({"error": "resource_refused", "message": a.message, "assessment": a})
 }
 
+/// Extracts a structured [`crate::providers::CapabilityError`] from an `anyhow::Error`, if present.
+pub fn capability_error(e: &anyhow::Error) -> Option<&crate::providers::CapabilityError> {
+    e.downcast_ref::<crate::providers::CapabilityError>()
+}
+
+/// `{error: "capability_unsupported", message, provider, model_id, required_capability, advertised_capabilities, hint}`.
+pub fn capability_unsupported_json(err: &crate::providers::CapabilityError) -> Value {
+    err.to_json()
+}
+
 // ---- the overrides in force on this thread ---------------------------------------------------
 
 struct Frame {

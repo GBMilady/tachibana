@@ -1291,7 +1291,7 @@ mod tests {
     fn entry(id: &str, moe: Option<(usize, usize)>) -> Entry {
         let (n_experts, active) = moe.unwrap_or((0, 0));
         let cfg: crate::config::ModelConfig = serde_json::from_value(json!({"arch_type": if moe.is_some() { "rdram-moe" } else { "gqa" }, "dim": 8, "n_layers": 1, "n_heads": 1, "n_kv_heads": 1, "vocab_size": 16, "n_experts": n_experts, "n_experts_active": active})).unwrap();
-        Entry { id: id.into(), dir: PathBuf::from(id), display_name: id.into(), family: String::new(), stage: String::new(), n64_tps: None, rdram_mb: None, val_ce: None, plain_lain_ce: None, notes: String::new(), params: None, fp_counterpart: None, cfg: Some(cfg), support: Support::Ok }
+        Entry { id: id.into(), dir: PathBuf::from(id), display_name: id.into(), family: String::new(), stage: String::new(), n64_tps: None, rdram_mb: None, val_ce: None, plain_lain_ce: None, notes: String::new(), params: None, fp_counterpart: None, target_label: None, memory_unit: None, cfg: Some(cfg), support: Support::Ok }
     }
 
     #[test]

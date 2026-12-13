@@ -412,7 +412,8 @@ impl Adapter {
             return Err(format!("adapter {:?} has kv_dim {}, the model {}", self.name, self.kv_dim, cfg.kv_dim()));
         }
         let hidden = model_hidden(cfg);
-        if self.target_mask & 0b111_0000 != 0 && self.hidden_dim != hidden {
+        let anchor_match = !cfg.is_moe() && cfg.shared_hidden_dim > 0 && self.hidden_dim == cfg.shared_hidden_dim;
+        if self.target_mask & 0b111_0000 != 0 && self.hidden_dim != hidden && !anchor_match {
             return Err(format!("adapter {:?} has hidden_dim {}, the model's {} is {hidden}", self.name, self.hidden_dim, if cfg.is_moe() { "shared expert" } else { "FFN" }));
         }
         if self.has_target(6) && cfg.ffn_type != "swiglu" {

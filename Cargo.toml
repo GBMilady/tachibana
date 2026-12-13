@@ -1,3 +1,8 @@
+[workspace]
+members = [".", "crates/tachibana-core"]
+default-members = [".", "crates/tachibana-core"]
+resolver = "2"
+
 [package]
 name = "tachibana"
 version = "0.2.0"
@@ -13,7 +18,18 @@ path = "src/lib.rs"
 name = "tachibana"
 path = "src/main.rs"
 
+[features]
+default = []
+# Optional in-process FFI external provider adapters (off by default so `cargo build` stays pure Rust).
+backend-llamacpp = []
+backend-candle = []
+# Forwarded Tier 2 GPU backend features on tachibana-core.
+gpu-metal = ["tachibana-core/gpu-metal"]
+gpu-cuda = ["tachibana-core/gpu-cuda"]
+gpu-wgpu = ["tachibana-core/gpu-wgpu"]
+
 [dependencies]
+tachibana-core = { path = "crates/tachibana-core" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
