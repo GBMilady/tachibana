@@ -371,8 +371,10 @@ fn word_wrap_breaks_at_spaces_and_falls_back_for_long_words() {
 /// Nothing is drawn while nothing changes; a stream still animates.
 #[test]
 fn redraws_only_when_something_changed() {
-    let mut a = app();
+    let (_probe, mut a) = lab_app(64 * GIB);
+    a.switch_view(View::Playground);
     a.max_tokens = 64;
+    a.mem_exit_ok = true;
     let frames = |a: &mut App, loops: usize| -> usize {
         let mut n = 0;
         for _ in 0..loops {
