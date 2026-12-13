@@ -1,19 +1,25 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CodeEditor } from "./CodeEditor";
+import { CompletionContext } from "@codemirror/autocomplete";
+import { EditorState } from "@codemirror/state";
+import describeJson from "../../fixtures/describe.json";
+import { tables } from "../../store/tables";
+import type { Describe } from "../../types/common";
+import { CodeEditor, FallbackCodeEditor } from "./CodeEditor";
+import CodeMirrorEditor, { tachibanaCompletions } from "./CodeMirrorEditor";
 import { HorizontalBarChart, LineChart } from "./MetricChart";
 import { ScrollCue } from "./ScrollCue";
 
 afterEach(cleanup);
 
 describe("CodeEditor & MetricChart workbench primitives", () => {
-  it("highlights TachibanaScript keywords, functions, numbers, strings, comments and triggers Shift+Enter", async () => {
+  it("highlights TachibanaScript keywords, functions, numbers, strings, comments in FallbackCodeEditor and triggers Shift+Enter", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     const onRun = vi.fn();
     const code = '# probe\nlet x = op("trace_flow", { steps: 12 })\nemit(x)';
-    render(<CodeEditor value={code} onChange={onChange} onRunShortcut={onRun} ariaLabel="Script cell" />);
+    render(<FallbackCodeEditor value={code} onChange={onChange} onRunShortcut={onRun} ariaLabel="Script cell" />);
 
     expect(document.querySelectorAll(".codeed-ln").length).toBe(3);
     expect(document.querySelector(".tok-comment")?.textContent).toBe("# probe");
@@ -25,6 +31,44 @@ describe("CodeEditor & MetricChart workbench primitives", () => {
     box.focus();
     await user.keyboard("{Shift>}{Enter}{/Shift}");
     expect(onRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("mounts lazy CodeMirror 6 editor with line numbers and supplies live @op autocomplete from the registry", async () => {
+    const describeFixture = describeJson as unknown as Describe;
+    tables.set(describeFixture);
+    const onChange = vi.fn();
+    const onRun = vi.fn();
+    render(
+      <CodeEditor
+        value={'# cell\nlet r = @tokenize(text: "hi")\nemit(r)'}
+        onChange={onChange}
+        onRunShortcut={onRun}
+        ariaLabel="CM6 cell"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-editor="codemirror"]')).toBeTruthy();
+    });
+    expect(document.querySelector(".cm-editor")).toBeTruthy();
+
+    // Direct test of the live @op autocomplete source against the full describe fixture
+    const doc = "let res = @tok";
+    const state = EditorState.create({ doc });
+    const ctx = new CompletionContext(state, doc.length, false);
+    const result = tachibanaCompletions(ctx);
+    expect(result).not.toBeNull();
+    expect(result?.from).toBe(10);
+    expect(result?.options.some((o) => o.label === "@tokenize")).toBe(true);
+    expect(result?.options.length).toBe(describeFixture.ops.length);
+  });
+
+  it("CodeMirrorEditor supports JSON language mode cleanly", () => {
+    const onChange = vi.fn();
+    render(<CodeMirrorEditor value='{"ok": true}' onChange={onChange} language="json" ariaLabel="JSON editor" />);
+    const root = document.querySelector('[data-editor="codemirror"]');
+    expect(root?.getAttribute("data-lang")).toBe("json");
+    expect(document.querySelector(".cm-content")?.textContent).toContain('"ok": true');
   });
 
   it("renders interactive SVG LineChart with hover readout and HorizontalBarChart", () => {

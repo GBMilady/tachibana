@@ -1,9 +1,8 @@
-// Strict-CSP syntax-highlighted code editor for TachibanaScript and JSON.
-// Renders line numbers + a synchronized transparent textarea over a pure-React tokenized
-// highlight layer styled solely with theme CSS variables (pure text nodes, zero runtime
-// stylesheet injection). Supports Tab indentation, Shift+Enter execution, and readOnly mode.
+// CodeEditor: lazy-loads CodeMirror 6 (`CodeMirrorEditor`, code-split into the `codemirror`
+// chunk with per-request CSP style nonces and live 128-op `@op` autocomplete) while keeping a
+// zero-latency pure-React fallback inside `<Suspense>` during chunk load.
 
-import { useMemo, useRef } from "react";
+import { lazy, Suspense, useMemo, useRef } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { vars } from "../../controls/vars";
 
@@ -20,6 +19,8 @@ export interface CodeEditorProps {
   onRunShortcut?: () => void;
   className?: string;
 }
+
+const LazyCodeMirrorEditor = lazy(() => import("./CodeMirrorEditor"));
 
 interface TokenSpan {
   kind: "plain" | "kw" | "fn" | "str" | "num" | "comment" | "op" | "key";
@@ -41,6 +42,7 @@ const TS_KEYWORDS = new Set([
   "emit",
   "print",
   "assert",
+  "artifact",
   "op",
   "on",
   "import",
@@ -55,13 +57,11 @@ function tokenizeLine(line: string, lang: CodeLanguage): TokenSpan[] {
   while (i < n) {
     const ch = line[i]!;
 
-    // Comments (# or //) in TachibanaScript
     if (lang === "tachibanascript" && (ch === "#" || (ch === "/" && line[i + 1] === "/"))) {
       out.push({ kind: "comment", text: line.slice(i) });
       break;
     }
 
-    // Double or single quoted string
     if (ch === '"' || (lang === "tachibanascript" && ch === "'")) {
       const quote = ch;
       let j = i + 1;
@@ -77,7 +77,6 @@ function tokenizeLine(line: string, lang: CodeLanguage): TokenSpan[] {
         j += 1;
       }
       const raw = line.slice(i, j);
-      // In JSON, a string followed by ':' is an object key
       const rest = line.slice(j).trimStart();
       const kind = lang === "json" && rest.startsWith(":") ? "key" : "str";
       out.push({ kind, text: raw });
@@ -85,7 +84,14 @@ function tokenizeLine(line: string, lang: CodeLanguage): TokenSpan[] {
       continue;
     }
 
-    // Numbers
+    if (lang === "tachibanascript" && ch === "@" && i + 1 < n && /[A-Za-z_]/.test(line[i + 1]!)) {
+      let j = i + 2;
+      while (j < n && /[A-Za-z0-9_]/.test(line[j]!)) j += 1;
+      out.push({ kind: "fn", text: line.slice(i, j) });
+      i = j;
+      continue;
+    }
+
     if (/[0-9]/.test(ch) || (ch === "-" && i + 1 < n && /[0-9]/.test(line[i + 1]!))) {
       let j = i + 1;
       while (j < n && /[0-9._eE+-]/.test(line[j]!)) j += 1;
@@ -94,7 +100,6 @@ function tokenizeLine(line: string, lang: CodeLanguage): TokenSpan[] {
       continue;
     }
 
-    // Identifiers / keywords / function calls
     if (/[A-Za-z_]/.test(ch)) {
       let j = i + 1;
       while (j < n && /[A-Za-z0-9_.]/.test(line[j]!)) j += 1;
@@ -113,16 +118,14 @@ function tokenizeLine(line: string, lang: CodeLanguage): TokenSpan[] {
       continue;
     }
 
-    // Punctuation / operators
     if ("{}[]():,=+-*/<>!&|;".includes(ch)) {
       out.push({ kind: "op", text: ch });
       i += 1;
       continue;
     }
 
-    // Plain run
     let j = i + 1;
-    while (j < n && !/[A-Za-z0-9_"'#/{}[\]():,=+-]/.test(line[j]!)) j += 1;
+    while (j < n && !/[A-Za-z0-9_@"'#/{}[\]():,=+-]/.test(line[j]!)) j += 1;
     out.push({ kind: "plain", text: line.slice(i, j) });
     i = j;
   }
@@ -130,7 +133,7 @@ function tokenizeLine(line: string, lang: CodeLanguage): TokenSpan[] {
   return out;
 }
 
-export function CodeEditor({
+export function FallbackCodeEditor({
   value,
   onChange,
   language = "tachibanascript",
@@ -205,6 +208,7 @@ export function CodeEditor({
           aria-label={ariaLabel}
           spellCheck={false}
           autoCapitalize="off"
+          autoComplete="off"
           autoCorrect="off"
           readOnly={readOnly}
           placeholder={placeholder}
@@ -214,12 +218,20 @@ export function CodeEditor({
           onScroll={(e) => syncScroll(e.currentTarget)}
           onKeyDown={onKeyDown}
         />
+        {onRunShortcut ? (
+          <span className="codeed-hint" aria-hidden="true">
+            Shift+Enter to run
+          </span>
+        ) : null}
       </div>
-      {!readOnly ? (
-        <span className="codeed-hint" aria-hidden="true">
-          {onRunShortcut ? "Shift+Enter run · Tab indent" : "Tab indent"}
-        </span>
-      ) : null}
     </div>
+  );
+}
+
+export function CodeEditor(props: CodeEditorProps) {
+  return (
+    <Suspense fallback={<FallbackCodeEditor {...props} />}>
+      <LazyCodeMirrorEditor {...props} />
+    </Suspense>
   );
 }
