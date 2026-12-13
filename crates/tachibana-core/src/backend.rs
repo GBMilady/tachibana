@@ -285,6 +285,44 @@ mod accel {
 
 pub mod simd {
     #[inline]
+    pub fn dot_f64(x: &[f32], y: &[f32]) -> f32 {
+        let n = x.len().min(y.len());
+        let mut a0 = 0f64;
+        let mut a1 = 0f64;
+        let mut a2 = 0f64;
+        let mut a3 = 0f64;
+        let chunks = n / 4;
+        for c in 0..chunks {
+            let b = c * 4;
+            a0 += (x[b] as f64) * (y[b] as f64);
+            a1 += (x[b + 1] as f64) * (y[b + 1] as f64);
+            a2 += (x[b + 2] as f64) * (y[b + 2] as f64);
+            a3 += (x[b + 3] as f64) * (y[b + 3] as f64);
+        }
+        let mut s = (a0 + a1) + (a2 + a3);
+        for i in chunks * 4..n {
+            s += (x[i] as f64) * (y[i] as f64);
+        }
+        s as f32
+    }
+
+    pub fn gemv_t_f64(a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32]) {
+        let mut acc = vec![0f64; cols];
+        for r in 0..rows {
+            let xr = x[r] as f64;
+            if xr != 0.0 {
+                let row = &a[r * cols..(r + 1) * cols];
+                for c in 0..cols {
+                    acc[c] += xr * (row[c] as f64);
+                }
+            }
+        }
+        for c in 0..cols {
+            y[c] = acc[c] as f32;
+        }
+    }
+
+    #[inline]
     pub fn dot_scalar(x: &[f32], y: &[f32]) -> f32 {
         let n = x.len().min(y.len());
         let mut acc = [0f32; 8];
@@ -507,7 +545,8 @@ impl CpuBackend {
     /// Best native CPU configuration for this host.
     pub fn native() -> Self {
         let max_threads = Self::host_threads();
-        Self { use_accelerate: cfg!(all(target_os = "macos", feature = "accelerate")), max_threads }
+        let force_portable = std::env::var_os("TACHIBANA_PORTABLE_CPU").is_some();
+        Self { use_accelerate: cfg!(all(target_os = "macos", feature = "accelerate")) && !force_portable, max_threads }
     }
 
     /// Forces the pure-Rust portable SIMD implementation (bypassing Apple Accelerate even on macOS).
@@ -585,7 +624,7 @@ impl ComputeBackend for CpuBackend {
             return accel::dot(x, y);
         }
         if policy == ExecutionPolicy::ParityStrict {
-            simd::dot_scalar(x, y)
+            simd::dot_f64(x, y)
         } else {
             simd::dot(x, y)
         }
@@ -605,7 +644,7 @@ impl ComputeBackend for CpuBackend {
 
         if policy == ExecutionPolicy::ParityStrict {
             for r in 0..rows {
-                y[r] = simd::dot_scalar(&a[r * cols..(r + 1) * cols], &x[..cols]);
+                y[r] = simd::dot_f64(&a[r * cols..(r + 1) * cols], &x[..cols]);
             }
             return;
         }
@@ -630,7 +669,7 @@ impl ComputeBackend for CpuBackend {
         simd::gemv_slice(a, cols, x, &mut y[..rows]);
     }
 
-    fn gemv_t(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], _policy: ExecutionPolicy) {
+    fn gemv_t(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], policy: ExecutionPolicy) {
         assert!(a.len() >= rows * cols && x.len() >= rows && y.len() >= cols);
         if rows == 0 || cols == 0 {
             y[..cols].fill(0.0);
@@ -639,6 +678,10 @@ impl ComputeBackend for CpuBackend {
         #[cfg(all(target_os = "macos", feature = "accelerate"))]
         if self.use_accelerate {
             accel::gemv_t(a, rows, cols, x, y);
+            return;
+        }
+        if policy == ExecutionPolicy::ParityStrict {
+            simd::gemv_t_f64(a, rows, cols, x, y);
             return;
         }
         simd::gemv_t_serial(a, rows, cols, x, y);

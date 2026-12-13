@@ -518,34 +518,48 @@ fn dla(r: &Value, cx: &Cx) -> Option<Vec<Section>> {
 }
 
 fn flow(r: &Value, _cx: &Cx) -> Option<Vec<Section>> {
-    let layers = r.get("layers")?.as_array()?;
+    let depths = r.get("depths")?.as_array()?;
+    let step = r.get("steps")?.as_array()?.last()?;
+    let norms = step.get("depth_norms")?.as_array()?;
+    let ents = step.get("depth_entropy").and_then(|v| v.as_array());
+    let deltas = step.get("depth_deltas").and_then(|v| v.as_array());
+    let lens = step.get("depth_lens").and_then(|v| v.as_array());
+    let layers = step.get("layers").and_then(|v| v.as_array());
     let mut bars = Vec::new();
     let mut rows = Vec::new();
-    for l in layers {
-        let name = text(l, "name");
-        let norm = num(l, "residual_norm").unwrap_or(0.0);
-        let kl = num(l, "kl_to_final").unwrap_or(0.0);
-        let ent = num(l, "entropy").unwrap_or(0.0);
-        let top1 = l
-            .get("top_logits")
+    for (i, d) in depths.iter().enumerate() {
+        let name = d.as_str().unwrap_or("").to_string();
+        let norm = norms.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let delta = deltas.and_then(|a| a.get(i)).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let ent = ents.and_then(|a| a.get(i)).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let top1 = lens
+            .and_then(|a| a.get(i))
             .and_then(|t| t.as_array())
             .and_then(|a| a.first())
             .map(|t| format!("{} ({:.2})", show_piece(&text(t, "piece")), num(t, "prob").unwrap_or(0.0)))
             .unwrap_or_default();
+        let neurons = name
+            .strip_prefix("resid_post.")
+            .and_then(|s| s.parse::<usize>().ok())
+            .and_then(|li| layers.and_then(|ls| ls.get(li)))
+            .and_then(|l| l.get("top_neurons"))
+            .and_then(|n| n.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
         bars.push(Bar { label: name.clone(), v: norm, lo: None, hi: None });
         rows.push(vec![
             json!(name),
             json!(norm),
-            json!(kl),
+            json!(delta),
             json!(ent),
             json!(top1),
-            json!(l.get("neurons").and_then(|n| n.as_array()).map(|a| a.len()).unwrap_or(0)),
+            json!(neurons),
         ]);
     }
     let head = vec![kv_line(&[
         ("model", text(r, "model_id")),
         ("quant", text(r, "quant_label")),
-        ("layers", layers.len().to_string()),
+        ("depths", depths.len().to_string()),
         ("view", "Open in Web 3D Observatory (7  3D) for interactive Holo Lattice & neuron surgery".into()),
     ])];
     Some(vec![
@@ -553,7 +567,7 @@ fn flow(r: &Value, _cx: &Cx) -> Option<Vec<Section>> {
         Section::new(
             "layer trajectory",
             Widget::Table {
-                cols: vec!["depth".into(), "norm".into(), "KL→final".into(), "entropy".into(), "top-1".into(), "neurons".into()],
+                cols: vec!["depth".into(), "norm".into(), "delta".into(), "entropy".into(), "top-1".into(), "neurons".into()],
                 rows,
                 detail: Vec::new(),
                 requery: None,

@@ -33,7 +33,7 @@ pub fn script_run_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "source": {"type": "string", "description": "TachibanaScript source code (supports `let`, `@op(k: v)`, `@op@node(...)`, `for`, `if`, `|>`, `${expr}`, `emit()`, `artifact()`)."},
+            "source": {"type": "string", "description": "TachibanaScript source code (supports `let`, `@op(k: v)`, `@op@node(k: v)`, `for`, `if`, `|>`, `${expr}`, `emit()`, `artifact()`)."},
             "kernel_id": {"type": "string", "description": "Optional persistent Jupyter-style notebook kernel ID; variables persist across cell runs."},
             "reset": {"type": "boolean", "default": false, "description": "Reset the kernel's variable scope before evaluating (default false)."},
             "vars": {"type": "object", "description": "Optional initial variables injected into scope before evaluating."}
@@ -262,7 +262,7 @@ pub fn schedule_control_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "id": {"type": "string", "description": "Schedule ID (`sch-...`)."},
+            "id": {"type": "string", "description": "Schedule ID (`sch-<id>`)."},
             "action": {"type": "string", "enum": ["enable", "disable", "run_now", "delete"], "description": "Action to perform on the schedule."}
         },
         "required": ["id", "action"],

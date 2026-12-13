@@ -24,7 +24,7 @@ them. tools/check_docs.py (make check-docs) checks the rest of the page. -->
   1 Playground  2 Arena       3 Chat        4 Eval        5 Lab         6 Settings                         Memory guard
     Tiny dense    2 slots       no turns      not run       no jobs       default             enforce  0 MiB / 48.0 GiB
 ──────────────────────────┬──────────────────────────────━━━━━━━━━━━━━━─────────────────────────────────────────────────
- ▸ Operations  128        │  Arguments  models  returns at once      │  Result  models
+ ▸ Operations  129        │  Arguments  models  returns at once      │  Result  models
    type to filter         │▸ mem_guard  -                     1 of 3 │  not run    argument schema
    Operations            █│  rescan     true                  yes/no │
  ▸   models              █│                                          │  Run the op to see its result here.
@@ -83,7 +83,7 @@ or `Backspace` lists every op again.
 
 ## Operations
 
-Every op, in seventeen groups: the operations of the first table of [mcp.md](mcp.md), the
+Every op, in twenty-two groups: the operations of the first table of [mcp.md](mcp.md), the
 wrapped library tools split by the tool's doc, the adapter ops, the memory governor, the
 settings ops, the runs and the ops a front end is built from. An op that fits none of the name rules is listed under "Other tools"
 (today the flag ops other than `chat_flag`, which the `chat_` rule puts under "Chat lab").
@@ -109,6 +109,11 @@ Job ops are tagged `job`.
 | Settings | `settings_get`, `settings_set`, `settings_write`, `settings_profile` |
 | Runs | `prompts`, `run_plan`, `run_start`, `run_retune`, `run_stop`, `run_state`, `run_flag`, `run_close` |
 | Front end | `events`, `describe`, `result_view`, `form_save`, `form_load`, `fs_list` |
+| Workflows | `workflow_validate`, `workflow_run`, `workflow_status`, `workflow_cancel`, `workflow_save`, `workflow_load`, `workflow_list`, `workflow_delete`, `data_transform`, `prompt_template`, `batch_fanout` |
+| Security | `auth_whoami`, `auth_users`, `auth_user_upsert`, `auth_user_delete`, `auth_keys`, `auth_key_create`, `auth_key_revoke`, `audit_log` |
+| Cluster | `cluster_nodes`, `cluster_node_add`, `cluster_node_remove`, `cluster_dispatch`, `cluster_broadcast` |
+| Harness | `harness_run`, `harness_status`, `harness_list`, `harness_control`, `artifacts_list`, `artifact_read` |
+| Scripting & Scheduler | `script_run`, `script_compile`, `notebook_list`, `notebook_save`, `notebook_load`, `schedule_create`, `schedule_list`, `schedule_control` |
 <!-- /snapshot:lab-groups -->
 
 Typing filters (lowercase letters and `_`; `Backspace` deletes, `Esc` clears): first by op

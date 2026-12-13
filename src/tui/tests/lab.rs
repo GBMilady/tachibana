@@ -28,8 +28,11 @@ fn lab_view_browses_filters_and_is_wired_through_keymap_and_mouse() {
     assert_eq!(lab::GROUPS[lab::group_of("an_op_added_later")], "Other tools");
     // the names are labels (the Tools menu shows them): sentence case, no middle dot
     for g in lab::GROUPS {
-        let rest: String = g.chars().skip(1).collect();
-        assert!(g.chars().next().unwrap().is_uppercase() && !g.contains('·') && (g.len() <= 2 || rest == rest.to_lowercase()), "{g:?}");
+        assert!(!g.contains('·'), "{g:?}");
+        for part in g.split(" & ") {
+            let rest: String = part.chars().skip(1).collect();
+            assert!(part.chars().next().unwrap().is_uppercase() && (part.len() <= 2 || rest == rest.to_lowercase()), "{g:?}");
+        }
     }
     // the adapter ops have a group of their own, between the tools and the governor
     for op in ["adapter_load", "adapters", "adapter_unload", "adapter_route"] {
@@ -43,7 +46,7 @@ fn lab_view_browses_filters_and_is_wired_through_keymap_and_mouse() {
         assert_eq!(lab::GROUPS[lab::group_of(op)], "Settings", "{op}");
     }
     assert_eq!(a.lab.ops.iter().filter(|o| lab::GROUPS[lab::group_of(o.name)] == "Settings").map(|o| o.name).collect::<Vec<_>>(), ["settings_get", "settings_set", "settings_write", "settings_profile"]);
-    assert_eq!(lab::GROUPS.len(), 17);
+    assert_eq!(lab::GROUPS.len(), 22);
     let groups: Vec<usize> = a.lab.ops.iter().map(|o| lab::group_of(o.name)).collect();
     assert!(groups.windows(2).all(|w| w[0] <= w[1]), "the browser lists the ops group by group");
     type_text(&mut a, "adapter");

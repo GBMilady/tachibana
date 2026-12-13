@@ -145,7 +145,7 @@ fn describe_returns_every_table(d: &mut dyn Door) {
     let eval = listed.iter().find(|o| o["name"] == "eval").unwrap();
     assert_eq!(eval["schema"], as_read(&bus::call_schema(ops::find_op("eval").unwrap())));
     assert!(eval["schema"]["properties"]["wait_ms"].is_object(), "a job op is shown with the door's wait_ms");
-    assert_eq!(all["groups"].as_array().unwrap().len(), 17);
+    assert_eq!(all["groups"].as_array().unwrap().len(), 22);
 
     // the form of the op that was named
     assert_eq!((all["form"]["op"].as_str(), all["form"]["fields"]["kind"].as_str()), (Some("eval"), Some("object")));
@@ -567,6 +567,7 @@ fn every_result_has_a_view(d: &mut dyn Door) {
     run(d, "trace_lens", json!({"model": "tiny-dense", "text": TEXT_A}));
     run(d, "trace_dla", json!({"model": "tiny-dense", "text": TEXT_A}));
     run(d, "trace_attn", json!({"model": "tiny-dense", "text": TEXT_A}));
+    run(d, "trace_flow", json!({"model": "tiny-dense", "text": TEXT_A, "spec": {"lens_top_k": 2, "top_neurons": 4, "neuron_bins": 8, "embed_cloud": 8}}));
     let (clean, mut corrupt) = (docs[0].clone(), docs[0].clone());
     let last = corrupt.len() - 2;
     corrupt[last] = corrupt[last] % 200 + 20;

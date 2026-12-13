@@ -19,7 +19,7 @@ gpu-wgpu = []
 [dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 safetensors = "0.4"
 
 [target.'cfg(unix)'.dependencies]

@@ -91,7 +91,7 @@
           "model_id": "tiny-dense",
           "n64_tps": 30.0,
           "params": 180803,
-          "ppl": 801.505,
+          "ppl": 801.5049,
           "prompts": [
             {
               "ce": 6.458,
@@ -205,12 +205,12 @@
           "model_id": "tiny-dense",
           "n64_tps": 30.0,
           "params": 180803,
-          "ppl": 795.7856,
+          "ppl": 795.7855,
           "prompts": [
             {
               "ce": 6.4302,
               "id": "wired",
-              "ppl": 620.3205,
+              "ppl": 620.3204,
               "tokens_scored": 32,
               "windows": 1
             },
@@ -352,7 +352,7 @@
             "model_id": "tiny-dense",
             "n64_tps": 30.0,
             "params": 180803,
-            "ppl": 801.505,
+            "ppl": 801.5049,
             "prompts": [
               {
                 "ce": 6.458,
@@ -402,12 +402,12 @@
             "model_id": "tiny-dense",
             "n64_tps": 30.0,
             "params": 180803,
-            "ppl": 795.7856,
+            "ppl": 795.7855,
             "prompts": [
               {
                 "ce": 6.4302,
                 "id": "wired",
-                "ppl": 620.3205,
+                "ppl": 620.3204,
                 "tokens_scored": 32,
                 "windows": 1
               },
@@ -531,7 +531,7 @@
             "model_id": "tiny-dense",
             "n64_tps": 30.0,
             "params": 180803,
-            "ppl": 801.505,
+            "ppl": 801.5049,
             "prompts": [
               {
                 "ce": 6.458,
@@ -581,12 +581,12 @@
             "model_id": "tiny-dense",
             "n64_tps": 30.0,
             "params": 180803,
-            "ppl": 795.7856,
+            "ppl": 795.7855,
             "prompts": [
               {
                 "ce": 6.4302,
                 "id": "wired",
-                "ppl": 620.3205,
+                "ppl": 620.3204,
                 "tokens_scored": 32,
                 "windows": 1
               },
@@ -827,7 +827,7 @@
               },
               {
                 "role": "text",
-                "text": "[{\"ce\":6.458028384586958,\"id\":\"wired\",\"ppl\":637.8023152252186,\"tokens_scored\":32,\"windows\":1},{\"ce\":6.525271891423248,\"id\":\"memory\",\"ppl\":682.1652233119233,\"tokens_scored\":27,\"windows\":1},{\"ce\":7.216660685605101,\"id\":\"navi_chat\",\"ppl\":1361.9335345176735,\"tokens_scored\":22,\"windows\":1}]"
+                "text": "[{\"ce\":6.458028390192353,\"id\":\"wired\",\"ppl\":637.8023188003522,\"tokens_scored\":32,\"windows\":1},{\"ce\":6.52527184768889,\"id\":\"memory\",\"ppl\":682.1651934778656,\"tokens_scored\":27,\"windows\":1},{\"ce\":7.216660625513095,\"id\":\"navi_chat\",\"ppl\":1361.9334526763578,\"tokens_scored\":22,\"windows\":1}]"
               }
             ],
             [
@@ -849,7 +849,7 @@
               },
               {
                 "role": "text",
-                "text": "[{\"ce\":6.43023621398469,\"id\":\"wired\",\"ppl\":620.3204590754739,\"tokens_scored\":32,\"windows\":1},{\"ce\":6.4815114529092055,\"id\":\"memory\",\"ppl\":652.9571147404912,\"tokens_scored\":27,\"windows\":1},{\"ce\":7.28442475059158,\"id\":\"navi_chat\",\"ppl\":1457.4225102347955,\"tokens_scored\":22,\"windows\":1}]"
+                "text": "[{\"ce\":6.430236148223617,\"id\":\"wired\",\"ppl\":620.3204182825363,\"tokens_scored\":32,\"windows\":1},{\"ce\":6.481511386144446,\"id\":\"memory\",\"ppl\":652.9570711459681,\"tokens_scored\":27,\"windows\":1},{\"ce\":7.284424731829412,\"id\":\"navi_chat\",\"ppl\":1457.42248289039,\"tokens_scored\":22,\"windows\":1}]"
               }
             ],
             [
@@ -883,7 +883,7 @@
             null,
             null,
             180803,
-            801.505,
+            801.5049,
             0.5,
             50.643,
             null,
@@ -906,7 +906,7 @@
             null,
             null,
             180803,
-            795.7856,
+            795.7855,
             0.5,
             50.725,
             null,
@@ -931,7 +931,7 @@
             null,
             null,
             "180803",
-            "801.5050",
+            "801.5049",
             "0.5000",
             "50.6430",
             null,
@@ -954,7 +954,7 @@
             null,
             null,
             "180803",
-            "795.7856",
+            "795.7855",
             "0.5000",
             "50.7250",
             null,

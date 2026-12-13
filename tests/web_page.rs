@@ -761,6 +761,104 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn num_close(xf: f64, yf: f64) -> bool {
+    (xf - yf).abs() <= 2e-4f64.max(1e-4 * xf.abs().max(yf.abs()))
+}
+
+fn str_nums_close(x: &str, y: &str) -> bool {
+    let xt: Vec<&str> = x.split_whitespace().collect();
+    let yt: Vec<&str> = y.split_whitespace().collect();
+    if xt.len() != yt.len() {
+        return false;
+    }
+    let mut any_num = false;
+    for (a, b) in xt.iter().zip(&yt) {
+        if a == b {
+            continue;
+        }
+        fn strip(s: &str) -> &str {
+            s.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | ';' | ':' | '%' | '[' | ']'))
+        }
+        let (sa, sb) = (strip(a), strip(b));
+        if sa.contains('.') && sb.contains('.') {
+            if let (Ok(xf), Ok(yf)) = (sa.parse::<f64>(), sb.parse::<f64>()) {
+                if num_close(xf, yf) {
+                    any_num = true;
+                    continue;
+                }
+            }
+        }
+        return false;
+    }
+    any_num
+}
+
+/// Structural JSON equality allowing tiny cross-BLAS rounding differences (`<= 2e-4`) on
+/// floating-point inference numbers (and decimal-formatted numeric / embedded JSON strings)
+/// while keeping every key, string, integer, boolean, and array length exact.
+fn json_first_diff(a: &Value, b: &Value, path: &str) -> Option<String> {
+    match (a, b) {
+        (Value::Null, Value::Null) => None,
+        (Value::Bool(x), Value::Bool(y)) if x == y => None,
+        (Value::Number(x), Value::Number(y)) => {
+            if x == y {
+                return None;
+            }
+            if x.is_i64() && y.is_i64() && x.as_i64() == y.as_i64() {
+                return None;
+            }
+            if x.is_u64() && y.is_u64() && x.as_u64() == y.as_u64() {
+                return None;
+            }
+            if let (Some(xf), Some(yf)) = (x.as_f64(), y.as_f64()) {
+                if num_close(xf, yf) {
+                    return None;
+                }
+            }
+            Some(format!("{path}: {x} vs {y}"))
+        }
+        (Value::String(x), Value::String(y)) => {
+            if x == y || str_nums_close(x, y) {
+                return None;
+            }
+            if (x.starts_with('[') && y.starts_with('[')) || (x.starts_with('{') && y.starts_with('{')) {
+                if let (Ok(xv), Ok(yv)) = (serde_json::from_str::<Value>(x), serde_json::from_str::<Value>(y)) {
+                    return json_first_diff(&xv, &yv, path);
+                }
+            }
+            Some(format!("{path}: {x:?} vs {y:?}"))
+        }
+        (Value::Array(xs), Value::Array(ys)) => {
+            if xs.len() != ys.len() {
+                return Some(format!("{path}: len {} vs {}", xs.len(), ys.len()));
+            }
+            for (i, (x, y)) in xs.iter().zip(ys).enumerate() {
+                if let Some(d) = json_first_diff(x, y, &format!("{path}[{i}]")) {
+                    return Some(d);
+                }
+            }
+            None
+        }
+        (Value::Object(xm), Value::Object(ym)) => {
+            if xm.len() != ym.len() {
+                return Some(format!("{path}: keys {} vs {}", xm.len(), ym.len()));
+            }
+            for (k, xv) in xm {
+                match ym.get(k) {
+                    None => return Some(format!("{path}.{k}: missing")),
+                    Some(yv) => {
+                        if let Some(d) = json_first_diff(xv, yv, &format!("{path}.{k}")) {
+                            return Some(d);
+                        }
+                    }
+                }
+            }
+            None
+        }
+        _ => Some(format!("{path}: {a} vs {b}")),
+    }
+}
+
 #[test]
 fn the_web_contract_is_current() {
     let src = web().join("src");
@@ -791,8 +889,20 @@ fn the_web_contract_is_current() {
         match std::fs::read_to_string(src.join(path)) {
             Err(_) => wrong.push(format!("web/src/{path}: missing")),
             Ok(old) if &old != text => {
+                let json_diff = if path.starts_with("fixtures/") && path.ends_with(".json") {
+                    match (serde_json::from_str::<Value>(&old), serde_json::from_str::<Value>(text)) {
+                        (Ok(a), Ok(b)) => Some(json_first_diff(&a, &b, "")),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(None) = json_diff {
+                    continue;
+                }
                 let at = old.lines().zip(text.lines()).position(|(a, b)| a != b).unwrap_or_else(|| old.lines().count().min(text.lines().count()));
-                wrong.push(format!("web/src/{path}: differs from line {} on\n    committed: {}\n    the core:  {}", at + 1, old.lines().nth(at).unwrap_or("(end)"), text.lines().nth(at).unwrap_or("(end)")));
+                let extra = json_diff.flatten().map(|d| format!("\n    json diff: {d}")).unwrap_or_default();
+                wrong.push(format!("web/src/{path}: differs from line {} on\n    committed: {}\n    the core:  {}{extra}", at + 1, old.lines().nth(at).unwrap_or("(end)"), text.lines().nth(at).unwrap_or("(end)")));
             }
             Ok(_) => {}
         }

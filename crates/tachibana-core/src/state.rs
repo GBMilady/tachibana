@@ -223,7 +223,49 @@ impl PagedKvLayer {
         policy: ExecutionPolicy,
     ) {
         let hd = self.head_dim;
-        let mut p_idx = start / KV_PAGE_TOKENS;
+        if start >= end {
+            y_head[..hd].fill(0.0);
+            return;
+        }
+        let p_start = start / KV_PAGE_TOKENS;
+        let p_end = (end - 1) / KV_PAGE_TOKENS;
+        if policy == ExecutionPolicy::ParityStrict && p_start != p_end {
+            // Avoid intermediate f32 rounding across KV page boundaries under ParityStrict.
+            let mut acc_stack = [0f64; 256];
+            let mut acc_heap = Vec::new();
+            let acc: &mut [f64] = if hd <= acc_stack.len() {
+                &mut acc_stack[..hd]
+            } else {
+                acc_heap.resize(hd, 0.0);
+                &mut acc_heap[..hd]
+            };
+            let mut p_idx = p_start;
+            let mut pos = start;
+            let mut sc_off = 0usize;
+            while pos < end {
+                let page = &self.pages[p_idx];
+                let lo = pos - p_idx * KV_PAGE_TOKENS;
+                let take = (page.len - lo).min(end - pos);
+                let v_slice = &page.v[kv_head][lo * hd..(lo + take) * hd];
+                for r in 0..take {
+                    let w = sc[sc_off + r] as f64;
+                    if w != 0.0 {
+                        let row = &v_slice[r * hd..(r + 1) * hd];
+                        for c in 0..hd {
+                            acc[c] += w * (row[c] as f64);
+                        }
+                    }
+                }
+                pos += take;
+                sc_off += take;
+                p_idx += 1;
+            }
+            for c in 0..hd {
+                y_head[c] = acc[c] as f32;
+            }
+            return;
+        }
+        let mut p_idx = p_start;
         let mut pos = start;
         let mut sc_off = 0usize;
         let mut first = true;
@@ -241,9 +283,6 @@ impl PagedKvLayer {
             pos += take;
             sc_off += take;
             p_idx += 1;
-        }
-        if first {
-            y_head[..hd].fill(0.0);
         }
     }
 

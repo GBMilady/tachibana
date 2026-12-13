@@ -233,7 +233,7 @@ pub fn good_arguments(s: &mut dyn Setup, dir: &Path) -> Vec<Good> {
         good("cluster_node_remove", json!({"node": "schema-peer"})),
         good("cluster_dispatch", json!({"node": "local", "op": "models", "arguments": {}})),
         good("cluster_broadcast", json!({"op": "models", "arguments": {}, "nodes": ["local"]})),
-        good("harness_run", json!({"name": "row-hrn", "approval_policy": "auto", "steps": [{"id": "m", "op": "models", "arguments": {}}], "wait_ms": 2000})),
+        good("harness_run", json!({"name": "row-hrn", "approval_policy": "auto", "steps": [{"id": "m", "op": "models", "arguments": {}}], "wait_ms": 2000})).either(&["template", "workflow_id", "notebook_id", "steps"]),
         good("harness_status", json!({"run_id": hrn_run, "include_results": false})),
         good("harness_list", json!({})),
         good("harness_control", json!({"run_id": hrn_run, "action": "cancel"})),
