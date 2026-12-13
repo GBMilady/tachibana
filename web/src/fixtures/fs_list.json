@@ -1,0 +1,77 @@
+{
+  "completed": {
+    "asked": "<dir>/browse",
+    "completion": "al",
+    "dir": "<dir>/browse",
+    "entries": [
+      {
+        "kind": "dir",
+        "name": "alpha"
+      },
+      {
+        "kind": "dir",
+        "name": "alto"
+      },
+      {
+        "bytes": 4,
+        "kind": "file",
+        "name": "album.txt"
+      }
+    ],
+    "exact": true,
+    "hidden": false,
+    "parent": "<dir>",
+    "schema": "lain-eval/fs_list/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "missing": {
+    "asked": "<dir>/browse/alpha/not/there",
+    "completion": null,
+    "dir": "<dir>/browse/alpha",
+    "entries": [],
+    "exact": false,
+    "hidden": false,
+    "parent": "<dir>/browse",
+    "schema": "lain-eval/fs_list/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "named": {
+    "asked": "<dir>/browse/album.txt",
+    "dir": "<dir>/browse",
+    "entries": [
+      {
+        "kind": "dir",
+        "name": "alpha"
+      },
+      {
+        "kind": "dir",
+        "name": "alto"
+      },
+      {
+        "bytes": 4,
+        "kind": "file",
+        "name": "album.txt"
+      },
+      {
+        "bytes": 2,
+        "kind": "file",
+        "name": "beta.json"
+      }
+    ],
+    "exact": false,
+    "hidden": false,
+    "parent": "<dir>",
+    "schema": "lain-eval/fs_list/v1",
+    "select": "album.txt",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  }
+}

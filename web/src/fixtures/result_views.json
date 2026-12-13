@@ -1,0 +1,7018 @@
+{
+  "compare": {
+    "actions": [],
+    "op": "compare",
+    "result": {
+      "a": {
+        "dropped": 0,
+        "generated": 4,
+        "mean_entropy": 5.6731,
+        "mean_logprob": -4.3989,
+        "model_id": "tiny-dense",
+        "n64_tps": 30.0,
+        "prompt_tokens": 6,
+        "stop_reason": "max tokens",
+        "text": "ig?ways time",
+        "tokens": [
+          {
+            "entropy": 5.8044,
+            "id": 350,
+            "logprob": -4.8381,
+            "piece": "ig",
+            "rank": 15
+          },
+          {
+            "entropy": 5.5653,
+            "id": 95,
+            "logprob": -5.0842,
+            "piece": "?",
+            "rank": 30
+          },
+          {
+            "entropy": 5.6829,
+            "id": 384,
+            "logprob": -3.9703,
+            "piece": "ways",
+            "rank": 1
+          },
+          {
+            "entropy": 5.6396,
+            "id": 444,
+            "logprob": -3.7032,
+            "piece": " time",
+            "rank": 1
+          }
+        ],
+        "variant": {
+          "label": "N64-QAT",
+          "quant": "n64",
+          "top_k": null
+        }
+      },
+      "b": {
+        "dropped": 0,
+        "generated": 4,
+        "mean_entropy": 5.7099,
+        "mean_logprob": -4.3316,
+        "model_id": "tiny-moe",
+        "n64_tps": 40.0,
+        "prompt_tokens": 6,
+        "stop_reason": "max tokens",
+        "text": "�ursorways�",
+        "tokens": [
+          {
+            "entropy": 5.7476,
+            "id": 171,
+            "logprob": -4.8018,
+            "piece": "�",
+            "rank": 12
+          },
+          {
+            "entropy": 5.7389,
+            "id": 503,
+            "logprob": -5.5489,
+            "piece": "ursor",
+            "rank": 49
+          },
+          {
+            "entropy": 5.6168,
+            "id": 384,
+            "logprob": -3.7146,
+            "piece": "ways",
+            "rank": 1
+          },
+          {
+            "entropy": 5.7365,
+            "id": 179,
+            "logprob": -3.261,
+            "piece": "�",
+            "rank": 0
+          }
+        ],
+        "variant": {
+          "label": "N64-QAT k=2",
+          "quant": "n64",
+          "top_k": 2
+        }
+      },
+      "common": 4,
+      "first_divergence": 0,
+      "prompt": "The Wired is",
+      "provenance": {
+        "models": [
+          {
+            "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+            "model_id": "tiny-dense",
+            "weights_bytes": 726452,
+            "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+          },
+          {
+            "dir": "tests/fixtures/root_tiny/models/tiny-moe",
+            "model_id": "tiny-moe",
+            "weights_bytes": 728720,
+            "weights_sha256": "bfd4067195ec964782c0bd6a5629f9408ea842ef995a160f21da7a4454ce7538"
+          }
+        ],
+        "tokenizer": {
+          "bytes": 5408,
+          "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+        }
+      },
+      "same_tokens": 1,
+      "schema": "lain-eval/compare/v1",
+      "seed": 5,
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "result_schema": "lain-eval/compare/v1",
+    "schema": "lain-eval/result_view/v1",
+    "sections": [
+      {
+        "a": {
+          "label": "tiny-dense n64",
+          "text": "ig?ways time",
+          "tokens": [
+            {
+              "logprob": -4.8381,
+              "piece": "ig"
+            },
+            {
+              "logprob": -5.0842,
+              "piece": "?"
+            },
+            {
+              "logprob": -3.9703,
+              "piece": "ways"
+            },
+            {
+              "logprob": -3.7032,
+              "piece": " time"
+            }
+          ]
+        },
+        "b": {
+          "label": "tiny-moe n64",
+          "text": "�ursorways�",
+          "tokens": [
+            {
+              "logprob": -4.8018,
+              "piece": "�"
+            },
+            {
+              "logprob": -5.5489,
+              "piece": "ursor"
+            },
+            {
+              "logprob": -3.7146,
+              "piece": "ways"
+            },
+            {
+              "logprob": -3.261,
+              "piece": "�"
+            }
+          ]
+        },
+        "common": 0,
+        "first_difference": 0,
+        "footer": [],
+        "header": [
+          [
+            {
+              "role": "muted",
+              "text": "seed "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "5   "
+            },
+            {
+              "role": "muted",
+              "text": "first divergence "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "0   "
+            },
+            {
+              "role": "muted",
+              "text": "sides "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "2   "
+            }
+          ]
+        ],
+        "kind": "text_pair",
+        "title": "side by side"
+      },
+      {
+        "footer": [],
+        "header": [
+          [
+            {
+              "role": "muted",
+              "text": "tokens by log-probability:  "
+            },
+            {
+              "role": "text",
+              "text": "p above 0.5"
+            },
+            {
+              "role": "muted",
+              "text": "   "
+            },
+            {
+              "role": "heat1",
+              "text": "0.1 to 0.5"
+            },
+            {
+              "role": "muted",
+              "text": "   "
+            },
+            {
+              "role": "heat2",
+              "text": "0.01 to 0.1"
+            },
+            {
+              "role": "muted",
+              "text": "   "
+            },
+            {
+              "role": "heat3",
+              "text": "below 0.01"
+            }
+          ]
+        ],
+        "kind": "tokens",
+        "rows": [
+          {
+            "label": "tiny-dense n64",
+            "tokens": [
+              {
+                "logprob": -4.8381,
+                "piece": "ig"
+              },
+              {
+                "logprob": -5.0842,
+                "piece": "?"
+              },
+              {
+                "logprob": -3.9703,
+                "piece": "ways"
+              },
+              {
+                "logprob": -3.7032,
+                "piece": " time"
+              }
+            ]
+          },
+          {
+            "label": "tiny-moe n64",
+            "tokens": [
+              {
+                "logprob": -4.8018,
+                "piece": "�"
+              },
+              {
+                "logprob": -5.5489,
+                "piece": "ursor"
+              },
+              {
+                "logprob": -3.7146,
+                "piece": "ways"
+              },
+              {
+                "logprob": -3.261,
+                "piece": "�"
+              }
+            ]
+          }
+        ],
+        "title": "tokens",
+        "tokens": [
+          {
+            "logprob": -4.8381,
+            "piece": "ig"
+          },
+          {
+            "logprob": -5.0842,
+            "piece": "?"
+          },
+          {
+            "logprob": -3.9703,
+            "piece": "ways"
+          },
+          {
+            "logprob": -3.7032,
+            "piece": " time"
+          }
+        ]
+      }
+    ],
+    "summary": {
+      "fields": [
+        {
+          "display": "The Wired is",
+          "group": 0,
+          "key": "prompt",
+          "path": "/prompt",
+          "value": "The Wired is"
+        },
+        {
+          "display": "5",
+          "group": 1,
+          "key": "seed",
+          "path": "/seed",
+          "value": 5
+        },
+        {
+          "display": "4",
+          "group": 1,
+          "key": "common",
+          "path": "/common",
+          "value": 4
+        },
+        {
+          "display": "0",
+          "group": 1,
+          "key": "first_divergence",
+          "path": "/first_divergence",
+          "value": 0
+        },
+        {
+          "display": "1",
+          "group": 1,
+          "key": "same_tokens",
+          "path": "/same_tokens",
+          "value": 1
+        },
+        {
+          "display": "<utc>",
+          "group": 1,
+          "key": "generated_utc",
+          "path": "/generated_utc",
+          "value": "<utc>"
+        }
+      ],
+      "folded": [
+        {
+          "count": 14,
+          "display": "14 fields",
+          "key": "a",
+          "kind": "object",
+          "path": "/a"
+        },
+        {
+          "count": 14,
+          "display": "14 fields",
+          "key": "b",
+          "kind": "object",
+          "path": "/b"
+        },
+        {
+          "count": 2,
+          "display": "2 fields",
+          "key": "provenance",
+          "kind": "object",
+          "path": "/provenance"
+        },
+        {
+          "count": 2,
+          "display": "tachibana 0.2.0",
+          "key": "tool",
+          "kind": "object",
+          "path": "/tool"
+        }
+      ]
+    },
+    "title": "lain-eval/compare/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "latent_neighbors": {
+    "actions": [
+      {
+        "arguments": {
+          "model": "tiny-dense",
+          "spec": {
+            "k": 3,
+            "metric": "cosine",
+            "space": "embedding"
+          }
+        },
+        "id": "requery",
+        "label": "query again from the selected row",
+        "op": "latent_neighbors",
+        "rows": [
+          {
+            "model": "tiny-dense",
+            "spec": {
+              "k": 3,
+              "metric": "cosine",
+              "query": "token",
+              "space": "embedding",
+              "token": 5
+            }
+          },
+          {
+            "model": "tiny-dense",
+            "spec": {
+              "k": 3,
+              "metric": "cosine",
+              "query": "token",
+              "space": "embedding",
+              "token": 348
+            }
+          },
+          {
+            "model": "tiny-dense",
+            "spec": {
+              "k": 3,
+              "metric": "cosine",
+              "query": "token",
+              "space": "embedding",
+              "token": 204
+            }
+          }
+        ],
+        "section": 0
+      },
+      {
+        "arguments": {
+          "model": "tiny-dense",
+          "spec": {
+            "k": 3,
+            "metric": "cosine",
+            "space": "embedding"
+          }
+        },
+        "id": "add_term",
+        "label": "add the selected row to a direction as a term",
+        "op": "latent_direction",
+        "section": 0,
+        "terms": [
+          {
+            "term": "token",
+            "token": 5,
+            "weight": 1.0
+          },
+          {
+            "term": "token",
+            "token": 348,
+            "weight": 1.0
+          },
+          {
+            "term": "token",
+            "token": 204,
+            "weight": 1.0
+          }
+        ]
+      }
+    ],
+    "op": "latent_neighbors",
+    "result": {
+      "models": [
+        "tiny-dense"
+      ],
+      "provenance": {
+        "models": [
+          {
+            "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+            "model_id": "tiny-dense",
+            "weights_bytes": 726452,
+            "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+          }
+        ],
+        "tokenizer": {
+          "bytes": 5408,
+          "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+        }
+      },
+      "report": {
+        "candidates": 512,
+        "dim": 64,
+        "exact": true,
+        "metric": "cosine",
+        "model_id": "tiny-dense",
+        "model_sha256": null,
+        "neighbors": [
+          {
+            "class": "control",
+            "doc": null,
+            "index": 5,
+            "pos": null,
+            "score": 1.0,
+            "token": 5
+          },
+          {
+            "class": "merged",
+            "doc": null,
+            "index": 348,
+            "pos": null,
+            "score": 0.3551,
+            "token": 348
+          },
+          {
+            "class": "byte",
+            "doc": null,
+            "index": 204,
+            "pos": null,
+            "score": 0.3508,
+            "token": 204
+          }
+        ],
+        "quant": "FP32",
+        "query_norm": 0.9823,
+        "schema": "lain-eval/latent-neighbors/v1",
+        "space": "embedding"
+      },
+      "schema": "lain-eval/latent_neighbors/v1",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "result_schema": "lain-eval/latent-neighbors/v1",
+    "schema": "lain-eval/result_view/v1",
+    "sections": [
+      {
+        "columns": [
+          {
+            "key": "class",
+            "label": "class",
+            "num": false
+          },
+          {
+            "key": "piece",
+            "label": "piece",
+            "num": false
+          },
+          {
+            "key": "doc",
+            "label": "doc",
+            "num": false
+          },
+          {
+            "key": "index",
+            "label": "index",
+            "num": true
+          },
+          {
+            "key": "pos",
+            "label": "pos",
+            "num": false
+          },
+          {
+            "key": "score",
+            "label": "score",
+            "num": true
+          },
+          {
+            "key": "token",
+            "label": "token",
+            "num": true
+          }
+        ],
+        "footer": [],
+        "header": [
+          [
+            {
+              "role": "muted",
+              "text": "space "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "embedding   "
+            },
+            {
+              "role": "muted",
+              "text": "metric "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "cosine   "
+            },
+            {
+              "role": "muted",
+              "text": "candidates "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "512   "
+            },
+            {
+              "role": "muted",
+              "text": "Enter "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "query again from the selected row   "
+            }
+          ]
+        ],
+        "kind": "table",
+        "rows": [
+          [
+            "control",
+            "<|end|>",
+            null,
+            5,
+            null,
+            1.0,
+            5
+          ],
+          [
+            "merged",
+            "ke",
+            null,
+            348,
+            null,
+            0.3551,
+            348
+          ],
+          [
+            "byte",
+            "�",
+            null,
+            204,
+            null,
+            0.3508,
+            204
+          ]
+        ],
+        "text": [
+          [
+            "control",
+            "<|end|>",
+            "-",
+            "5",
+            "-",
+            "1.0000",
+            "5"
+          ],
+          [
+            "merged",
+            "ke",
+            "-",
+            "348",
+            "-",
+            "0.3551",
+            "348"
+          ],
+          [
+            "byte",
+            "�",
+            "-",
+            "204",
+            "-",
+            "0.3508",
+            "204"
+          ]
+        ],
+        "title": "neighbours"
+      }
+    ],
+    "summary": {
+      "fields": [
+        {
+          "display": "512",
+          "group": 1,
+          "key": "candidates",
+          "path": "/report/candidates",
+          "value": 512
+        },
+        {
+          "display": "64",
+          "group": 1,
+          "key": "dim",
+          "path": "/report/dim",
+          "value": 64
+        },
+        {
+          "display": "true",
+          "group": 1,
+          "key": "exact",
+          "path": "/report/exact",
+          "value": true
+        },
+        {
+          "display": "cosine",
+          "group": 1,
+          "key": "metric",
+          "path": "/report/metric",
+          "value": "cosine"
+        },
+        {
+          "display": "-",
+          "group": 1,
+          "key": "model_sha256",
+          "path": "/report/model_sha256",
+          "value": null
+        },
+        {
+          "display": "FP32",
+          "group": 1,
+          "key": "quant",
+          "path": "/report/quant",
+          "value": "FP32"
+        },
+        {
+          "display": "0.9823",
+          "group": 1,
+          "key": "query_norm",
+          "path": "/report/query_norm",
+          "value": 0.9823
+        },
+        {
+          "display": "embedding",
+          "group": 1,
+          "key": "space",
+          "path": "/report/space",
+          "value": "embedding"
+        },
+        {
+          "display": "tiny-dense",
+          "group": 1,
+          "key": "models",
+          "path": "/models",
+          "value": [
+            "tiny-dense"
+          ]
+        },
+        {
+          "display": "tiny-dense",
+          "group": 1,
+          "key": "model_id",
+          "path": "/report/model_id",
+          "value": "tiny-dense"
+        },
+        {
+          "display": "<utc>",
+          "group": 1,
+          "key": "generated_utc",
+          "path": "/generated_utc",
+          "value": "<utc>"
+        }
+      ],
+      "folded": [
+        {
+          "count": 3,
+          "display": "3 items",
+          "key": "neighbors",
+          "kind": "array",
+          "path": "/report/neighbors"
+        },
+        {
+          "count": 2,
+          "display": "2 fields",
+          "key": "provenance",
+          "kind": "object",
+          "path": "/provenance"
+        },
+        {
+          "count": 2,
+          "display": "tachibana 0.2.0",
+          "key": "tool",
+          "kind": "object",
+          "path": "/tool"
+        }
+      ]
+    },
+    "title": "lain-eval/latent-neighbors/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "latent_project": {
+    "actions": [
+      {
+        "arguments": {
+          "spec": {
+            "components": 2,
+            "points": 4,
+            "site": "resid_post.1"
+          },
+          "store": "<dir>/store"
+        },
+        "ask": "spec.site",
+        "id": "add_site",
+        "label": "add a site of the store to the plot",
+        "op": "latent_project",
+        "section": 0,
+        "sites": [
+          "resid_post.0"
+        ]
+      }
+    ],
+    "op": "latent_project",
+    "result": {
+      "report": {
+        "components": [
+          [
+            0.094,
+            0.0577,
+            0.0632,
+            0.1761,
+            -0.1568,
+            0.0038,
+            0.0418,
+            -0.0729,
+            0.1319,
+            0.0515,
+            0.3142,
+            0.0443,
+            0.1171,
+            0.0229,
+            0.0461,
+            0.0166,
+            0.1361,
+            0.1272,
+            0.0152,
+            -0.0194,
+            -0.0231,
+            -0.0554,
+            -0.271,
+            0.0115,
+            -0.1444,
+            -0.086,
+            -0.0251,
+            -0.0336,
+            0.0047,
+            -0.0606,
+            0.0079,
+            0.0649,
+            0.0056,
+            -0.0511,
+            0.1906,
+            0.0174,
+            0.2337,
+            -0.1378,
+            -0.0318,
+            -0.0914,
+            -0.0442,
+            0.0779,
+            -0.1912,
+            -0.0494,
+            -0.014,
+            -0.2485,
+            -0.0381,
+            -0.1736,
+            0.2152,
+            -0.0131,
+            0.1783,
+            0.176,
+            -0.085,
+            0.1254,
+            -0.0267,
+            0.0973,
+            -0.2385,
+            0.0273,
+            0.0072,
+            -0.0827,
+            -0.1347,
+            -0.2947,
+            -0.0994,
+            -0.2209
+          ],
+          [
+            0.0535,
+            -0.1171,
+            -0.0269,
+            0.0733,
+            -0.0694,
+            -0.1456,
+            0.0813,
+            0.0488,
+            0.246,
+            -0.0721,
+            0.1836,
+            -0.1678,
+            -0.1138,
+            -0.1298,
+            0.0029,
+            0.1766,
+            -0.1389,
+            0.1413,
+            0.1025,
+            0.1746,
+            -0.0714,
+            -0.0053,
+            -0.045,
+            -0.1489,
+            0.1085,
+            0.1912,
+            -0.0424,
+            -0.0354,
+            0.0935,
+            0.1654,
+            0.099,
+            0.0176,
+            -0.1773,
+            -0.0547,
+            0.0354,
+            0.1079,
+            0.0194,
+            -0.0684,
+            -0.1744,
+            0.0755,
+            0.1452,
+            0.0847,
+            0.0343,
+            -0.0954,
+            0.1433,
+            0.1154,
+            0.2794,
+            0.1345,
+            0.0713,
+            0.0319,
+            0.2172,
+            0.2091,
+            0.2207,
+            -0.0384,
+            0.016,
+            0.0241,
+            0.3212,
+            -0.0264,
+            0.0327,
+            0.1138,
+            -0.0719,
+            -0.0731,
+            0.0521,
+            0.102
+          ]
+        ],
+        "dim": 64,
+        "eigenvalues": [
+          31.721,
+          14.5724,
+          11.7044,
+          8.3987,
+          6.6131,
+          5.968,
+          5.0457,
+          3.1423,
+          2.496,
+          2.2752,
+          2.1764,
+          1.7775,
+          1.5864,
+          1.0772,
+          0.7989,
+          0.6716,
+          0.5216,
+          0.3987,
+          0.2599,
+          0.2482,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0
+        ],
+        "exact": true,
+        "explained": [
+          0.3127,
+          0.1436
+        ],
+        "model_id": "tiny-dense",
+        "model_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab",
+        "points": [
+          {
+            "class": "byte",
+            "doc": 0,
+            "pos": 2,
+            "row": 2,
+            "token": 64,
+            "x": 6.2677,
+            "y": 0.8223,
+            "z": 0.0
+          },
+          {
+            "class": "merged",
+            "doc": 0,
+            "pos": 4,
+            "row": 4,
+            "token": 421,
+            "x": -1.8219,
+            "y": 1.4871,
+            "z": 0.0
+          },
+          {
+            "class": "merged",
+            "doc": 0,
+            "pos": 6,
+            "row": 6,
+            "token": 356,
+            "x": 5.0819,
+            "y": 2.4508,
+            "z": 0.0
+          },
+          {
+            "class": "merged",
+            "doc": 1,
+            "pos": 6,
+            "row": 18,
+            "token": 316,
+            "x": -2.6513,
+            "y": -0.9479,
+            "z": 0.0
+          }
+        ],
+        "quant": "FP32",
+        "rows": 22,
+        "schema": "lain-eval/latent-pca/v1",
+        "site": "resid_post.0",
+        "total_variance": 101.4533
+      },
+      "schema": "lain-eval/latent_project/v1",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "result_schema": "lain-eval/latent-pca/v1",
+    "schema": "lain-eval/result_view/v1",
+    "sections": [
+      {
+        "bounds": {
+          "x0": -3.0972,
+          "x1": 6.7136,
+          "y0": -1.1178,
+          "y1": 2.6208
+        },
+        "by": [
+          "class",
+          "document",
+          "layer"
+        ],
+        "footer": [],
+        "groups": [
+          [
+            "byte",
+            "merged"
+          ],
+          [
+            "doc 0",
+            "doc 1"
+          ],
+          [
+            "L0 resid_post.0"
+          ]
+        ],
+        "header": [
+          [
+            {
+              "role": "muted",
+              "text": "site "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "resid_post.0   "
+            },
+            {
+              "role": "muted",
+              "text": "dim "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "64   "
+            },
+            {
+              "role": "muted",
+              "text": "rows "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "22   "
+            },
+            {
+              "role": "muted",
+              "text": "total variance "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "101.4533   "
+            }
+          ],
+          [
+            {
+              "role": "muted",
+              "text": "a adds a site of the store (a layer) · o colours by class / document / layer"
+            }
+          ]
+        ],
+        "kind": "scatter",
+        "mode": 0,
+        "points": [
+          {
+            "groups": [
+              "byte",
+              "doc 0",
+              "L0 resid_post.0"
+            ],
+            "label": "·  row 2 doc 0 pos 2",
+            "x": 6.2677,
+            "y": 0.8223
+          },
+          {
+            "groups": [
+              "merged",
+              "doc 0",
+              "L0 resid_post.0"
+            ],
+            "label": "ired  row 4 doc 0 pos 4",
+            "x": -1.8219,
+            "y": 1.4871
+          },
+          {
+            "groups": [
+              "merged",
+              "doc 0",
+              "L0 resid_post.0"
+            ],
+            "label": "·not  row 6 doc 0 pos 6",
+            "x": 5.0819,
+            "y": 2.4508
+          },
+          {
+            "groups": [
+              "merged",
+              "doc 1",
+              "L0 resid_post.0"
+            ],
+            "label": "·p  row 18 doc 1 pos 6",
+            "x": -2.6513,
+            "y": -0.9479
+          }
+        ],
+        "roles": [
+          "bar",
+          "n64",
+          "good",
+          "text",
+          "warn",
+          "fp32",
+          "moe",
+          "muted"
+        ],
+        "title": "PC1 x PC2"
+      },
+      {
+        "footer": [],
+        "header": [
+          [
+            {
+              "role": "muted",
+              "text": "share of the variance each principal component explains"
+            }
+          ]
+        ],
+        "items": [
+          {
+            "display": "0.3127",
+            "label": "PC1",
+            "tone": "bar",
+            "value": 0.3127
+          },
+          {
+            "display": "0.1436",
+            "label": "PC2",
+            "tone": "bar",
+            "value": 0.1436
+          }
+        ],
+        "kind": "bars",
+        "max": 0.3127,
+        "min": 0.0,
+        "title": "scree"
+      }
+    ],
+    "summary": {
+      "fields": [
+        {
+          "display": "64",
+          "group": 1,
+          "key": "dim",
+          "path": "/report/dim",
+          "value": 64
+        },
+        {
+          "display": "true",
+          "group": 1,
+          "key": "exact",
+          "path": "/report/exact",
+          "value": true
+        },
+        {
+          "display": "0.3127, 0.1436",
+          "group": 1,
+          "key": "explained",
+          "path": "/report/explained",
+          "value": [
+            0.3127,
+            0.1436
+          ]
+        },
+        {
+          "display": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab",
+          "group": 1,
+          "key": "model_sha256",
+          "path": "/report/model_sha256",
+          "value": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+        },
+        {
+          "display": "FP32",
+          "group": 1,
+          "key": "quant",
+          "path": "/report/quant",
+          "value": "FP32"
+        },
+        {
+          "display": "22",
+          "group": 1,
+          "key": "rows",
+          "path": "/report/rows",
+          "value": 22
+        },
+        {
+          "display": "resid_post.0",
+          "group": 1,
+          "key": "site",
+          "path": "/report/site",
+          "value": "resid_post.0"
+        },
+        {
+          "display": "101.5",
+          "group": 1,
+          "key": "total_variance",
+          "path": "/report/total_variance",
+          "value": 101.4533
+        },
+        {
+          "display": "tiny-dense",
+          "group": 1,
+          "key": "model_id",
+          "path": "/report/model_id",
+          "value": "tiny-dense"
+        },
+        {
+          "display": "<utc>",
+          "group": 1,
+          "key": "generated_utc",
+          "path": "/generated_utc",
+          "value": "<utc>"
+        }
+      ],
+      "folded": [
+        {
+          "count": 2,
+          "display": "2 items",
+          "key": "components",
+          "kind": "array",
+          "path": "/report/components"
+        },
+        {
+          "count": 64,
+          "display": "64 items",
+          "key": "eigenvalues",
+          "kind": "array",
+          "path": "/report/eigenvalues"
+        },
+        {
+          "count": 4,
+          "display": "4 items",
+          "key": "points",
+          "kind": "array",
+          "path": "/report/points"
+        },
+        {
+          "count": 2,
+          "display": "tachibana 0.2.0",
+          "key": "tool",
+          "kind": "object",
+          "path": "/tool"
+        }
+      ]
+    },
+    "title": "lain-eval/latent-pca/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "steer_sweep": {
+    "actions": [],
+    "op": "steer_sweep",
+    "result": {
+      "models": [
+        "tiny-dense"
+      ],
+      "provenance": {
+        "models": [
+          {
+            "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+            "model_id": "tiny-dense",
+            "weights_bytes": 726452,
+            "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+          }
+        ],
+        "tokenizer": {
+          "bytes": 5408,
+          "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+        }
+      },
+      "report": {
+        "edits_reference_checked": true,
+        "fit_quant": "fp32",
+        "model_id": "tiny-dense",
+        "norm_matched": false,
+        "rows": [
+          {
+            "ce_neg": null,
+            "ce_pos": null,
+            "cross_mode": false,
+            "effective_scale": 0.0,
+            "exact": true,
+            "kl_to_base": 0.0,
+            "quant": "fp32",
+            "sample": [
+              274,
+              159,
+              38,
+              274
+            ],
+            "scale": 0.0,
+            "target_logprob_shift": null
+          },
+          {
+            "ce_neg": null,
+            "ce_pos": null,
+            "cross_mode": false,
+            "effective_scale": 2.0,
+            "exact": true,
+            "kl_to_base": 0.674,
+            "quant": "fp32",
+            "sample": [
+              38,
+              38,
+              38,
+              38
+            ],
+            "scale": 2.0,
+            "target_logprob_shift": null
+          }
+        ],
+        "same_weights": true,
+        "schema": "lain-eval/steer-sweep/v1",
+        "site": "resid_post.0",
+        "unchecked_edits": []
+      },
+      "schema": "lain-eval/steer_sweep/v1",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "result_schema": "lain-eval/steer-sweep/v1",
+    "schema": "lain-eval/result_view/v1",
+    "sections": [
+      {
+        "columns": [
+          {
+            "key": "scale",
+            "label": "scale",
+            "num": true
+          },
+          {
+            "key": "effective_scale",
+            "label": "effective_scale",
+            "num": true
+          },
+          {
+            "key": "target_logprob_shift",
+            "label": "target_logprob_shift",
+            "num": false
+          },
+          {
+            "key": "kl_to_base",
+            "label": "kl_to_base",
+            "num": true
+          },
+          {
+            "key": "ce_pos",
+            "label": "ce_pos",
+            "num": false
+          },
+          {
+            "key": "ce_neg",
+            "label": "ce_neg",
+            "num": false
+          },
+          {
+            "key": "exact",
+            "label": "exact",
+            "num": false
+          },
+          {
+            "key": "cross_mode",
+            "label": "cross_mode",
+            "num": false
+          }
+        ],
+        "detail": [
+          [
+            [
+              {
+                "role": "muted",
+                "text": "sample  "
+              },
+              {
+                "role": "text",
+                "text": "�\u0006�"
+              }
+            ]
+          ],
+          [
+            [
+              {
+                "role": "muted",
+                "text": "sample  "
+              },
+              {
+                "role": "text",
+                "text": "\u0006\u0006\u0006\u0006"
+              }
+            ]
+          ]
+        ],
+        "footer": [],
+        "header": [
+          [
+            {
+              "role": "muted",
+              "text": "model "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "tiny-dense   "
+            },
+            {
+              "role": "muted",
+              "text": "site "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "resid_post.0   "
+            },
+            {
+              "role": "muted",
+              "text": "fit quant "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "fp32   "
+            },
+            {
+              "role": "muted",
+              "text": "norm matched "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "false   "
+            }
+          ],
+          [
+            {
+              "role": "muted",
+              "text": "rows "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "one per scale, in FP32   "
+            },
+            {
+              "role": "muted",
+              "text": "exact "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "true   "
+            },
+            {
+              "role": "muted",
+              "text": "cross mode "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "false   "
+            }
+          ]
+        ],
+        "kind": "table",
+        "rows": [
+          [
+            0.0,
+            0.0,
+            null,
+            0.0,
+            null,
+            null,
+            true,
+            false
+          ],
+          [
+            2.0,
+            2.0,
+            null,
+            0.674,
+            null,
+            null,
+            true,
+            false
+          ]
+        ],
+        "select": {
+          "group": "quant",
+          "items": [
+            "0",
+            "2"
+          ],
+          "label": "scale"
+        },
+        "text": [
+          [
+            "0",
+            "0",
+            "-",
+            "0",
+            "-",
+            "-",
+            "true",
+            "false"
+          ],
+          [
+            "2.0000",
+            "2.0000",
+            "-",
+            "0.6740",
+            "-",
+            "-",
+            "true",
+            "false"
+          ]
+        ],
+        "title": "FP32"
+      }
+    ],
+    "summary": {
+      "fields": [
+        {
+          "display": "true",
+          "group": 1,
+          "key": "edits_reference_checked",
+          "path": "/report/edits_reference_checked",
+          "value": true
+        },
+        {
+          "display": "fp32",
+          "group": 1,
+          "key": "fit_quant",
+          "path": "/report/fit_quant",
+          "value": "fp32"
+        },
+        {
+          "display": "false",
+          "group": 1,
+          "key": "norm_matched",
+          "path": "/report/norm_matched",
+          "value": false
+        },
+        {
+          "display": "true",
+          "group": 1,
+          "key": "same_weights",
+          "path": "/report/same_weights",
+          "value": true
+        },
+        {
+          "display": "resid_post.0",
+          "group": 1,
+          "key": "site",
+          "path": "/report/site",
+          "value": "resid_post.0"
+        },
+        {
+          "display": "none",
+          "group": 1,
+          "key": "unchecked_edits",
+          "path": "/report/unchecked_edits",
+          "value": []
+        },
+        {
+          "display": "tiny-dense",
+          "group": 1,
+          "key": "models",
+          "path": "/models",
+          "value": [
+            "tiny-dense"
+          ]
+        },
+        {
+          "display": "false",
+          "group": 1,
+          "key": "oversubscribed",
+          "path": "/oversubscribed",
+          "value": false
+        },
+        {
+          "display": "tiny-dense",
+          "group": 1,
+          "key": "model_id",
+          "path": "/report/model_id",
+          "value": "tiny-dense"
+        },
+        {
+          "display": "<utc>",
+          "group": 1,
+          "key": "generated_utc",
+          "path": "/generated_utc",
+          "value": "<utc>"
+        }
+      ],
+      "folded": [
+        {
+          "count": 2,
+          "display": "2 items",
+          "key": "rows",
+          "kind": "array",
+          "path": "/report/rows"
+        },
+        {
+          "count": 2,
+          "display": "2 fields",
+          "key": "provenance",
+          "kind": "object",
+          "path": "/provenance"
+        },
+        {
+          "count": 2,
+          "display": "tachibana 0.2.0",
+          "key": "tool",
+          "kind": "object",
+          "path": "/tool"
+        }
+      ]
+    },
+    "title": "lain-eval/steer-sweep/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "trace_attn": {
+    "actions": [],
+    "op": "trace_attn",
+    "result": {
+      "models": [
+        "tiny-dense"
+      ],
+      "provenance": {
+        "models": [
+          {
+            "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+            "model_id": "tiny-dense",
+            "weights_bytes": 726452,
+            "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+          }
+        ],
+        "tokenizer": {
+          "bytes": 5408,
+          "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+        }
+      },
+      "report": {
+        "exact": true,
+        "head_ids": [
+          0,
+          1
+        ],
+        "heads": [
+          {
+            "bos_score": 0.2202,
+            "entropy_mean": 1.2607,
+            "head": 0,
+            "kv_head": 0,
+            "layer": 0,
+            "max_key": [
+              0,
+              0,
+              2,
+              3,
+              1,
+              2,
+              2,
+              2,
+              8,
+              8,
+              2,
+              11
+            ],
+            "prev_token_score": 0.1839,
+            "self_score": 0.32
+          },
+          {
+            "bos_score": 0.2394,
+            "entropy_mean": 1.293,
+            "head": 1,
+            "kv_head": 0,
+            "layer": 0,
+            "max_key": [
+              0,
+              1,
+              2,
+              1,
+              3,
+              0,
+              2,
+              5,
+              1,
+              6,
+              9,
+              11
+            ],
+            "prev_token_score": 0.1902,
+            "self_score": 0.2857
+          }
+        ],
+        "layers": [
+          0
+        ],
+        "model_id": "tiny-dense",
+        "patterns": [
+          [
+            [
+              [
+                1.0
+              ],
+              [
+                0.608,
+                0.392
+              ],
+              [
+                0.0936,
+                0.2622,
+                0.6442
+              ],
+              [
+                0.0654,
+                0.1632,
+                0.0689,
+                0.7025
+              ],
+              [
+                0.3087,
+                0.4571,
+                0.0622,
+                0.1085,
+                0.0636
+              ],
+              [
+                0.0196,
+                0.0378,
+                0.4474,
+                0.0583,
+                0.3208,
+                0.116
+              ],
+              [
+                0.2382,
+                0.0065,
+                0.3469,
+                0.1907,
+                0.1059,
+                0.0454,
+                0.0664
+              ],
+              [
+                0.019,
+                0.0355,
+                0.7165,
+                0.0147,
+                0.0617,
+                0.139,
+                0.0078,
+                0.0058
+              ],
+              [
+                0.1282,
+                0.0498,
+                0.017,
+                0.1619,
+                0.03,
+                0.0078,
+                0.0568,
+                0.0337,
+                0.5146
+              ],
+              [
+                0.1026,
+                0.2153,
+                0.0794,
+                0.0177,
+                0.0913,
+                0.0404,
+                0.0728,
+                0.0298,
+                0.3344,
+                0.0163
+              ],
+              [
+                0.0448,
+                0.0798,
+                0.3459,
+                0.1044,
+                0.1477,
+                0.0534,
+                0.0902,
+                0.0683,
+                0.0127,
+                0.0116,
+                0.0412
+              ],
+              [
+                0.0148,
+                0.0215,
+                0.0017,
+                0.0182,
+                0.1714,
+                0.0115,
+                0.0923,
+                0.0356,
+                0.1098,
+                0.0248,
+                0.2215,
+                0.2767
+              ]
+            ],
+            [
+              [
+                1.0
+              ],
+              [
+                0.211,
+                0.789
+              ],
+              [
+                0.0765,
+                0.4006,
+                0.5228
+              ],
+              [
+                0.2391,
+                0.5286,
+                0.1884,
+                0.0439
+              ],
+              [
+                0.31,
+                0.0732,
+                0.0599,
+                0.373,
+                0.1839
+              ],
+              [
+                0.4732,
+                0.1163,
+                0.233,
+                0.0425,
+                0.0269,
+                0.1081
+              ],
+              [
+                0.0803,
+                0.1702,
+                0.4751,
+                0.0665,
+                0.0281,
+                0.1657,
+                0.014
+              ],
+              [
+                0.0072,
+                0.0492,
+                0.0663,
+                0.2252,
+                0.2256,
+                0.3283,
+                0.014,
+                0.0841
+              ],
+              [
+                0.1837,
+                0.2,
+                0.0986,
+                0.058,
+                0.1247,
+                0.0592,
+                0.1848,
+                0.0614,
+                0.0296
+              ],
+              [
+                0.227,
+                0.137,
+                0.0935,
+                0.0637,
+                0.0367,
+                0.0415,
+                0.2722,
+                0.0647,
+                0.0466,
+                0.0171
+              ],
+              [
+                0.0207,
+                0.0241,
+                0.0147,
+                0.0347,
+                0.0043,
+                0.2041,
+                0.054,
+                0.0386,
+                0.0032,
+                0.5847,
+                0.0168
+              ],
+              [
+                0.0442,
+                0.0277,
+                0.046,
+                0.0385,
+                0.0165,
+                0.0272,
+                0.0335,
+                0.0349,
+                0.0389,
+                0.0544,
+                0.0197,
+                0.6187
+              ]
+            ]
+          ]
+        ],
+        "quant": {
+          "act_bf8": false,
+          "anchor_shared": false,
+          "attn": false,
+          "emb": false,
+          "ffn": false,
+          "kv_int8": false,
+          "router": false
+        },
+        "quant_label": "FP32",
+        "schema": "lain-eval/trace-attn/v1",
+        "sites": [
+          "attn.0.0",
+          "attn.0.1"
+        ],
+        "tokens": 12,
+        "top_k": null,
+        "window": [
+          32
+        ]
+      },
+      "schema": "lain-eval/trace_attn/v1",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "result_schema": "lain-eval/trace-attn/v1",
+    "schema": "lain-eval/result_view/v1",
+    "sections": [
+      {
+        "cells": [
+          [
+            {
+              "detail": [
+                "entropy 1.2607   previous-token 0.1839   self 0.3200   bos 0.2202   (Enter: the head's query x key pattern)"
+              ],
+              "num": "1.2607",
+              "text": "1.26",
+              "v": 1.2607
+            },
+            {
+              "detail": [
+                "entropy 1.2930   previous-token 0.1902   self 0.2857   bos 0.2394   (Enter: the head's query x key pattern)"
+              ],
+              "num": "1.2930",
+              "text": "1.29",
+              "v": 1.293
+            }
+          ]
+        ],
+        "cols": [
+          "H0",
+          "H1"
+        ],
+        "drill": true,
+        "footer": [],
+        "header": [
+          [
+            {
+              "role": "muted",
+              "text": "model "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "tiny-dense   "
+            },
+            {
+              "role": "muted",
+              "text": "cell "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "mean attention entropy per layer x head   "
+            }
+          ]
+        ],
+        "kind": "heatmap",
+        "labelled": false,
+        "rows": [
+          "L0"
+        ],
+        "scale": {
+          "diverging": false,
+          "max": 1.293,
+          "min": 1.2607
+        },
+        "title": "heads"
+      }
+    ],
+    "summary": {
+      "fields": [
+        {
+          "display": "true",
+          "group": 1,
+          "key": "exact",
+          "path": "/report/exact",
+          "value": true
+        },
+        {
+          "display": "0, 1",
+          "group": 1,
+          "key": "head_ids",
+          "path": "/report/head_ids",
+          "value": [
+            0,
+            1
+          ]
+        },
+        {
+          "display": "0",
+          "group": 1,
+          "key": "layers",
+          "path": "/report/layers",
+          "value": [
+            0
+          ]
+        },
+        {
+          "display": "FP32",
+          "group": 1,
+          "key": "quant_label",
+          "path": "/report/quant_label",
+          "value": "FP32"
+        },
+        {
+          "display": "attn.0.0, attn.0.1",
+          "group": 1,
+          "key": "sites",
+          "path": "/report/sites",
+          "value": [
+            "attn.0.0",
+            "attn.0.1"
+          ]
+        },
+        {
+          "display": "12",
+          "group": 1,
+          "key": "tokens",
+          "path": "/report/tokens",
+          "value": 12
+        },
+        {
+          "display": "-",
+          "group": 1,
+          "key": "top_k",
+          "path": "/report/top_k",
+          "value": null
+        },
+        {
+          "display": "32",
+          "group": 1,
+          "key": "window",
+          "path": "/report/window",
+          "value": [
+            32
+          ]
+        },
+        {
+          "display": "tiny-dense",
+          "group": 1,
+          "key": "models",
+          "path": "/models",
+          "value": [
+            "tiny-dense"
+          ]
+        },
+        {
+          "display": "tiny-dense",
+          "group": 1,
+          "key": "model_id",
+          "path": "/report/model_id",
+          "value": "tiny-dense"
+        },
+        {
+          "display": "<utc>",
+          "group": 1,
+          "key": "generated_utc",
+          "path": "/generated_utc",
+          "value": "<utc>"
+        }
+      ],
+      "folded": [
+        {
+          "count": 2,
+          "display": "2 items",
+          "key": "heads",
+          "kind": "array",
+          "path": "/report/heads"
+        },
+        {
+          "count": 1,
+          "display": "1 item",
+          "key": "patterns",
+          "kind": "array",
+          "path": "/report/patterns"
+        },
+        {
+          "count": 7,
+          "display": "7 fields",
+          "key": "quant",
+          "kind": "object",
+          "path": "/report/quant"
+        },
+        {
+          "count": 2,
+          "display": "2 fields",
+          "key": "provenance",
+          "kind": "object",
+          "path": "/provenance"
+        },
+        {
+          "count": 2,
+          "display": "tachibana 0.2.0",
+          "key": "tool",
+          "kind": "object",
+          "path": "/tool"
+        }
+      ]
+    },
+    "title": "lain-eval/trace-attn/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "trace_attn_drilled": {
+    "actions": [],
+    "op": "trace_attn",
+    "result": {
+      "models": [
+        "tiny-dense"
+      ],
+      "provenance": {
+        "models": [
+          {
+            "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+            "model_id": "tiny-dense",
+            "weights_bytes": 726452,
+            "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+          }
+        ],
+        "tokenizer": {
+          "bytes": 5408,
+          "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+        }
+      },
+      "report": {
+        "exact": true,
+        "head_ids": [
+          0,
+          1
+        ],
+        "heads": [
+          {
+            "bos_score": 0.2202,
+            "entropy_mean": 1.2607,
+            "head": 0,
+            "kv_head": 0,
+            "layer": 0,
+            "max_key": [
+              0,
+              0,
+              2,
+              3,
+              1,
+              2,
+              2,
+              2,
+              8,
+              8,
+              2,
+              11
+            ],
+            "prev_token_score": 0.1839,
+            "self_score": 0.32
+          },
+          {
+            "bos_score": 0.2394,
+            "entropy_mean": 1.293,
+            "head": 1,
+            "kv_head": 0,
+            "layer": 0,
+            "max_key": [
+              0,
+              1,
+              2,
+              1,
+              3,
+              0,
+              2,
+              5,
+              1,
+              6,
+              9,
+              11
+            ],
+            "prev_token_score": 0.1902,
+            "self_score": 0.2857
+          }
+        ],
+        "layers": [
+          0
+        ],
+        "model_id": "tiny-dense",
+        "patterns": [
+          [
+            [
+              [
+                1.0
+              ],
+              [
+                0.608,
+                0.392
+              ],
+              [
+                0.0936,
+                0.2622,
+                0.6442
+              ],
+              [
+                0.0654,
+                0.1632,
+                0.0689,
+                0.7025
+              ],
+              [
+                0.3087,
+                0.4571,
+                0.0622,
+                0.1085,
+                0.0636
+              ],
+              [
+                0.0196,
+                0.0378,
+                0.4474,
+                0.0583,
+                0.3208,
+                0.116
+              ],
+              [
+                0.2382,
+                0.0065,
+                0.3469,
+                0.1907,
+                0.1059,
+                0.0454,
+                0.0664
+              ],
+              [
+                0.019,
+                0.0355,
+                0.7165,
+                0.0147,
+                0.0617,
+                0.139,
+                0.0078,
+                0.0058
+              ],
+              [
+                0.1282,
+                0.0498,
+                0.017,
+                0.1619,
+                0.03,
+                0.0078,
+                0.0568,
+                0.0337,
+                0.5146
+              ],
+              [
+                0.1026,
+                0.2153,
+                0.0794,
+                0.0177,
+                0.0913,
+                0.0404,
+                0.0728,
+                0.0298,
+                0.3344,
+                0.0163
+              ],
+              [
+                0.0448,
+                0.0798,
+                0.3459,
+                0.1044,
+                0.1477,
+                0.0534,
+                0.0902,
+                0.0683,
+                0.0127,
+                0.0116,
+                0.0412
+              ],
+              [
+                0.0148,
+                0.0215,
+                0.0017,
+                0.0182,
+                0.1714,
+                0.0115,
+                0.0923,
+                0.0356,
+                0.1098,
+                0.0248,
+                0.2215,
+                0.2767
+              ]
+            ],
+            [
+              [
+                1.0
+              ],
+              [
+                0.211,
+                0.789
+              ],
+              [
+                0.0765,
+                0.4006,
+                0.5228
+              ],
+              [
+                0.2391,
+                0.5286,
+                0.1884,
+                0.0439
+              ],
+              [
+                0.31,
+                0.0732,
+                0.0599,
+                0.373,
+                0.1839
+              ],
+              [
+                0.4732,
+                0.1163,
+                0.233,
+                0.0425,
+                0.0269,
+                0.1081
+              ],
+              [
+                0.0803,
+                0.1702,
+                0.4751,
+                0.0665,
+                0.0281,
+                0.1657,
+                0.014
+              ],
+              [
+                0.0072,
+                0.0492,
+                0.0663,
+                0.2252,
+                0.2256,
+                0.3283,
+                0.014,
+                0.0841
+              ],
+              [
+                0.1837,
+                0.2,
+                0.0986,
+                0.058,
+                0.1247,
+                0.0592,
+                0.1848,
+                0.0614,
+                0.0296
+              ],
+              [
+                0.227,
+                0.137,
+                0.0935,
+                0.0637,
+                0.0367,
+                0.0415,
+                0.2722,
+                0.0647,
+                0.0466,
+                0.0171
+              ],
+              [
+                0.0207,
+                0.0241,
+                0.0147,
+                0.0347,
+                0.0043,
+                0.2041,
+                0.054,
+                0.0386,
+                0.0032,
+                0.5847,
+                0.0168
+              ],
+              [
+                0.0442,
+                0.0277,
+                0.046,
+                0.0385,
+                0.0165,
+                0.0272,
+                0.0335,
+                0.0349,
+                0.0389,
+                0.0544,
+                0.0197,
+                0.6187
+              ]
+            ]
+          ]
+        ],
+        "quant": {
+          "act_bf8": false,
+          "anchor_shared": false,
+          "attn": false,
+          "emb": false,
+          "ffn": false,
+          "kv_int8": false,
+          "router": false
+        },
+        "quant_label": "FP32",
+        "schema": "lain-eval/trace-attn/v1",
+        "sites": [
+          "attn.0.0",
+          "attn.0.1"
+        ],
+        "tokens": 12,
+        "top_k": null,
+        "window": [
+          32
+        ]
+      },
+      "schema": "lain-eval/trace_attn/v1",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "result_schema": "lain-eval/trace-attn/v1",
+    "schema": "lain-eval/result_view/v1",
+    "sections": [
+      {
+        "cells": [
+          [
+            {
+              "detail": [
+                "entropy 1.2607   previous-token 0.1839   self 0.3200   bos 0.2202   (Enter: the head's query x key pattern)"
+              ],
+              "num": "1.2607",
+              "text": "1.26",
+              "v": 1.2607
+            },
+            {
+              "detail": [
+                "entropy 1.2930   previous-token 0.1902   self 0.2857   bos 0.2394   (Enter: the head's query x key pattern)"
+              ],
+              "num": "1.2930",
+              "text": "1.29",
+              "v": 1.293
+            }
+          ]
+        ],
+        "cols": [
+          "H0",
+          "H1"
+        ],
+        "drill": true,
+        "footer": [],
+        "header": [
+          [
+            {
+              "role": "muted",
+              "text": "model "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "tiny-dense   "
+            },
+            {
+              "role": "muted",
+              "text": "cell "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "mean attention entropy per layer x head   "
+            }
+          ]
+        ],
+        "kind": "heatmap",
+        "labelled": false,
+        "rows": [
+          "L0"
+        ],
+        "scale": {
+          "diverging": false,
+          "max": 1.293,
+          "min": 1.2607
+        },
+        "title": "heads"
+      },
+      {
+        "cells": [
+          [
+            {
+              "num": "1.0000",
+              "text": "1.00",
+              "v": 1.0
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            }
+          ],
+          [
+            {
+              "num": "0.6080",
+              "text": "0.61",
+              "v": 0.608
+            },
+            {
+              "num": "0.3920",
+              "text": "0.39",
+              "v": 0.392
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            }
+          ],
+          [
+            {
+              "num": "0.0936",
+              "text": "0.09",
+              "v": 0.0936
+            },
+            {
+              "num": "0.2622",
+              "text": "0.26",
+              "v": 0.2622
+            },
+            {
+              "num": "0.6442",
+              "text": "0.64",
+              "v": 0.6442
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            }
+          ],
+          [
+            {
+              "num": "0.0654",
+              "text": "0.07",
+              "v": 0.0654
+            },
+            {
+              "num": "0.1632",
+              "text": "0.16",
+              "v": 0.1632
+            },
+            {
+              "num": "0.0689",
+              "text": "0.07",
+              "v": 0.0689
+            },
+            {
+              "num": "0.7025",
+              "text": "0.70",
+              "v": 0.7025
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            }
+          ],
+          [
+            {
+              "num": "0.3087",
+              "text": "0.31",
+              "v": 0.3087
+            },
+            {
+              "num": "0.4571",
+              "text": "0.46",
+              "v": 0.4571
+            },
+            {
+              "num": "0.0622",
+              "text": "0.06",
+              "v": 0.0622
+            },
+            {
+              "num": "0.1085",
+              "text": "0.11",
+              "v": 0.1085
+            },
+            {
+              "num": "0.0636",
+              "text": "0.06",
+              "v": 0.0636
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            }
+          ],
+          [
+            {
+              "num": "0.0196",
+              "text": "0.02",
+              "v": 0.0196
+            },
+            {
+              "num": "0.0378",
+              "text": "0.04",
+              "v": 0.0378
+            },
+            {
+              "num": "0.4474",
+              "text": "0.45",
+              "v": 0.4474
+            },
+            {
+              "num": "0.0583",
+              "text": "0.06",
+              "v": 0.0583
+            },
+            {
+              "num": "0.3208",
+              "text": "0.32",
+              "v": 0.3208
+            },
+            {
+              "num": "0.1160",
+              "text": "0.12",
+              "v": 0.116
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            }
+          ],
+          [
+            {
+              "num": "0.2382",
+              "text": "0.24",
+              "v": 0.2382
+            },
+            {
+              "num": "0.0065",
+              "text": "0.01",
+              "v": 0.0065
+            },
+            {
+              "num": "0.3469",
+              "text": "0.35",
+              "v": 0.3469
+            },
+            {
+              "num": "0.1907",
+              "text": "0.19",
+              "v": 0.1907
+            },
+            {
+              "num": "0.1059",
+              "text": "0.11",
+              "v": 0.1059
+            },
+            {
+              "num": "0.0454",
+              "text": "0.05",
+              "v": 0.0454
+            },
+            {
+              "num": "0.0664",
+              "text": "0.07",
+              "v": 0.0664
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            }
+          ],
+          [
+            {
+              "num": "0.0190",
+              "text": "0.02",
+              "v": 0.019
+            },
+            {
+              "num": "0.0355",
+              "text": "0.04",
+              "v": 0.0355
+            },
+            {
+              "num": "0.7165",
+              "text": "0.72",
+              "v": 0.7165
+            },
+            {
+              "num": "0.0147",
+              "text": "0.01",
+              "v": 0.0147
+            },
+            {
+              "num": "0.0617",
+              "text": "0.06",
+              "v": 0.0617
+            },
+            {
+              "num": "0.1390",
+              "text": "0.14",
+              "v": 0.139
+            },
+            {
+              "num": "0.0078",
+              "text": "0.01",
+              "v": 0.0078
+            },
+            {
+              "num": "0.0058",
+              "text": "0.01",
+              "v": 0.0058
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            }
+          ],
+          [
+            {
+              "num": "0.1282",
+              "text": "0.13",
+              "v": 0.1282
+            },
+            {
+              "num": "0.0498",
+              "text": "0.05",
+              "v": 0.0498
+            },
+            {
+              "num": "0.0170",
+              "text": "0.02",
+              "v": 0.017
+            },
+            {
+              "num": "0.1619",
+              "text": "0.16",
+              "v": 0.1619
+            },
+            {
+              "num": "0.0300",
+              "text": "0.03",
+              "v": 0.03
+            },
+            {
+              "num": "0.0078",
+              "text": "0.01",
+              "v": 0.0078
+            },
+            {
+              "num": "0.0568",
+              "text": "0.06",
+              "v": 0.0568
+            },
+            {
+              "num": "0.0337",
+              "text": "0.03",
+              "v": 0.0337
+            },
+            {
+              "num": "0.5146",
+              "text": "0.51",
+              "v": 0.5146
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            }
+          ],
+          [
+            {
+              "num": "0.1026",
+              "text": "0.10",
+              "v": 0.1026
+            },
+            {
+              "num": "0.2153",
+              "text": "0.22",
+              "v": 0.2153
+            },
+            {
+              "num": "0.0794",
+              "text": "0.08",
+              "v": 0.0794
+            },
+            {
+              "num": "0.0177",
+              "text": "0.02",
+              "v": 0.0177
+            },
+            {
+              "num": "0.0913",
+              "text": "0.09",
+              "v": 0.0913
+            },
+            {
+              "num": "0.0404",
+              "text": "0.04",
+              "v": 0.0404
+            },
+            {
+              "num": "0.0728",
+              "text": "0.07",
+              "v": 0.0728
+            },
+            {
+              "num": "0.0298",
+              "text": "0.03",
+              "v": 0.0298
+            },
+            {
+              "num": "0.3344",
+              "text": "0.33",
+              "v": 0.3344
+            },
+            {
+              "num": "0.0163",
+              "text": "0.02",
+              "v": 0.0163
+            },
+            {
+              "text": "",
+              "v": null
+            },
+            {
+              "text": "",
+              "v": null
+            }
+          ],
+          [
+            {
+              "num": "0.0448",
+              "text": "0.04",
+              "v": 0.0448
+            },
+            {
+              "num": "0.0798",
+              "text": "0.08",
+              "v": 0.0798
+            },
+            {
+              "num": "0.3459",
+              "text": "0.35",
+              "v": 0.3459
+            },
+            {
+              "num": "0.1044",
+              "text": "0.10",
+              "v": 0.1044
+            },
+            {
+              "num": "0.1477",
+              "text": "0.15",
+              "v": 0.1477
+            },
+            {
+              "num": "0.0534",
+              "text": "0.05",
+              "v": 0.0534
+            },
+            {
+              "num": "0.0902",
+              "text": "0.09",
+              "v": 0.0902
+            },
+            {
+              "num": "0.0683",
+              "text": "0.07",
+              "v": 0.0683
+            },
+            {
+              "num": "0.0127",
+              "text": "0.01",
+              "v": 0.0127
+            },
+            {
+              "num": "0.0116",
+              "text": "0.01",
+              "v": 0.0116
+            },
+            {
+              "num": "0.0412",
+              "text": "0.04",
+              "v": 0.0412
+            },
+            {
+              "text": "",
+              "v": null
+            }
+          ],
+          [
+            {
+              "num": "0.0148",
+              "text": "0.01",
+              "v": 0.0148
+            },
+            {
+              "num": "0.0215",
+              "text": "0.02",
+              "v": 0.0215
+            },
+            {
+              "num": "0.0017",
+              "text": "0.00",
+              "v": 0.0017
+            },
+            {
+              "num": "0.0182",
+              "text": "0.02",
+              "v": 0.0182
+            },
+            {
+              "num": "0.1714",
+              "text": "0.17",
+              "v": 0.1714
+            },
+            {
+              "num": "0.0115",
+              "text": "0.01",
+              "v": 0.0115
+            },
+            {
+              "num": "0.0923",
+              "text": "0.09",
+              "v": 0.0923
+            },
+            {
+              "num": "0.0356",
+              "text": "0.04",
+              "v": 0.0356
+            },
+            {
+              "num": "0.1098",
+              "text": "0.11",
+              "v": 0.1098
+            },
+            {
+              "num": "0.0248",
+              "text": "0.02",
+              "v": 0.0248
+            },
+            {
+              "num": "0.2215",
+              "text": "0.22",
+              "v": 0.2215
+            },
+            {
+              "num": "0.2767",
+              "text": "0.28",
+              "v": 0.2767
+            }
+          ]
+        ],
+        "child": true,
+        "cols": [
+          "0 <|bos|>",
+          "1 The",
+          "2 ·",
+          "3 W",
+          "4 ired",
+          "5 ·is",
+          "6 ·not",
+          "7 ·me",
+          "8 re",
+          "9 ly",
+          "10 ·a",
+          "11 ·network"
+        ],
+        "footer": [],
+        "header": [
+          [
+            {
+              "role": "muted",
+              "text": "query rows x key columns; the selected query's keys are the bars below · Backspace returns"
+            }
+          ]
+        ],
+        "kind": "heatmap",
+        "labelled": false,
+        "row_bars": true,
+        "rows": [
+          "0 <|bos|>",
+          "1 The",
+          "2 ·",
+          "3 W",
+          "4 ired",
+          "5 ·is",
+          "6 ·not",
+          "7 ·me",
+          "8 re",
+          "9 ly",
+          "10 ·a",
+          "11 ·network"
+        ],
+        "scale": {
+          "diverging": false,
+          "max": 1.0,
+          "min": 0.0017
+        },
+        "title": "L0 H0"
+      }
+    ],
+    "summary": {
+      "fields": [
+        {
+          "display": "true",
+          "group": 1,
+          "key": "exact",
+          "path": "/report/exact",
+          "value": true
+        },
+        {
+          "display": "0, 1",
+          "group": 1,
+          "key": "head_ids",
+          "path": "/report/head_ids",
+          "value": [
+            0,
+            1
+          ]
+        },
+        {
+          "display": "0",
+          "group": 1,
+          "key": "layers",
+          "path": "/report/layers",
+          "value": [
+            0
+          ]
+        },
+        {
+          "display": "FP32",
+          "group": 1,
+          "key": "quant_label",
+          "path": "/report/quant_label",
+          "value": "FP32"
+        },
+        {
+          "display": "attn.0.0, attn.0.1",
+          "group": 1,
+          "key": "sites",
+          "path": "/report/sites",
+          "value": [
+            "attn.0.0",
+            "attn.0.1"
+          ]
+        },
+        {
+          "display": "12",
+          "group": 1,
+          "key": "tokens",
+          "path": "/report/tokens",
+          "value": 12
+        },
+        {
+          "display": "-",
+          "group": 1,
+          "key": "top_k",
+          "path": "/report/top_k",
+          "value": null
+        },
+        {
+          "display": "32",
+          "group": 1,
+          "key": "window",
+          "path": "/report/window",
+          "value": [
+            32
+          ]
+        },
+        {
+          "display": "tiny-dense",
+          "group": 1,
+          "key": "models",
+          "path": "/models",
+          "value": [
+            "tiny-dense"
+          ]
+        },
+        {
+          "display": "tiny-dense",
+          "group": 1,
+          "key": "model_id",
+          "path": "/report/model_id",
+          "value": "tiny-dense"
+        },
+        {
+          "display": "<utc>",
+          "group": 1,
+          "key": "generated_utc",
+          "path": "/generated_utc",
+          "value": "<utc>"
+        }
+      ],
+      "folded": [
+        {
+          "count": 2,
+          "display": "2 items",
+          "key": "heads",
+          "kind": "array",
+          "path": "/report/heads"
+        },
+        {
+          "count": 1,
+          "display": "1 item",
+          "key": "patterns",
+          "kind": "array",
+          "path": "/report/patterns"
+        },
+        {
+          "count": 7,
+          "display": "7 fields",
+          "key": "quant",
+          "kind": "object",
+          "path": "/report/quant"
+        },
+        {
+          "count": 2,
+          "display": "2 fields",
+          "key": "provenance",
+          "kind": "object",
+          "path": "/provenance"
+        },
+        {
+          "count": 2,
+          "display": "tachibana 0.2.0",
+          "key": "tool",
+          "kind": "object",
+          "path": "/tool"
+        }
+      ]
+    },
+    "title": "lain-eval/trace-attn/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "trace_lens": {
+    "actions": [],
+    "op": "trace_lens",
+    "result": {
+      "models": [
+        "tiny-dense"
+      ],
+      "provenance": {
+        "models": [
+          {
+            "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+            "model_id": "tiny-dense",
+            "weights_bytes": 726452,
+            "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+          }
+        ],
+        "tokenizer": {
+          "bytes": 5408,
+          "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+        }
+      },
+      "report": {
+        "cells": [
+          [
+            {
+              "entropy": 4.3721,
+              "kl_to_final": 1.2238,
+              "target_logprob": -6.739,
+              "target_rank": 172,
+              "top": [
+                {
+                  "id": 0,
+                  "logprob": -1.0469
+                },
+                {
+                  "id": 493,
+                  "logprob": -4.0458
+                },
+                {
+                  "id": 95,
+                  "logprob": -4.0754
+                }
+              ]
+            },
+            {
+              "entropy": 2.1112,
+              "kl_to_final": 2.3843,
+              "target_logprob": -7.0434,
+              "target_rank": 78,
+              "top": [
+                {
+                  "id": 355,
+                  "logprob": -0.3122
+                },
+                {
+                  "id": 177,
+                  "logprob": -3.9915
+                },
+                {
+                  "id": 260,
+                  "logprob": -5.7746
+                }
+              ]
+            },
+            {
+              "entropy": 3.6858,
+              "kl_to_final": 1.5159,
+              "target_logprob": -9.4253,
+              "target_rank": 505,
+              "top": [
+                {
+                  "id": 64,
+                  "logprob": -0.7316
+                },
+                {
+                  "id": 428,
+                  "logprob": -4.1096
+                },
+                {
+                  "id": 392,
+                  "logprob": -4.6278
+                }
+              ]
+            },
+            {
+              "entropy": 2.1764,
+              "kl_to_final": 2.3595,
+              "target_logprob": -7.8688,
+              "target_rank": 229,
+              "top": [
+                {
+                  "id": 119,
+                  "logprob": -0.326
+                },
+                {
+                  "id": 376,
+                  "logprob": -4.9733
+                },
+                {
+                  "id": 361,
+                  "logprob": -5.1466
+                }
+              ]
+            },
+            {
+              "entropy": 2.0467,
+              "kl_to_final": 2.1451,
+              "target_logprob": -8.3984,
+              "target_rank": 312,
+              "top": [
+                {
+                  "id": 421,
+                  "logprob": -0.2972
+                },
+                {
+                  "id": 284,
+                  "logprob": -5.2425
+                },
+                {
+                  "id": 225,
+                  "logprob": -5.3072
+                }
+              ]
+            },
+            {
+              "entropy": 0.6925,
+              "kl_to_final": 3.4588,
+              "target_logprob": -10.7357,
+              "target_rank": 476,
+              "top": [
+                {
+                  "id": 303,
+                  "logprob": -0.0782
+                },
+                {
+                  "id": 86,
+                  "logprob": -5.4454
+                },
+                {
+                  "id": 95,
+                  "logprob": -6.523
+                }
+              ]
+            },
+            {
+              "entropy": 1.5849,
+              "kl_to_final": 2.6226,
+              "target_logprob": -7.7272,
+              "target_rank": 118,
+              "top": [
+                {
+                  "id": 356,
+                  "logprob": -0.2168
+                },
+                {
+                  "id": 335,
+                  "logprob": -5.1495
+                },
+                {
+                  "id": 460,
+                  "logprob": -5.6408
+                }
+              ]
+            },
+            {
+              "entropy": 0.945,
+              "kl_to_final": 3.0587,
+              "target_logprob": -11.5658,
+              "target_rank": 509,
+              "top": [
+                {
+                  "id": 308,
+                  "logprob": -0.1128
+                },
+                {
+                  "id": 9,
+                  "logprob": -5.6173
+                },
+                {
+                  "id": 477,
+                  "logprob": -6.2384
+                }
+              ]
+            },
+            {
+              "entropy": 0.9047,
+              "kl_to_final": 3.3092,
+              "target_logprob": -9.9047,
+              "target_rank": 397,
+              "top": [
+                {
+                  "id": 291,
+                  "logprob": -0.1057
+                },
+                {
+                  "id": 330,
+                  "logprob": -6.4606
+                },
+                {
+                  "id": 337,
+                  "logprob": -6.4627
+                }
+              ]
+            },
+            {
+              "entropy": 2.1392,
+              "kl_to_final": 2.3739,
+              "target_logprob": -7.5274,
+              "target_rank": 167,
+              "top": [
+                {
+                  "id": 347,
+                  "logprob": -0.3138
+                },
+                {
+                  "id": 91,
+                  "logprob": -5.0144
+                },
+                {
+                  "id": 420,
+                  "logprob": -5.4568
+                }
+              ]
+            },
+            {
+              "entropy": 2.1569,
+              "kl_to_final": 2.0237,
+              "target_logprob": -8.8536,
+              "target_rank": 392,
+              "top": [
+                {
+                  "id": 289,
+                  "logprob": -0.3276
+                },
+                {
+                  "id": 95,
+                  "logprob": -4.0996
+                },
+                {
+                  "id": 313,
+                  "logprob": -5.0049
+                }
+              ]
+            },
+            {
+              "entropy": 1.9251,
+              "kl_to_final": 2.4459,
+              "target_logprob": -8.751,
+              "target_rank": 364,
+              "top": [
+                {
+                  "id": 457,
+                  "logprob": -0.2814
+                },
+                {
+                  "id": 104,
+                  "logprob": -3.9415
+                },
+                {
+                  "id": 198,
+                  "logprob": -5.3396
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "entropy": 5.87,
+              "kl_to_final": 0.7055,
+              "target_logprob": -6.891,
+              "target_rank": 322,
+              "top": [
+                {
+                  "id": 246,
+                  "logprob": -4.2663
+                },
+                {
+                  "id": 280,
+                  "logprob": -4.3185
+                },
+                {
+                  "id": 442,
+                  "logprob": -4.3692
+                }
+              ]
+            },
+            {
+              "entropy": 5.685,
+              "kl_to_final": 1.0994,
+              "target_logprob": -6.6852,
+              "target_rank": 234,
+              "top": [
+                {
+                  "id": 223,
+                  "logprob": -3.4159
+                },
+                {
+                  "id": 246,
+                  "logprob": -3.4963
+                },
+                {
+                  "id": 447,
+                  "logprob": -3.9187
+                }
+              ]
+            },
+            {
+              "entropy": 5.6885,
+              "kl_to_final": 1.0036,
+              "target_logprob": -6.5981,
+              "target_rank": 224,
+              "top": [
+                {
+                  "id": 327,
+                  "logprob": -3.5733
+                },
+                {
+                  "id": 114,
+                  "logprob": -3.8127
+                },
+                {
+                  "id": 309,
+                  "logprob": -3.9207
+                }
+              ]
+            },
+            {
+              "entropy": 5.6902,
+              "kl_to_final": 1.2843,
+              "target_logprob": -6.2531,
+              "target_rank": 142,
+              "top": [
+                {
+                  "id": 7,
+                  "logprob": -3.5592
+                },
+                {
+                  "id": 447,
+                  "logprob": -3.8755
+                },
+                {
+                  "id": 60,
+                  "logprob": -4.0738
+                }
+              ]
+            },
+            {
+              "entropy": 5.7723,
+              "kl_to_final": 1.1023,
+              "target_logprob": -8.2256,
+              "target_rank": 479,
+              "top": [
+                {
+                  "id": 255,
+                  "logprob": -3.8962
+                },
+                {
+                  "id": 447,
+                  "logprob": -4.033
+                },
+                {
+                  "id": 223,
+                  "logprob": -4.0827
+                }
+              ]
+            },
+            {
+              "entropy": 5.6503,
+              "kl_to_final": 0.8462,
+              "target_logprob": -7.9912,
+              "target_rank": 453,
+              "top": [
+                {
+                  "id": 95,
+                  "logprob": -3.1974
+                },
+                {
+                  "id": 60,
+                  "logprob": -3.7906
+                },
+                {
+                  "id": 413,
+                  "logprob": -3.8339
+                }
+              ]
+            },
+            {
+              "entropy": 5.5992,
+              "kl_to_final": 1.2648,
+              "target_logprob": -8.6081,
+              "target_rank": 486,
+              "top": [
+                {
+                  "id": 415,
+                  "logprob": -2.9621
+                },
+                {
+                  "id": 327,
+                  "logprob": -3.5267
+                },
+                {
+                  "id": 292,
+                  "logprob": -3.6931
+                }
+              ]
+            },
+            {
+              "entropy": 5.765,
+              "kl_to_final": 0.9959,
+              "target_logprob": -5.799,
+              "target_rank": 86,
+              "top": [
+                {
+                  "id": 272,
+                  "logprob": -4.1698
+                },
+                {
+                  "id": 483,
+                  "logprob": -4.2224
+                },
+                {
+                  "id": 500,
+                  "logprob": -4.3406
+                }
+              ]
+            },
+            {
+              "entropy": 5.7707,
+              "kl_to_final": 0.9719,
+              "target_logprob": -5.7852,
+              "target_rank": 88,
+              "top": [
+                {
+                  "id": 429,
+                  "logprob": -3.7266
+                },
+                {
+                  "id": 404,
+                  "logprob": -3.9842
+                },
+                {
+                  "id": 489,
+                  "logprob": -4.3055
+                }
+              ]
+            },
+            {
+              "entropy": 5.7174,
+              "kl_to_final": 1.2003,
+              "target_logprob": -6.234,
+              "target_rank": 158,
+              "top": [
+                {
+                  "id": 347,
+                  "logprob": -3.5664
+                },
+                {
+                  "id": 67,
+                  "logprob": -3.843
+                },
+                {
+                  "id": 45,
+                  "logprob": -4.1542
+                }
+              ]
+            },
+            {
+              "entropy": 5.5962,
+              "kl_to_final": 1.0864,
+              "target_logprob": -7.7199,
+              "target_rank": 396,
+              "top": [
+                {
+                  "id": 500,
+                  "logprob": -3.4313
+                },
+                {
+                  "id": 95,
+                  "logprob": -3.5501
+                },
+                {
+                  "id": 214,
+                  "logprob": -4.0494
+                }
+              ]
+            },
+            {
+              "entropy": 5.6766,
+              "kl_to_final": 1.1299,
+              "target_logprob": -8.72,
+              "target_rank": 494,
+              "top": [
+                {
+                  "id": 500,
+                  "logprob": -3.6472
+                },
+                {
+                  "id": 415,
+                  "logprob": -3.7609
+                },
+                {
+                  "id": 457,
+                  "logprob": -3.9029
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "entropy": 5.8124,
+              "kl_to_final": 0.4108,
+              "target_logprob": -6.6713,
+              "target_rank": 254,
+              "top": [
+                {
+                  "id": 210,
+                  "logprob": -4.1205
+                },
+                {
+                  "id": 197,
+                  "logprob": -4.2584
+                },
+                {
+                  "id": 314,
+                  "logprob": -4.4267
+                }
+              ]
+            },
+            {
+              "entropy": 5.7511,
+              "kl_to_final": 0.4205,
+              "target_logprob": -7.1807,
+              "target_rank": 362,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.603
+                },
+                {
+                  "id": 132,
+                  "logprob": -3.7199
+                },
+                {
+                  "id": 480,
+                  "logprob": -4.1233
+                }
+              ]
+            },
+            {
+              "entropy": 5.825,
+              "kl_to_final": 0.7874,
+              "target_logprob": -6.706,
+              "target_rank": 272,
+              "top": [
+                {
+                  "id": 292,
+                  "logprob": -4.1297
+                },
+                {
+                  "id": 490,
+                  "logprob": -4.3404
+                },
+                {
+                  "id": 336,
+                  "logprob": -4.4486
+                }
+              ]
+            },
+            {
+              "entropy": 5.6764,
+              "kl_to_final": 0.4573,
+              "target_logprob": -6.8081,
+              "target_rank": 273,
+              "top": [
+                {
+                  "id": 285,
+                  "logprob": -3.4741
+                },
+                {
+                  "id": 128,
+                  "logprob": -3.5187
+                },
+                {
+                  "id": 307,
+                  "logprob": -3.9199
+                }
+              ]
+            },
+            {
+              "entropy": 5.7309,
+              "kl_to_final": 0.6171,
+              "target_logprob": -7.5953,
+              "target_rank": 405,
+              "top": [
+                {
+                  "id": 447,
+                  "logprob": -3.7385
+                },
+                {
+                  "id": 314,
+                  "logprob": -4.1045
+                },
+                {
+                  "id": 446,
+                  "logprob": -4.1255
+                }
+              ]
+            },
+            {
+              "entropy": 5.7442,
+              "kl_to_final": 0.5476,
+              "target_logprob": -6.4473,
+              "target_rank": 192,
+              "top": [
+                {
+                  "id": 7,
+                  "logprob": -3.5344
+                },
+                {
+                  "id": 90,
+                  "logprob": -4.2718
+                },
+                {
+                  "id": 131,
+                  "logprob": -4.3164
+                }
+              ]
+            },
+            {
+              "entropy": 5.8049,
+              "kl_to_final": 0.7321,
+              "target_logprob": -5.9085,
+              "target_rank": 97,
+              "top": [
+                {
+                  "id": 7,
+                  "logprob": -4.1645
+                },
+                {
+                  "id": 255,
+                  "logprob": -4.2764
+                },
+                {
+                  "id": 327,
+                  "logprob": -4.3064
+                }
+              ]
+            },
+            {
+              "entropy": 5.837,
+              "kl_to_final": 0.4579,
+              "target_logprob": -4.2341,
+              "target_rank": 2,
+              "top": [
+                {
+                  "id": 7,
+                  "logprob": -4.0902
+                },
+                {
+                  "id": 440,
+                  "logprob": -4.1478
+                },
+                {
+                  "id": 291,
+                  "logprob": -4.2341
+                }
+              ]
+            },
+            {
+              "entropy": 5.7716,
+              "kl_to_final": 0.4602,
+              "target_logprob": -6.8705,
+              "target_rank": 293,
+              "top": [
+                {
+                  "id": 433,
+                  "logprob": -3.721
+                },
+                {
+                  "id": 449,
+                  "logprob": -4.2257
+                },
+                {
+                  "id": 291,
+                  "logprob": -4.2624
+                }
+              ]
+            },
+            {
+              "entropy": 5.6678,
+              "kl_to_final": 0.5565,
+              "target_logprob": -6.0378,
+              "target_rank": 115,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.1199
+                },
+                {
+                  "id": 259,
+                  "logprob": -3.4809
+                },
+                {
+                  "id": 433,
+                  "logprob": -4.0357
+                }
+              ]
+            },
+            {
+              "entropy": 5.8184,
+              "kl_to_final": 0.4875,
+              "target_logprob": -7.285,
+              "target_rank": 390,
+              "top": [
+                {
+                  "id": 214,
+                  "logprob": -3.8747
+                },
+                {
+                  "id": 150,
+                  "logprob": -4.0884
+                },
+                {
+                  "id": 309,
+                  "logprob": -4.1185
+                }
+              ]
+            },
+            {
+              "entropy": 5.7319,
+              "kl_to_final": 0.6786,
+              "target_logprob": -6.2351,
+              "target_rank": 152,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.301
+                },
+                {
+                  "id": 415,
+                  "logprob": -3.6416
+                },
+                {
+                  "id": 309,
+                  "logprob": -3.8081
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "entropy": 5.6879,
+              "kl_to_final": 0.3019,
+              "target_logprob": -6.6363,
+              "target_rank": 222,
+              "top": [
+                {
+                  "id": 480,
+                  "logprob": -3.5657
+                },
+                {
+                  "id": 285,
+                  "logprob": -3.7005
+                },
+                {
+                  "id": 219,
+                  "logprob": -3.9456
+                }
+              ]
+            },
+            {
+              "entropy": 5.6367,
+              "kl_to_final": 0.3757,
+              "target_logprob": -7.835,
+              "target_rank": 419,
+              "top": [
+                {
+                  "id": 480,
+                  "logprob": -3.5333
+                },
+                {
+                  "id": 132,
+                  "logprob": -3.7972
+                },
+                {
+                  "id": 468,
+                  "logprob": -3.9021
+                }
+              ]
+            },
+            {
+              "entropy": 5.8543,
+              "kl_to_final": 0.6793,
+              "target_logprob": -7.426,
+              "target_rank": 406,
+              "top": [
+                {
+                  "id": 1,
+                  "logprob": -4.4776
+                },
+                {
+                  "id": 292,
+                  "logprob": -4.5158
+                },
+                {
+                  "id": 291,
+                  "logprob": -4.586
+                }
+              ]
+            },
+            {
+              "entropy": 5.615,
+              "kl_to_final": 0.4191,
+              "target_logprob": -6.8003,
+              "target_rank": 252,
+              "top": [
+                {
+                  "id": 285,
+                  "logprob": -3.3836
+                },
+                {
+                  "id": 92,
+                  "logprob": -3.6796
+                },
+                {
+                  "id": 307,
+                  "logprob": -3.8298
+                }
+              ]
+            },
+            {
+              "entropy": 5.7407,
+              "kl_to_final": 0.5203,
+              "target_logprob": -6.9097,
+              "target_rank": 294,
+              "top": [
+                {
+                  "id": 314,
+                  "logprob": -3.7097
+                },
+                {
+                  "id": 259,
+                  "logprob": -3.9698
+                },
+                {
+                  "id": 433,
+                  "logprob": -4.0908
+                }
+              ]
+            },
+            {
+              "entropy": 5.7277,
+              "kl_to_final": 0.4936,
+              "target_logprob": -6.8816,
+              "target_rank": 277,
+              "top": [
+                {
+                  "id": 7,
+                  "logprob": -3.8774
+                },
+                {
+                  "id": 126,
+                  "logprob": -4.1022
+                },
+                {
+                  "id": 477,
+                  "logprob": -4.1789
+                }
+              ]
+            },
+            {
+              "entropy": 5.8382,
+              "kl_to_final": 0.704,
+              "target_logprob": -5.6947,
+              "target_rank": 73,
+              "top": [
+                {
+                  "id": 7,
+                  "logprob": -4.1549
+                },
+                {
+                  "id": 484,
+                  "logprob": -4.2442
+                },
+                {
+                  "id": 255,
+                  "logprob": -4.2701
+                }
+              ]
+            },
+            {
+              "entropy": 5.8449,
+              "kl_to_final": 0.4676,
+              "target_logprob": -4.9145,
+              "target_rank": 15,
+              "top": [
+                {
+                  "id": 440,
+                  "logprob": -4.123
+                },
+                {
+                  "id": 7,
+                  "logprob": -4.1382
+                },
+                {
+                  "id": 286,
+                  "logprob": -4.1814
+                }
+              ]
+            },
+            {
+              "entropy": 5.7596,
+              "kl_to_final": 0.4074,
+              "target_logprob": -6.6405,
+              "target_rank": 243,
+              "top": [
+                {
+                  "id": 433,
+                  "logprob": -3.6526
+                },
+                {
+                  "id": 314,
+                  "logprob": -4.0007
+                },
+                {
+                  "id": 123,
+                  "logprob": -4.1239
+                }
+              ]
+            },
+            {
+              "entropy": 5.6828,
+              "kl_to_final": 0.4555,
+              "target_logprob": -5.7683,
+              "target_rank": 78,
+              "top": [
+                {
+                  "id": 259,
+                  "logprob": -3.2579
+                },
+                {
+                  "id": 150,
+                  "logprob": -3.6241
+                },
+                {
+                  "id": 314,
+                  "logprob": -3.8641
+                }
+              ]
+            },
+            {
+              "entropy": 5.8221,
+              "kl_to_final": 0.4457,
+              "target_logprob": -7.4149,
+              "target_rank": 413,
+              "top": [
+                {
+                  "id": 506,
+                  "logprob": -4.0278
+                },
+                {
+                  "id": 150,
+                  "logprob": -4.0813
+                },
+                {
+                  "id": 214,
+                  "logprob": -4.2597
+                }
+              ]
+            },
+            {
+              "entropy": 5.7279,
+              "kl_to_final": 0.7032,
+              "target_logprob": -6.2204,
+              "target_rank": 154,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.4332
+                },
+                {
+                  "id": 140,
+                  "logprob": -4.0712
+                },
+                {
+                  "id": 226,
+                  "logprob": -4.1059
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "entropy": 5.6828,
+              "kl_to_final": 0.1844,
+              "target_logprob": -6.3166,
+              "target_rank": 167,
+              "top": [
+                {
+                  "id": 285,
+                  "logprob": -3.7754
+                },
+                {
+                  "id": 449,
+                  "logprob": -3.9712
+                },
+                {
+                  "id": 480,
+                  "logprob": -4.0155
+                }
+              ]
+            },
+            {
+              "entropy": 5.6829,
+              "kl_to_final": 0.2047,
+              "target_logprob": -7.4649,
+              "target_rank": 380,
+              "top": [
+                {
+                  "id": 328,
+                  "logprob": -3.6755
+                },
+                {
+                  "id": 449,
+                  "logprob": -4.0064
+                },
+                {
+                  "id": 25,
+                  "logprob": -4.0319
+                }
+              ]
+            },
+            {
+              "entropy": 5.825,
+              "kl_to_final": 0.3764,
+              "target_logprob": -7.4085,
+              "target_rank": 399,
+              "top": [
+                {
+                  "id": 274,
+                  "logprob": -3.9561
+                },
+                {
+                  "id": 327,
+                  "logprob": -4.1946
+                },
+                {
+                  "id": 74,
+                  "logprob": -4.2635
+                }
+              ]
+            },
+            {
+              "entropy": 5.406,
+              "kl_to_final": 0.4369,
+              "target_logprob": -5.618,
+              "target_rank": 60,
+              "top": [
+                {
+                  "id": 285,
+                  "logprob": -2.6497
+                },
+                {
+                  "id": 92,
+                  "logprob": -3.0597
+                },
+                {
+                  "id": 128,
+                  "logprob": -3.2541
+                }
+              ]
+            },
+            {
+              "entropy": 5.583,
+              "kl_to_final": 0.3533,
+              "target_logprob": -8.1449,
+              "target_rank": 458,
+              "top": [
+                {
+                  "id": 314,
+                  "logprob": -2.6047
+                },
+                {
+                  "id": 123,
+                  "logprob": -3.9677
+                },
+                {
+                  "id": 132,
+                  "logprob": -4.0323
+                }
+              ]
+            },
+            {
+              "entropy": 5.8037,
+              "kl_to_final": 0.3046,
+              "target_logprob": -7.8053,
+              "target_rank": 455,
+              "top": [
+                {
+                  "id": 134,
+                  "logprob": -3.966
+                },
+                {
+                  "id": 150,
+                  "logprob": -4.2313
+                },
+                {
+                  "id": 283,
+                  "logprob": -4.2939
+                }
+              ]
+            },
+            {
+              "entropy": 5.793,
+              "kl_to_final": 0.2464,
+              "target_logprob": -4.8252,
+              "target_rank": 11,
+              "top": [
+                {
+                  "id": 7,
+                  "logprob": -3.6747
+                },
+                {
+                  "id": 503,
+                  "logprob": -4.0441
+                },
+                {
+                  "id": 431,
+                  "logprob": -4.4553
+                }
+              ]
+            },
+            {
+              "entropy": 5.8411,
+              "kl_to_final": 0.242,
+              "target_logprob": -6.0995,
+              "target_rank": 143,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -4.0127
+                },
+                {
+                  "id": 286,
+                  "logprob": -4.3887
+                },
+                {
+                  "id": 336,
+                  "logprob": -4.4129
+                }
+              ]
+            },
+            {
+              "entropy": 5.8006,
+              "kl_to_final": 0.2288,
+              "target_logprob": -7.1695,
+              "target_rank": 346,
+              "top": [
+                {
+                  "id": 197,
+                  "logprob": -3.9874
+                },
+                {
+                  "id": 460,
+                  "logprob": -4.5555
+                },
+                {
+                  "id": 314,
+                  "logprob": -4.5655
+                }
+              ]
+            },
+            {
+              "entropy": 5.7044,
+              "kl_to_final": 0.3069,
+              "target_logprob": -4.8,
+              "target_rank": 17,
+              "top": [
+                {
+                  "id": 314,
+                  "logprob": -3.693
+                },
+                {
+                  "id": 433,
+                  "logprob": -4.088
+                },
+                {
+                  "id": 274,
+                  "logprob": -4.1435
+                }
+              ]
+            },
+            {
+              "entropy": 5.7347,
+              "kl_to_final": 0.2784,
+              "target_logprob": -7.5501,
+              "target_rank": 411,
+              "top": [
+                {
+                  "id": 506,
+                  "logprob": -3.0208
+                },
+                {
+                  "id": 90,
+                  "logprob": -3.9093
+                },
+                {
+                  "id": 150,
+                  "logprob": -4.3494
+                }
+              ]
+            },
+            {
+              "entropy": 5.6249,
+              "kl_to_final": 0.3609,
+              "target_logprob": -4.4841,
+              "target_rank": 12,
+              "top": [
+                {
+                  "id": 497,
+                  "logprob": -3.782
+                },
+                {
+                  "id": 286,
+                  "logprob": -3.8885
+                },
+                {
+                  "id": 35,
+                  "logprob": -4.0666
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "entropy": 5.6828,
+              "kl_to_final": 0.123,
+              "target_logprob": -6.1418,
+              "target_rank": 138,
+              "top": [
+                {
+                  "id": 359,
+                  "logprob": -3.7254
+                },
+                {
+                  "id": 449,
+                  "logprob": -3.7647
+                },
+                {
+                  "id": 264,
+                  "logprob": -4.3946
+                }
+              ]
+            },
+            {
+              "entropy": 5.6375,
+              "kl_to_final": 0.1481,
+              "target_logprob": -7.9477,
+              "target_rank": 438,
+              "top": [
+                {
+                  "id": 328,
+                  "logprob": -3.7209
+                },
+                {
+                  "id": 123,
+                  "logprob": -3.9708
+                },
+                {
+                  "id": 468,
+                  "logprob": -4.0744
+                }
+              ]
+            },
+            {
+              "entropy": 5.7999,
+              "kl_to_final": 0.2962,
+              "target_logprob": -6.6912,
+              "target_rank": 250,
+              "top": [
+                {
+                  "id": 274,
+                  "logprob": -3.4796
+                },
+                {
+                  "id": 74,
+                  "logprob": -4.2405
+                },
+                {
+                  "id": 264,
+                  "logprob": -4.2584
+                }
+              ]
+            },
+            {
+              "entropy": 5.5816,
+              "kl_to_final": 0.2907,
+              "target_logprob": -6.3031,
+              "target_rank": 156,
+              "top": [
+                {
+                  "id": 285,
+                  "logprob": -3.1776
+                },
+                {
+                  "id": 92,
+                  "logprob": -3.4677
+                },
+                {
+                  "id": 128,
+                  "logprob": -3.6758
+                }
+              ]
+            },
+            {
+              "entropy": 5.6615,
+              "kl_to_final": 0.3174,
+              "target_logprob": -7.6241,
+              "target_rank": 400,
+              "top": [
+                {
+                  "id": 314,
+                  "logprob": -2.8967
+                },
+                {
+                  "id": 123,
+                  "logprob": -4.0115
+                },
+                {
+                  "id": 328,
+                  "logprob": -4.2391
+                }
+              ]
+            },
+            {
+              "entropy": 5.7953,
+              "kl_to_final": 0.2428,
+              "target_logprob": -7.3763,
+              "target_rank": 396,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -4.064
+                },
+                {
+                  "id": 477,
+                  "logprob": -4.2137
+                },
+                {
+                  "id": 465,
+                  "logprob": -4.2191
+                }
+              ]
+            },
+            {
+              "entropy": 5.7623,
+              "kl_to_final": 0.2012,
+              "target_logprob": -4.606,
+              "target_rank": 8,
+              "top": [
+                {
+                  "id": 7,
+                  "logprob": -3.6771
+                },
+                {
+                  "id": 465,
+                  "logprob": -3.8557
+                },
+                {
+                  "id": 237,
+                  "logprob": -4.1734
+                }
+              ]
+            },
+            {
+              "entropy": 5.836,
+              "kl_to_final": 0.1947,
+              "target_logprob": -6.1455,
+              "target_rank": 153,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.845
+                },
+                {
+                  "id": 336,
+                  "logprob": -4.1121
+                },
+                {
+                  "id": 332,
+                  "logprob": -4.4562
+                }
+              ]
+            },
+            {
+              "entropy": 5.795,
+              "kl_to_final": 0.2069,
+              "target_logprob": -7.2601,
+              "target_rank": 359,
+              "top": [
+                {
+                  "id": 460,
+                  "logprob": -4.2157
+                },
+                {
+                  "id": 497,
+                  "logprob": -4.2216
+                },
+                {
+                  "id": 274,
+                  "logprob": -4.347
+                }
+              ]
+            },
+            {
+              "entropy": 5.7222,
+              "kl_to_final": 0.2653,
+              "target_logprob": -5.0908,
+              "target_rank": 29,
+              "top": [
+                {
+                  "id": 314,
+                  "logprob": -3.9123
+                },
+                {
+                  "id": 274,
+                  "logprob": -3.9284
+                },
+                {
+                  "id": 150,
+                  "logprob": -4.1126
+                }
+              ]
+            },
+            {
+              "entropy": 5.7723,
+              "kl_to_final": 0.2538,
+              "target_logprob": -7.6165,
+              "target_rank": 426,
+              "top": [
+                {
+                  "id": 506,
+                  "logprob": -3.2431
+                },
+                {
+                  "id": 90,
+                  "logprob": -3.8832
+                },
+                {
+                  "id": 150,
+                  "logprob": -3.923
+                }
+              ]
+            },
+            {
+              "entropy": 5.6239,
+              "kl_to_final": 0.3259,
+              "target_logprob": -4.3895,
+              "target_rank": 8,
+              "top": [
+                {
+                  "id": 497,
+                  "logprob": -3.5722
+                },
+                {
+                  "id": 140,
+                  "logprob": -3.9499
+                },
+                {
+                  "id": 286,
+                  "logprob": -4.0721
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "entropy": 5.6741,
+              "kl_to_final": 0.088,
+              "target_logprob": -7.0628,
+              "target_rank": 294,
+              "top": [
+                {
+                  "id": 371,
+                  "logprob": -3.9257
+                },
+                {
+                  "id": 23,
+                  "logprob": -3.9588
+                },
+                {
+                  "id": 449,
+                  "logprob": -3.9912
+                }
+              ]
+            },
+            {
+              "entropy": 5.6794,
+              "kl_to_final": 0.1473,
+              "target_logprob": -7.8565,
+              "target_rank": 430,
+              "top": [
+                {
+                  "id": 235,
+                  "logprob": -3.9752
+                },
+                {
+                  "id": 358,
+                  "logprob": -4.0574
+                },
+                {
+                  "id": 123,
+                  "logprob": -4.0816
+                }
+              ]
+            },
+            {
+              "entropy": 5.8555,
+              "kl_to_final": 0.2201,
+              "target_logprob": -6.068,
+              "target_rank": 144,
+              "top": [
+                {
+                  "id": 274,
+                  "logprob": -3.9307
+                },
+                {
+                  "id": 254,
+                  "logprob": -4.2653
+                },
+                {
+                  "id": 498,
+                  "logprob": -4.4203
+                }
+              ]
+            },
+            {
+              "entropy": 5.643,
+              "kl_to_final": 0.1946,
+              "target_logprob": -6.6687,
+              "target_rank": 217,
+              "top": [
+                {
+                  "id": 51,
+                  "logprob": -3.5757
+                },
+                {
+                  "id": 92,
+                  "logprob": -4.0172
+                },
+                {
+                  "id": 307,
+                  "logprob": -4.0903
+                }
+              ]
+            },
+            {
+              "entropy": 5.7435,
+              "kl_to_final": 0.1721,
+              "target_logprob": -6.8324,
+              "target_rank": 278,
+              "top": [
+                {
+                  "id": 314,
+                  "logprob": -3.3905
+                },
+                {
+                  "id": 123,
+                  "logprob": -3.7266
+                },
+                {
+                  "id": 19,
+                  "logprob": -4.0586
+                }
+              ]
+            },
+            {
+              "entropy": 5.7995,
+              "kl_to_final": 0.2276,
+              "target_logprob": -7.4418,
+              "target_rank": 397,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.9846
+                },
+                {
+                  "id": 95,
+                  "logprob": -4.3138
+                },
+                {
+                  "id": 149,
+                  "logprob": -4.4674
+                }
+              ]
+            },
+            {
+              "entropy": 5.7625,
+              "kl_to_final": 0.1064,
+              "target_logprob": -4.7722,
+              "target_rank": 14,
+              "top": [
+                {
+                  "id": 49,
+                  "logprob": -3.8989
+                },
+                {
+                  "id": 465,
+                  "logprob": -3.9903
+                },
+                {
+                  "id": 237,
+                  "logprob": -4.1437
+                }
+              ]
+            },
+            {
+              "entropy": 5.8194,
+              "kl_to_final": 0.1126,
+              "target_logprob": -6.6165,
+              "target_rank": 252,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.6329
+                },
+                {
+                  "id": 465,
+                  "logprob": -4.0087
+                },
+                {
+                  "id": 336,
+                  "logprob": -4.152
+                }
+              ]
+            },
+            {
+              "entropy": 5.8165,
+              "kl_to_final": 0.1012,
+              "target_logprob": -7.1678,
+              "target_rank": 358,
+              "top": [
+                {
+                  "id": 51,
+                  "logprob": -4.2586
+                },
+                {
+                  "id": 497,
+                  "logprob": -4.2722
+                },
+                {
+                  "id": 123,
+                  "logprob": -4.3268
+                }
+              ]
+            },
+            {
+              "entropy": 5.8077,
+              "kl_to_final": 0.1306,
+              "target_logprob": -4.7033,
+              "target_rank": 7,
+              "top": [
+                {
+                  "id": 123,
+                  "logprob": -3.6328
+                },
+                {
+                  "id": 314,
+                  "logprob": -4.4333
+                },
+                {
+                  "id": 307,
+                  "logprob": -4.5492
+                }
+              ]
+            },
+            {
+              "entropy": 5.6598,
+              "kl_to_final": 0.1672,
+              "target_logprob": -7.7768,
+              "target_rank": 439,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.3403
+                },
+                {
+                  "id": 506,
+                  "logprob": -3.5504
+                },
+                {
+                  "id": 384,
+                  "logprob": -3.6929
+                }
+              ]
+            },
+            {
+              "entropy": 5.7045,
+              "kl_to_final": 0.1163,
+              "target_logprob": -4.162,
+              "target_rank": 3,
+              "top": [
+                {
+                  "id": 497,
+                  "logprob": -4.0215
+                },
+                {
+                  "id": 90,
+                  "logprob": -4.1278
+                },
+                {
+                  "id": 35,
+                  "logprob": -4.1485
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "entropy": 5.6681,
+              "kl_to_final": 0.0722,
+              "target_logprob": -7.0578,
+              "target_rank": 302,
+              "top": [
+                {
+                  "id": 264,
+                  "logprob": -3.4079
+                },
+                {
+                  "id": 449,
+                  "logprob": -3.9206
+                },
+                {
+                  "id": 480,
+                  "logprob": -4.214
+                }
+              ]
+            },
+            {
+              "entropy": 5.6617,
+              "kl_to_final": 0.1241,
+              "target_logprob": -7.7441,
+              "target_rank": 412,
+              "top": [
+                {
+                  "id": 235,
+                  "logprob": -3.8091
+                },
+                {
+                  "id": 150,
+                  "logprob": -4.0566
+                },
+                {
+                  "id": 358,
+                  "logprob": -4.1379
+                }
+              ]
+            },
+            {
+              "entropy": 5.8343,
+              "kl_to_final": 0.1774,
+              "target_logprob": -6.2133,
+              "target_rank": 162,
+              "top": [
+                {
+                  "id": 274,
+                  "logprob": -3.6524
+                },
+                {
+                  "id": 498,
+                  "logprob": -4.0473
+                },
+                {
+                  "id": 254,
+                  "logprob": -4.3019
+                }
+              ]
+            },
+            {
+              "entropy": 5.6573,
+              "kl_to_final": 0.1717,
+              "target_logprob": -6.322,
+              "target_rank": 162,
+              "top": [
+                {
+                  "id": 51,
+                  "logprob": -3.8595
+                },
+                {
+                  "id": 24,
+                  "logprob": -4.0363
+                },
+                {
+                  "id": 92,
+                  "logprob": -4.1533
+                }
+              ]
+            },
+            {
+              "entropy": 5.7464,
+              "kl_to_final": 0.1525,
+              "target_logprob": -6.527,
+              "target_rank": 215,
+              "top": [
+                {
+                  "id": 314,
+                  "logprob": -3.6006
+                },
+                {
+                  "id": 19,
+                  "logprob": -3.7596
+                },
+                {
+                  "id": 123,
+                  "logprob": -3.9136
+                }
+              ]
+            },
+            {
+              "entropy": 5.7702,
+              "kl_to_final": 0.2269,
+              "target_logprob": -7.3319,
+              "target_rank": 375,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.693
+                },
+                {
+                  "id": 95,
+                  "logprob": -4.2879
+                },
+                {
+                  "id": 164,
+                  "logprob": -4.2907
+                }
+              ]
+            },
+            {
+              "entropy": 5.7699,
+              "kl_to_final": 0.0936,
+              "target_logprob": -4.6779,
+              "target_rank": 10,
+              "top": [
+                {
+                  "id": 465,
+                  "logprob": -3.8351
+                },
+                {
+                  "id": 237,
+                  "logprob": -4.1464
+                },
+                {
+                  "id": 49,
+                  "logprob": -4.1692
+                }
+              ]
+            },
+            {
+              "entropy": 5.7994,
+              "kl_to_final": 0.114,
+              "target_logprob": -6.9124,
+              "target_rank": 319,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.4865
+                },
+                {
+                  "id": 465,
+                  "logprob": -3.9587
+                },
+                {
+                  "id": 336,
+                  "logprob": -4.0089
+                }
+              ]
+            },
+            {
+              "entropy": 5.8155,
+              "kl_to_final": 0.102,
+              "target_logprob": -7.1477,
+              "target_rank": 355,
+              "top": [
+                {
+                  "id": 497,
+                  "logprob": -4.1274
+                },
+                {
+                  "id": 51,
+                  "logprob": -4.2137
+                },
+                {
+                  "id": 123,
+                  "logprob": -4.4609
+                }
+              ]
+            },
+            {
+              "entropy": 5.8103,
+              "kl_to_final": 0.1327,
+              "target_logprob": -4.6179,
+              "target_rank": 4,
+              "top": [
+                {
+                  "id": 123,
+                  "logprob": -3.7611
+                },
+                {
+                  "id": 314,
+                  "logprob": -4.4331
+                },
+                {
+                  "id": 150,
+                  "logprob": -4.5354
+                }
+              ]
+            },
+            {
+              "entropy": 5.6574,
+              "kl_to_final": 0.1675,
+              "target_logprob": -7.8738,
+              "target_rank": 448,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.2546
+                },
+                {
+                  "id": 506,
+                  "logprob": -3.6049
+                },
+                {
+                  "id": 384,
+                  "logprob": -3.7403
+                }
+              ]
+            },
+            {
+              "entropy": 5.7055,
+              "kl_to_final": 0.1261,
+              "target_logprob": -4.1951,
+              "target_rank": 4,
+              "top": [
+                {
+                  "id": 90,
+                  "logprob": -4.0125
+                },
+                {
+                  "id": 35,
+                  "logprob": -4.0358
+                },
+                {
+                  "id": 497,
+                  "logprob": -4.1139
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "entropy": 5.6806,
+              "kl_to_final": 0.0,
+              "target_logprob": -7.3355,
+              "target_rank": 346,
+              "top": [
+                {
+                  "id": 480,
+                  "logprob": -3.6983
+                },
+                {
+                  "id": 23,
+                  "logprob": -3.7956
+                },
+                {
+                  "id": 264,
+                  "logprob": -3.8632
+                }
+              ]
+            },
+            {
+              "entropy": 5.7178,
+              "kl_to_final": 0.0,
+              "target_logprob": -7.7345,
+              "target_rank": 421,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.8272
+                },
+                {
+                  "id": 104,
+                  "logprob": -4.0846
+                },
+                {
+                  "id": 358,
+                  "logprob": -4.2023
+                }
+              ]
+            },
+            {
+              "entropy": 5.7195,
+              "kl_to_final": 0.0,
+              "target_logprob": -5.8423,
+              "target_rank": 95,
+              "top": [
+                {
+                  "id": 274,
+                  "logprob": -2.8505
+                },
+                {
+                  "id": 52,
+                  "logprob": -3.9607
+                },
+                {
+                  "id": 150,
+                  "logprob": -4.6085
+                }
+              ]
+            },
+            {
+              "entropy": 5.6937,
+              "kl_to_final": 0.0,
+              "target_logprob": -6.2243,
+              "target_rank": 144,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.6132
+                },
+                {
+                  "id": 307,
+                  "logprob": -3.6665
+                },
+                {
+                  "id": 258,
+                  "logprob": -4.1779
+                }
+              ]
+            },
+            {
+              "entropy": 5.6759,
+              "kl_to_final": 0.0,
+              "target_logprob": -6.7453,
+              "target_rank": 253,
+              "top": [
+                {
+                  "id": 150,
+                  "logprob": -3.2558
+                },
+                {
+                  "id": 314,
+                  "logprob": -3.5884
+                },
+                {
+                  "id": 123,
+                  "logprob": -4.0577
+                }
+              ]
+            },
+            {
+              "entropy": 5.812,
+              "kl_to_final": 0.0,
+              "target_logprob": -7.7987,
+              "target_rank": 456,
+              "top": [
+                {
+                  "id": 477,
+                  "logprob": -4.1202
+                },
+                {
+                  "id": 465,
+                  "logprob": -4.2674
+                },
+                {
+                  "id": 350,
+                  "logprob": -4.2976
+                }
+              ]
+            },
+            {
+              "entropy": 5.7396,
+              "kl_to_final": 0.0,
+              "target_logprob": -4.8177,
+              "target_rank": 15,
+              "top": [
+                {
+                  "id": 465,
+                  "logprob": -3.6648
+                },
+                {
+                  "id": 119,
+                  "logprob": -4.1704
+                },
+                {
+                  "id": 294,
+                  "logprob": -4.1853
+                }
+              ]
+            },
+            {
+              "entropy": 5.7815,
+              "kl_to_final": 0.0,
+              "target_logprob": -7.0274,
+              "target_rank": 321,
+              "top": [
+                {
+                  "id": 387,
+                  "logprob": -3.9176
+                },
+                {
+                  "id": 150,
+                  "logprob": -4.1278
+                },
+                {
+                  "id": 465,
+                  "logprob": -4.1612
+                }
+              ]
+            },
+            {
+              "entropy": 5.7699,
+              "kl_to_final": 0.0,
+              "target_logprob": -6.9718,
+              "target_rank": 316,
+              "top": [
+                {
+                  "id": 478,
+                  "logprob": -4.0656
+                },
+                {
+                  "id": 219,
+                  "logprob": -4.0999
+                },
+                {
+                  "id": 123,
+                  "logprob": -4.1697
+                }
+              ]
+            },
+            {
+              "entropy": 5.7256,
+              "kl_to_final": 0.0,
+              "target_logprob": -5.4287,
+              "target_rank": 47,
+              "top": [
+                {
+                  "id": 478,
+                  "logprob": -3.7033
+                },
+                {
+                  "id": 274,
+                  "logprob": -3.8538
+                },
+                {
+                  "id": 123,
+                  "logprob": -4.0537
+                }
+              ]
+            },
+            {
+              "entropy": 5.7137,
+              "kl_to_final": 0.0,
+              "target_logprob": -7.1909,
+              "target_rank": 344,
+              "top": [
+                {
+                  "id": 432,
+                  "logprob": -3.5038
+                },
+                {
+                  "id": 384,
+                  "logprob": -3.9599
+                },
+                {
+                  "id": 350,
+                  "logprob": -4.1194
+                }
+              ]
+            },
+            {
+              "entropy": 5.7285,
+              "kl_to_final": 0.0,
+              "target_logprob": -3.6251,
+              "target_rank": 0,
+              "top": [
+                {
+                  "id": 274,
+                  "logprob": -3.6251
+                },
+                {
+                  "id": 432,
+                  "logprob": -4.1833
+                },
+                {
+                  "id": 350,
+                  "logprob": -4.2444
+                }
+              ]
+            }
+          ]
+        ],
+        "depth": [
+          "embed",
+          "resid_mid.0",
+          "resid_post.0",
+          "resid_mid.1",
+          "resid_post.1",
+          "resid_mid.2",
+          "resid_post.2",
+          "resid_mid.3",
+          "resid_post.3"
+        ],
+        "exact": true,
+        "model_id": "tiny-dense",
+        "positions": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ],
+        "quant": {
+          "act_bf8": false,
+          "anchor_shared": false,
+          "attn": false,
+          "emb": false,
+          "ffn": false,
+          "kv_int8": false,
+          "router": false
+        },
+        "quant_label": "FP32",
+        "schema": "lain-eval/trace-lens/v1",
+        "sites": [
+          "embed",
+          "resid_mid.0",
+          "resid_post.0",
+          "resid_mid.1",
+          "resid_post.1",
+          "resid_mid.2",
+          "resid_post.2",
+          "resid_mid.3",
+          "resid_post.3"
+        ],
+        "summary": {
+          "first_layer_top1": [
+            3,
+            3,
+            1,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3
+          ]
+        },
+        "targets": [
+          355,
+          64,
+          119,
+          421,
+          303,
+          356,
+          308,
+          291,
+          347,
+          289,
+          457,
+          274
+        ],
+        "tokens": [
+          {
+            "id": 0
+          },
+          {
+            "id": 355
+          },
+          {
+            "id": 64
+          },
+          {
+            "id": 119
+          },
+          {
+            "id": 421
+          },
+          {
+            "id": 303
+          },
+          {
+            "id": 356
+          },
+          {
+            "id": 308
+          },
+          {
+            "id": 291
+          },
+          {
+            "id": 347
+          },
+          {
+            "id": 289
+          },
+          {
+            "id": 457
+          }
+        ],
+        "top_k": null
+      },
+      "schema": "lain-eval/trace_lens/v1",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "result_schema": "lain-eval/trace-lens/v1",
+    "schema": "lain-eval/result_view/v1",
+    "sections": [
+      {
+        "cells": [
+          [
+            {
+              "detail": [
+                "KL to the final layer 1.2238   entropy 4.3721   target logprob -6.7390  rank 172",
+                "<|bos|> -1.05   wake? -4.05   ? -4.08"
+              ],
+              "num": "-6.7390",
+              "text": "<|bos|>",
+              "v": -6.739
+            },
+            {
+              "detail": [
+                "KL to the final layer 2.3843   entropy 2.1112   target logprob -7.0434  rank 78",
+                "The -0.31   � -3.99   � -5.77"
+              ],
+              "num": "-7.0434",
+              "text": "The",
+              "v": -7.0434
+            },
+            {
+              "detail": [
+                "KL to the final layer 1.5159   entropy 3.6858   target logprob -9.4253  rank 505",
+                "· -0.73   essor -4.11   um -4.63"
+              ],
+              "num": "-9.4253",
+              "text": "·",
+              "v": -9.4253
+            },
+            {
+              "detail": [
+                "KL to the final layer 2.3595   entropy 2.1764   target logprob -7.8688  rank 229",
+                "W -0.33   ·pro -4.97   way -5.15"
+              ],
+              "num": "-7.8688",
+              "text": "W",
+              "v": -7.8688
+            },
+            {
+              "detail": [
+                "KL to the final layer 2.1451   entropy 2.0467   target logprob -8.3984  rank 312",
+                "ired -0.30   � -5.24   � -5.31"
+              ],
+              "num": "-8.3984",
+              "text": "ired",
+              "v": -8.3984
+            },
+            {
+              "detail": [
+                "KL to the final layer 3.4588   entropy 0.6925   target logprob -10.7357  rank 476",
+                "·is -0.08   6 -5.45   ? -6.52"
+              ],
+              "num": "-10.7357",
+              "text": "·is",
+              "v": -10.7357
+            },
+            {
+              "detail": [
+                "KL to the final layer 2.6226   entropy 1.5849   target logprob -7.7272  rank 118",
+                "·not -0.22   ·memory -5.15   ·in -5.64"
+              ],
+              "num": "-7.7272",
+              "text": "·not",
+              "v": -7.7272
+            },
+            {
+              "detail": [
+                "KL to the final layer 3.0587   entropy 0.9450   target logprob -11.5658  rank 509",
+                "·me -0.11   ] -5.62   zed -6.24"
+              ],
+              "num": "-11.5658",
+              "text": "·me",
+              "v": -11.5658
+            },
+            {
+              "detail": [
+                "KL to the final layer 3.3092   entropy 0.9047   target logprob -9.9047  rank 397",
+                "re -0.11   ic -6.46   ·d -6.46"
+              ],
+              "num": "-9.9047",
+              "text": "re",
+              "v": -9.9047
+            },
+            {
+              "detail": [
+                "KL to the final layer 2.3739   entropy 2.1392   target logprob -7.5274  rank 167",
+                "ly -0.31   ; -5.01   ights -5.46"
+              ],
+              "num": "-7.5274",
+              "text": "ly",
+              "v": -7.5274
+            },
+            {
+              "detail": [
+                "KL to the final layer 2.0237   entropy 2.1569   target logprob -8.8536  rank 392",
+                "·a -0.33   ? -4.10   ro -5.00"
+              ],
+              "num": "-8.8536",
+              "text": "·a",
+              "v": -8.8536
+            },
+            {
+              "detail": [
+                "KL to the final layer 2.4459   entropy 1.9251   target logprob -8.7510  rank 364",
+                "·network -0.28   H -3.94   � -5.34"
+              ],
+              "num": "-8.7510",
+              "text": "·network",
+              "v": -8.751
+            }
+          ],
+          [
+            {
+              "detail": [
+                "KL to the final layer 0.7055   entropy 5.8700   target logprob -6.8910  rank 322",
+                "� -4.27   � -4.32   ·what -4.37"
+              ],
+              "num": "-6.8910",
+              "text": "�",
+              "v": -6.891
+            },
+            {
+              "detail": [
+                "KL to the final layer 1.0994   entropy 5.6850   target logprob -6.6852  rank 234",
+                "� -3.42   � -3.50   ·small -3.92"
+              ],
+              "num": "-6.6852",
+              "text": "�",
+              "v": -6.6852
+            },
+            {
+              "detail": [
+                "KL to the final layer 1.0036   entropy 5.6885   target logprob -6.5981  rank 224",
+                "ow -3.57   R -3.81   in -3.92"
+              ],
+              "num": "-6.5981",
+              "text": "ow",
+              "v": -6.5981
+            },
+            {
+              "detail": [
+                "KL to the final layer 1.2843   entropy 5.6902   target logprob -6.2531  rank 142",
+                "|B: -3.56   ·small -3.88   \u001c -4.07"
+              ],
+              "num": "-6.2531",
+              "text": "|B:",
+              "v": -6.2531
+            },
+            {
+              "detail": [
+                "KL to the final layer 1.1023   entropy 5.7723   target logprob -8.2256  rank 479",
+                "� -3.90   ·small -4.03   � -4.08"
+              ],
+              "num": "-8.2256",
+              "text": "�",
+              "v": -8.2256
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.8462   entropy 5.6503   target logprob -7.9912  rank 453",
+                "? -3.20   \u001c -3.79   memb -3.83"
+              ],
+              "num": "-7.9912",
+              "text": "?",
+              "v": -7.9912
+            },
+            {
+              "detail": [
+                "KL to the final layer 1.2648   entropy 5.5992   target logprob -8.6081  rank 486",
+                "minal -2.96   ow -3.53   ·i -3.69"
+              ],
+              "num": "-8.6081",
+              "text": "minal",
+              "v": -8.6081
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.9959   entropy 5.7650   target logprob -5.7990  rank 86",
+                "� -4.17   ynamic -4.22   ustered -4.34"
+              ],
+              "num": "-5.7990",
+              "text": "�",
+              "v": -5.799
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.9719   entropy 5.7707   target logprob -5.7852  rank 88",
+                "erminal -3.73   puter -3.98   wait -4.31"
+              ],
+              "num": "-5.7852",
+              "text": "erminal",
+              "v": -5.7852
+            },
+            {
+              "detail": [
+                "KL to the final layer 1.2003   entropy 5.7174   target logprob -6.2340  rank 158",
+                "ly -3.57   # -3.84   \r -4.15"
+              ],
+              "num": "-6.2340",
+              "text": "ly",
+              "v": -6.234
+            },
+            {
+              "detail": [
+                "KL to the final layer 1.0864   entropy 5.5962   target logprob -7.7199  rank 396",
+                "ustered -3.43   ? -3.55   � -4.05"
+              ],
+              "num": "-7.7199",
+              "text": "ustered",
+              "v": -7.7199
+            },
+            {
+              "detail": [
+                "KL to the final layer 1.1299   entropy 5.6766   target logprob -8.7200  rank 494",
+                "ustered -3.65   minal -3.76   ·network -3.90"
+              ],
+              "num": "-8.7200",
+              "text": "ustered",
+              "v": -8.72
+            }
+          ],
+          [
+            {
+              "detail": [
+                "KL to the final layer 0.4108   entropy 5.8124   target logprob -6.6713  rank 254",
+                "� -4.12   � -4.26   ·of -4.43"
+              ],
+              "num": "-6.6713",
+              "text": "�",
+              "v": -6.6713
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.4205   entropy 5.7511   target logprob -7.1807  rank 362",
+                "v -3.60   d -3.72   yone -4.12"
+              ],
+              "num": "-7.1807",
+              "text": "v",
+              "v": -7.1807
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.7874   entropy 5.8250   target logprob -6.7060  rank 272",
+                "·i -4.13   wait, -4.34   ·m -4.45"
+              ],
+              "num": "-6.7060",
+              "text": "·i",
+              "v": -6.706
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.4573   entropy 5.6764   target logprob -6.8081  rank 273",
+                "� -3.47   ` -3.52   it -3.92"
+              ],
+              "num": "-6.8081",
+              "text": "�",
+              "v": -6.8081
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.6171   entropy 5.7309   target logprob -7.5953  rank 405",
+                "·small -3.74   ·of -4.10   ·so -4.13"
+              ],
+              "num": "-7.5953",
+              "text": "·small",
+              "v": -7.5953
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.5476   entropy 5.7442   target logprob -6.4473  rank 192",
+                "|B: -3.53   : -4.27   c -4.32"
+              ],
+              "num": "-6.4473",
+              "text": "|B:",
+              "v": -6.4473
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.7321   entropy 5.8049   target logprob -5.9085  rank 97",
+                "|B: -4.16   � -4.28   ow -4.31"
+              ],
+              "num": "-5.9085",
+              "text": "|B:",
+              "v": -5.9085
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.4579   entropy 5.8370   target logprob -4.2341  rank 2",
+                "|B: -4.09   ach -4.15   re -4.23"
+              ],
+              "num": "-4.2341",
+              "text": "|B:",
+              "v": -4.2341
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.4602   entropy 5.7716   target logprob -6.8705  rank 293",
+                "cessor -3.72   ·say -4.23   re -4.26"
+              ],
+              "num": "-6.8705",
+              "text": "cessor",
+              "v": -6.8705
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.5565   entropy 5.6678   target logprob -6.0378  rank 115",
+                "v -3.12   � -3.48   cessor -4.04"
+              ],
+              "num": "-6.0378",
+              "text": "v",
+              "v": -6.0378
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.4875   entropy 5.8184   target logprob -7.2850  rank 390",
+                "� -3.87   v -4.09   in -4.12"
+              ],
+              "num": "-7.2850",
+              "text": "�",
+              "v": -7.285
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.6786   entropy 5.7319   target logprob -6.2351  rank 152",
+                "v -3.30   minal -3.64   in -3.81"
+              ],
+              "num": "-6.2351",
+              "text": "v",
+              "v": -6.2351
+            }
+          ],
+          [
+            {
+              "detail": [
+                "KL to the final layer 0.3019   entropy 5.6879   target logprob -6.6363  rank 222",
+                "yone -3.57   � -3.70   � -3.95"
+              ],
+              "num": "-6.6363",
+              "text": "yone",
+              "v": -6.6363
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.3757   entropy 5.6367   target logprob -7.8350  rank 419",
+                "yone -3.53   d -3.80   ·bit -3.90"
+              ],
+              "num": "-7.8350",
+              "text": "yone",
+              "v": -7.835
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.6793   entropy 5.8543   target logprob -7.4260  rank 406",
+                "<|eos|> -4.48   ·i -4.52   re -4.59"
+              ],
+              "num": "-7.4260",
+              "text": "<|eos|>",
+              "v": -7.426
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.4191   entropy 5.6150   target logprob -6.8003  rank 252",
+                "� -3.38   < -3.68   it -3.83"
+              ],
+              "num": "-6.8003",
+              "text": "�",
+              "v": -6.8003
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.5203   entropy 5.7407   target logprob -6.9097  rank 294",
+                "·of -3.71   � -3.97   cessor -4.09"
+              ],
+              "num": "-6.9097",
+              "text": "·of",
+              "v": -6.9097
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.4936   entropy 5.7277   target logprob -6.8816  rank 277",
+                "|B: -3.88   ^ -4.10   zed -4.18"
+              ],
+              "num": "-6.8816",
+              "text": "|B:",
+              "v": -6.8816
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.7040   entropy 5.8382   target logprob -5.6947  rank 73",
+                "|B: -4.15   xpe -4.24   � -4.27"
+              ],
+              "num": "-5.6947",
+              "text": "|B:",
+              "v": -5.6947
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.4676   entropy 5.8449   target logprob -4.9145  rank 15",
+                "ach -4.12   |B: -4.14   � -4.18"
+              ],
+              "num": "-4.9145",
+              "text": "ach",
+              "v": -4.9145
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.4074   entropy 5.7596   target logprob -6.6405  rank 243",
+                "cessor -3.65   ·of -4.00   [ -4.12"
+              ],
+              "num": "-6.6405",
+              "text": "cessor",
+              "v": -6.6405
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.4555   entropy 5.6828   target logprob -5.7683  rank 78",
+                "� -3.26   v -3.62   ·of -3.86"
+              ],
+              "num": "-5.7683",
+              "text": "�",
+              "v": -5.7683
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.4457   entropy 5.8221   target logprob -7.4149  rank 413",
+                "unicat -4.03   v -4.08   � -4.26"
+              ],
+              "num": "-7.4149",
+              "text": "unicat",
+              "v": -7.4149
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.7032   entropy 5.7279   target logprob -6.2204  rank 154",
+                "v -3.43   l -4.07   � -4.11"
+              ],
+              "num": "-6.2204",
+              "text": "v",
+              "v": -6.2204
+            }
+          ],
+          [
+            {
+              "detail": [
+                "KL to the final layer 0.1844   entropy 5.6828   target logprob -6.3166  rank 167",
+                "� -3.78   ·say -3.97   yone -4.02"
+              ],
+              "num": "-6.3166",
+              "text": "�",
+              "v": -6.3166
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2047   entropy 5.6829   target logprob -7.4649  rank 380",
+                "ot -3.68   ·say -4.01   <|rsv2|> -4.03"
+              ],
+              "num": "-7.4649",
+              "text": "ot",
+              "v": -7.4649
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.3764   entropy 5.8250   target logprob -7.4085  rank 399",
+                "� -3.96   ow -4.19   * -4.26"
+              ],
+              "num": "-7.4085",
+              "text": "�",
+              "v": -7.4085
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.4369   entropy 5.4060   target logprob -5.6180  rank 60",
+                "� -2.65   < -3.06   ` -3.25"
+              ],
+              "num": "-5.6180",
+              "text": "�",
+              "v": -5.618
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.3533   entropy 5.5830   target logprob -8.1449  rank 458",
+                "·of -2.60   [ -3.97   d -4.03"
+              ],
+              "num": "-8.1449",
+              "text": "·of",
+              "v": -8.1449
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.3046   entropy 5.8037   target logprob -7.8053  rank 455",
+                "f -3.97   v -4.23   � -4.29"
+              ],
+              "num": "-7.8053",
+              "text": "f",
+              "v": -7.8053
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2464   entropy 5.7930   target logprob -4.8252  rank 11",
+                "|B: -3.67   ursor -4.04   ered -4.46"
+              ],
+              "num": "-4.8252",
+              "text": "|B:",
+              "v": -4.8252
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2420   entropy 5.8411   target logprob -6.0995  rank 143",
+                "v -4.01   � -4.39   ·m -4.41"
+              ],
+              "num": "-6.0995",
+              "text": "v",
+              "v": -6.0995
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2288   entropy 5.8006   target logprob -7.1695  rank 346",
+                "� -3.99   ·in -4.56   ·of -4.57"
+              ],
+              "num": "-7.1695",
+              "text": "�",
+              "v": -7.1695
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.3069   entropy 5.7044   target logprob -4.8000  rank 17",
+                "·of -3.69   cessor -4.09   � -4.14"
+              ],
+              "num": "-4.8000",
+              "text": "·of",
+              "v": -4.8
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2784   entropy 5.7347   target logprob -7.5501  rank 411",
+                "unicat -3.02   : -3.91   v -4.35"
+              ],
+              "num": "-7.5501",
+              "text": "unicat",
+              "v": -7.5501
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.3609   entropy 5.6249   target logprob -4.4841  rank 12",
+                "voic -3.78   � -3.89   \u0003 -4.07"
+              ],
+              "num": "-4.4841",
+              "text": "voic",
+              "v": -4.4841
+            }
+          ],
+          [
+            {
+              "detail": [
+                "KL to the final layer 0.1230   entropy 5.6828   target logprob -6.1418  rank 138",
+                "·as -3.73   ·say -3.76   � -4.39"
+              ],
+              "num": "-6.1418",
+              "text": "·as",
+              "v": -6.1418
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1481   entropy 5.6375   target logprob -7.9477  rank 438",
+                "ot -3.72   [ -3.97   ·bit -4.07"
+              ],
+              "num": "-7.9477",
+              "text": "ot",
+              "v": -7.9477
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2962   entropy 5.7999   target logprob -6.6912  rank 250",
+                "� -3.48   * -4.24   � -4.26"
+              ],
+              "num": "-6.6912",
+              "text": "�",
+              "v": -6.6912
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2907   entropy 5.5816   target logprob -6.3031  rank 156",
+                "� -3.18   < -3.47   ` -3.68"
+              ],
+              "num": "-6.3031",
+              "text": "�",
+              "v": -6.3031
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.3174   entropy 5.6615   target logprob -7.6241  rank 400",
+                "·of -2.90   [ -4.01   ot -4.24"
+              ],
+              "num": "-7.6241",
+              "text": "·of",
+              "v": -7.6241
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2428   entropy 5.7953   target logprob -7.3763  rank 396",
+                "v -4.06   zed -4.21   ·fast -4.22"
+              ],
+              "num": "-7.3763",
+              "text": "v",
+              "v": -7.3763
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2012   entropy 5.7623   target logprob -4.6060  rank 8",
+                "|B: -3.68   ·fast -3.86   � -4.17"
+              ],
+              "num": "-4.6060",
+              "text": "|B:",
+              "v": -4.606
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1947   entropy 5.8360   target logprob -6.1455  rank 153",
+                "v -3.85   ·m -4.11   al -4.46"
+              ],
+              "num": "-6.1455",
+              "text": "v",
+              "v": -6.1455
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2069   entropy 5.7950   target logprob -7.2601  rank 359",
+                "·in -4.22   voic -4.22   � -4.35"
+              ],
+              "num": "-7.2601",
+              "text": "·in",
+              "v": -7.2601
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2653   entropy 5.7222   target logprob -5.0908  rank 29",
+                "·of -3.91   � -3.93   v -4.11"
+              ],
+              "num": "-5.0908",
+              "text": "·of",
+              "v": -5.0908
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2538   entropy 5.7723   target logprob -7.6165  rank 426",
+                "unicat -3.24   : -3.88   v -3.92"
+              ],
+              "num": "-7.6165",
+              "text": "unicat",
+              "v": -7.6165
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.3259   entropy 5.6239   target logprob -4.3895  rank 8",
+                "voic -3.57   l -3.95   � -4.07"
+              ],
+              "num": "-4.3895",
+              "text": "voic",
+              "v": -4.3895
+            }
+          ],
+          [
+            {
+              "detail": [
+                "KL to the final layer 0.0880   entropy 5.6741   target logprob -7.0628  rank 294",
+                "ct -3.93   |E: -3.96   ·say -3.99"
+              ],
+              "num": "-7.0628",
+              "text": "ct",
+              "v": -7.0628
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1473   entropy 5.6794   target logprob -7.8565  rank 430",
+                "� -3.98   ·for -4.06   [ -4.08"
+              ],
+              "num": "-7.8565",
+              "text": "�",
+              "v": -7.8565
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2201   entropy 5.8555   target logprob -6.0680  rank 144",
+                "� -3.93   � -4.27   voices -4.42"
+              ],
+              "num": "-6.0680",
+              "text": "�",
+              "v": -6.068
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1946   entropy 5.6430   target logprob -6.6687  rank 217",
+                "\u0013 -3.58   < -4.02   it -4.09"
+              ],
+              "num": "-6.6687",
+              "text": "\u0013",
+              "v": -6.6687
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1721   entropy 5.7435   target logprob -6.8324  rank 278",
+                "·of -3.39   [ -3.73   <rel: -4.06"
+              ],
+              "num": "-6.8324",
+              "text": "·of",
+              "v": -6.8324
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2276   entropy 5.7995   target logprob -7.4418  rank 397",
+                "v -3.98   ? -4.31   u -4.47"
+              ],
+              "num": "-7.4418",
+              "text": "v",
+              "v": -7.4418
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1064   entropy 5.7625   target logprob -4.7722  rank 14",
+                "\u0011 -3.90   ·fast -3.99   � -4.14"
+              ],
+              "num": "-4.7722",
+              "text": "\u0011",
+              "v": -4.7722
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1126   entropy 5.8194   target logprob -6.6165  rank 252",
+                "v -3.63   ·fast -4.01   ·m -4.15"
+              ],
+              "num": "-6.6165",
+              "text": "v",
+              "v": -6.6165
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1012   entropy 5.8165   target logprob -7.1678  rank 358",
+                "\u0013 -4.26   voic -4.27   [ -4.33"
+              ],
+              "num": "-7.1678",
+              "text": "\u0013",
+              "v": -7.1678
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1306   entropy 5.8077   target logprob -4.7033  rank 7",
+                "[ -3.63   ·of -4.43   it -4.55"
+              ],
+              "num": "-4.7033",
+              "text": "[",
+              "v": -4.7033
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1672   entropy 5.6598   target logprob -7.7768  rank 439",
+                "v -3.34   unicat -3.55   ways -3.69"
+              ],
+              "num": "-7.7768",
+              "text": "v",
+              "v": -7.7768
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1163   entropy 5.7045   target logprob -4.1620  rank 3",
+                "voic -4.02   : -4.13   \u0003 -4.15"
+              ],
+              "num": "-4.1620",
+              "text": "voic",
+              "v": -4.162
+            }
+          ],
+          [
+            {
+              "detail": [
+                "KL to the final layer 0.0722   entropy 5.6681   target logprob -7.0578  rank 302",
+                "� -3.41   ·say -3.92   yone -4.21"
+              ],
+              "num": "-7.0578",
+              "text": "�",
+              "v": -7.0578
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1241   entropy 5.6617   target logprob -7.7441  rank 412",
+                "� -3.81   v -4.06   ·for -4.14"
+              ],
+              "num": "-7.7441",
+              "text": "�",
+              "v": -7.7441
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1774   entropy 5.8343   target logprob -6.2133  rank 162",
+                "� -3.65   voices -4.05   � -4.30"
+              ],
+              "num": "-6.2133",
+              "text": "�",
+              "v": -6.2133
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1717   entropy 5.6573   target logprob -6.3220  rank 162",
+                "\u0013 -3.86   <ep: -4.04   < -4.15"
+              ],
+              "num": "-6.3220",
+              "text": "\u0013",
+              "v": -6.322
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1525   entropy 5.7464   target logprob -6.5270  rank 215",
+                "·of -3.60   <rel: -3.76   [ -3.91"
+              ],
+              "num": "-6.5270",
+              "text": "·of",
+              "v": -6.527
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.2269   entropy 5.7702   target logprob -7.3319  rank 375",
+                "v -3.69   ? -4.29   � -4.29"
+              ],
+              "num": "-7.3319",
+              "text": "v",
+              "v": -7.3319
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.0936   entropy 5.7699   target logprob -4.6779  rank 10",
+                "·fast -3.84   � -4.15   \u0011 -4.17"
+              ],
+              "num": "-4.6779",
+              "text": "·fast",
+              "v": -4.6779
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1140   entropy 5.7994   target logprob -6.9124  rank 319",
+                "v -3.49   ·fast -3.96   ·m -4.01"
+              ],
+              "num": "-6.9124",
+              "text": "v",
+              "v": -6.9124
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1020   entropy 5.8155   target logprob -7.1477  rank 355",
+                "voic -4.13   \u0013 -4.21   [ -4.46"
+              ],
+              "num": "-7.1477",
+              "text": "voic",
+              "v": -7.1477
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1327   entropy 5.8103   target logprob -4.6179  rank 4",
+                "[ -3.76   ·of -4.43   v -4.54"
+              ],
+              "num": "-4.6179",
+              "text": "[",
+              "v": -4.6179
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1675   entropy 5.6574   target logprob -7.8738  rank 448",
+                "v -3.25   unicat -3.60   ways -3.74"
+              ],
+              "num": "-7.8738",
+              "text": "v",
+              "v": -7.8738
+            },
+            {
+              "detail": [
+                "KL to the final layer 0.1261   entropy 5.7055   target logprob -4.1951  rank 4",
+                ": -4.01   \u0003 -4.04   voic -4.11"
+              ],
+              "num": "-4.1951",
+              "text": ":",
+              "v": -4.1951
+            }
+          ],
+          [
+            {
+              "detail": [
+                "KL to the final layer 0   entropy 5.6806   target logprob -7.3355  rank 346",
+                "yone -3.70   |E: -3.80   � -3.86"
+              ],
+              "num": "-7.3355",
+              "text": "yone",
+              "v": -7.3355
+            },
+            {
+              "detail": [
+                "KL to the final layer 0   entropy 5.7178   target logprob -7.7345  rank 421",
+                "v -3.83   H -4.08   ·for -4.20"
+              ],
+              "num": "-7.7345",
+              "text": "v",
+              "v": -7.7345
+            },
+            {
+              "detail": [
+                "KL to the final layer 0   entropy 5.7195   target logprob -5.8423  rank 95",
+                "� -2.85   \u0014 -3.96   v -4.61"
+              ],
+              "num": "-5.8423",
+              "text": "�",
+              "v": -5.8423
+            },
+            {
+              "detail": [
+                "KL to the final layer 0   entropy 5.6937   target logprob -6.2243  rank 144",
+                "v -3.61   it -3.67   � -4.18"
+              ],
+              "num": "-6.2243",
+              "text": "v",
+              "v": -6.2243
+            },
+            {
+              "detail": [
+                "KL to the final layer 0   entropy 5.6759   target logprob -6.7453  rank 253",
+                "v -3.26   ·of -3.59   [ -4.06"
+              ],
+              "num": "-6.7453",
+              "text": "v",
+              "v": -6.7453
+            },
+            {
+              "detail": [
+                "KL to the final layer 0   entropy 5.8120   target logprob -7.7987  rank 456",
+                "zed -4.12   ·fast -4.27   ig -4.30"
+              ],
+              "num": "-7.7987",
+              "text": "zed",
+              "v": -7.7987
+            },
+            {
+              "detail": [
+                "KL to the final layer 0   entropy 5.7396   target logprob -4.8177  rank 15",
+                "·fast -3.66   W -4.17   ·the -4.19"
+              ],
+              "num": "-4.8177",
+              "text": "·fast",
+              "v": -4.8177
+            },
+            {
+              "detail": [
+                "KL to the final layer 0   entropy 5.7815   target logprob -7.0274  rank 321",
+                "ve -3.92   v -4.13   ·fast -4.16"
+              ],
+              "num": "-7.0274",
+              "text": "ve",
+              "v": -7.0274
+            },
+            {
+              "detail": [
+                "KL to the final layer 0   entropy 5.7699   target logprob -6.9718  rank 316",
+                "yp -4.07   � -4.10   [ -4.17"
+              ],
+              "num": "-6.9718",
+              "text": "yp",
+              "v": -6.9718
+            },
+            {
+              "detail": [
+                "KL to the final layer 0   entropy 5.7256   target logprob -5.4287  rank 47",
+                "yp -3.70   � -3.85   [ -4.05"
+              ],
+              "num": "-5.4287",
+              "text": "yp",
+              "v": -5.4287
+            },
+            {
+              "detail": [
+                "KL to the final layer 0   entropy 5.7137   target logprob -7.1909  rank 344",
+                "en -3.50   ways -3.96   ig -4.12"
+              ],
+              "num": "-7.1909",
+              "text": "en",
+              "v": -7.1909
+            },
+            {
+              "detail": [
+                "KL to the final layer 0   entropy 5.7285   target logprob -3.6251  rank 0",
+                "� -3.63   en -4.18   ig -4.24"
+              ],
+              "num": "-3.6251",
+              "text": "�",
+              "v": -3.6251
+            }
+          ]
+        ],
+        "cols": [
+          "0 <|bos|>",
+          "1 The",
+          "2 ·",
+          "3 W",
+          "4 ired",
+          "5 ·is",
+          "6 ·not",
+          "7 ·me",
+          "8 re",
+          "9 ly",
+          "10 ·a",
+          "11 ·network"
+        ],
+        "footer": [],
+        "header": [
+          [
+            {
+              "role": "muted",
+              "text": "model "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "tiny-dense   "
+            },
+            {
+              "role": "muted",
+              "text": "quant "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "FP32   "
+            },
+            {
+              "role": "muted",
+              "text": "cell "
+            },
+            {
+              "bold": true,
+              "role": "text",
+              "text": "top-1 piece, coloured by the target's logprob   "
+            }
+          ]
+        ],
+        "kind": "heatmap",
+        "labelled": true,
+        "rows": [
+          "embed",
+          "resid_mid.0",
+          "resid_post.0",
+          "resid_mid.1",
+          "resid_post.1",
+          "resid_mid.2",
+          "resid_post.2",
+          "resid_mid.3",
+          "resid_post.3"
+        ],
+        "scale": {
+          "diverging": false,
+          "max": -3.6251,
+          "min": -11.5658
+        },
+        "title": "lens"
+      }
+    ],
+    "summary": {
+      "fields": [
+        {
+          "display": "true",
+          "group": 1,
+          "key": "exact",
+          "path": "/report/exact",
+          "value": true
+        },
+        {
+          "display": "FP32",
+          "group": 1,
+          "key": "quant_label",
+          "path": "/report/quant_label",
+          "value": "FP32"
+        },
+        {
+          "display": "-",
+          "group": 1,
+          "key": "top_k",
+          "path": "/report/top_k",
+          "value": null
+        },
+        {
+          "display": "tiny-dense",
+          "group": 1,
+          "key": "models",
+          "path": "/models",
+          "value": [
+            "tiny-dense"
+          ]
+        },
+        {
+          "display": "tiny-dense",
+          "group": 1,
+          "key": "model_id",
+          "path": "/report/model_id",
+          "value": "tiny-dense"
+        },
+        {
+          "display": "<utc>",
+          "group": 1,
+          "key": "generated_utc",
+          "path": "/generated_utc",
+          "value": "<utc>"
+        }
+      ],
+      "folded": [
+        {
+          "count": 9,
+          "display": "9 items",
+          "key": "cells",
+          "kind": "array",
+          "path": "/report/cells"
+        },
+        {
+          "count": 9,
+          "display": "9 items",
+          "key": "depth",
+          "kind": "array",
+          "path": "/report/depth"
+        },
+        {
+          "count": 12,
+          "display": "12 items",
+          "key": "positions",
+          "kind": "array",
+          "path": "/report/positions"
+        },
+        {
+          "count": 7,
+          "display": "7 fields",
+          "key": "quant",
+          "kind": "object",
+          "path": "/report/quant"
+        },
+        {
+          "count": 9,
+          "display": "9 items",
+          "key": "sites",
+          "kind": "array",
+          "path": "/report/sites"
+        },
+        {
+          "count": 1,
+          "display": "1 field",
+          "key": "summary",
+          "kind": "object",
+          "path": "/report/summary"
+        },
+        {
+          "count": 12,
+          "display": "12 items",
+          "key": "targets",
+          "kind": "array",
+          "path": "/report/targets"
+        },
+        {
+          "count": 12,
+          "display": "12 items",
+          "key": "tokens",
+          "kind": "array",
+          "path": "/report/tokens"
+        },
+        {
+          "count": 2,
+          "display": "2 fields",
+          "key": "provenance",
+          "kind": "object",
+          "path": "/provenance"
+        },
+        {
+          "count": 2,
+          "display": "tachibana 0.2.0",
+          "key": "tool",
+          "kind": "object",
+          "path": "/tool"
+        }
+      ]
+    },
+    "title": "lain-eval/trace-lens/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  }
+}

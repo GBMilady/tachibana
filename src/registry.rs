@@ -13,30 +13,63 @@ use std::path::{Path, PathBuf};
 /// `tokenizers/`, `reference/`, `eval_prompts.json`.
 pub const LIBRARY_DIR: &str = "library";
 
+/// Where the models root in force comes from, most specific first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootSource {
+    /// `--root`.
+    Flag,
+    /// `$LAIN_MODELS_ROOT`.
+    Environment,
+    /// `paths.models_root` of a settings profile or of the saved settings, for a run that
+    /// reads a settings file.
+    Settings,
+    /// The crate's `library/`, found beside the binary.
+    Library,
+}
+
 /// `--root`, else `$LAIN_MODELS_ROOT`, else the crate's `library/`: looked for in the working
 /// directory, then beside each directory above the running executable (so
 /// `target/release/tachibana` finds it from anywhere). When there is none, the answer is
 /// `library` relative to the working directory, and the caller reports that it is missing.
 pub fn resolve_root(flag: Option<&str>) -> Result<PathBuf> {
+    resolve_root_from(flag, None).map(|(root, _)| root)
+}
+
+/// As `resolve_root`, with the root the settings name (`settings::Settings::models_root`)
+/// between the environment and `library/`: `--root`, else `$LAIN_MODELS_ROOT`, else the
+/// settings, else `library/`. Also says which of them it was.
+pub fn resolve_root_from(flag: Option<&str>, settings: Option<&str>) -> Result<(PathBuf, RootSource)> {
+    let env = std::env::var("LAIN_MODELS_ROOT").ok();
+    Ok(match pick_root(flag, env.as_deref(), settings) {
+        Some(found) => found,
+        None => (library_root(), RootSource::Library),
+    })
+}
+
+/// The first of the flag, the environment variable and the settings that names a root
+/// (an empty one names none); `None` when it is `library/`'s turn.
+pub fn pick_root(flag: Option<&str>, env: Option<&str>, settings: Option<&str>) -> Option<(PathBuf, RootSource)> {
     if let Some(r) = flag {
-        return Ok(expand_home(r));
+        return Some((expand_home(r), RootSource::Flag));
     }
-    if let Ok(r) = std::env::var("LAIN_MODELS_ROOT") {
-        if !r.is_empty() {
-            return Ok(expand_home(&r));
-        }
+    if let Some(r) = env.filter(|r| !r.is_empty()) {
+        return Some((expand_home(r), RootSource::Environment));
     }
+    settings.filter(|r| !r.trim().is_empty()).map(|r| (expand_home(r), RootSource::Settings))
+}
+
+fn library_root() -> PathBuf {
     let here = PathBuf::from(LIBRARY_DIR);
     if is_models_root(&here) {
-        return Ok(here);
+        return here;
     }
     if let Ok(exe) = std::env::current_exe() {
         let exe = exe.canonicalize().unwrap_or(exe);
         if let Some(found) = exe.ancestors().skip(1).map(|d| d.join(LIBRARY_DIR)).find(|d| is_models_root(d)) {
-            return Ok(found);
+            return found;
         }
     }
-    Ok(here)
+    here
 }
 
 /// A directory that has a manifest or a `models/` directory.
@@ -70,6 +103,12 @@ struct ManifestEntry {
     rdram_mb: Option<f64>,
     #[serde(default)]
     val_ce: Option<f64>,
+    #[serde(default)]
+    fp_counterpart: Option<String>,
+    #[serde(default)]
+    target_label: Option<String>,
+    #[serde(default)]
+    memory_unit: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -100,6 +139,9 @@ pub struct Entry {
     pub plain_lain_ce: Option<f64>,
     pub notes: String,
     pub params: Option<u64>,
+    pub fp_counterpart: Option<String>,
+    pub target_label: Option<String>,
+    pub memory_unit: Option<String>,
     pub cfg: Option<ModelConfig>,
     pub support: Support,
 }
@@ -107,6 +149,9 @@ pub struct Entry {
 impl Entry {
     pub fn is_moe(&self) -> bool {
         self.cfg.as_ref().map(|c| c.is_moe()).unwrap_or(false)
+    }
+    pub fn precision(&self) -> Option<crate::config::PrecisionCapabilities> {
+        self.cfg.as_ref().map(|c| c.precision_capabilities(self.fp_counterpart.clone()))
     }
     pub fn runnable(&self) -> bool {
         !matches!(self.support, Support::Unsupported(_))
@@ -191,6 +236,9 @@ pub fn inspect_dir(dir: &Path, tok_vocab: Option<usize>) -> Entry {
         plain_lain_ce: m.and_then(|m| m.plain_lain_ce),
         notes: m.and_then(|m| m.notes.clone()).unwrap_or_default(),
         params: m.and_then(|m| m.param_count),
+        fp_counterpart: non_empty(m.and_then(|m| m.fp_counterpart.clone())),
+        target_label: None,
+        memory_unit: None,
         cfg,
         support,
         id,
@@ -231,6 +279,12 @@ pub fn scan(root: &Path, tok_vocab: Option<usize>) -> Result<Vec<Entry>> {
             plain_lain_ce: m.and_then(|m| m.plain_lain_ce),
             notes: m.and_then(|m| m.notes.clone()).unwrap_or_default(),
             params: m.and_then(|m| m.param_count),
+            fp_counterpart: m
+                .and_then(|m| m.fp_counterpart.clone())
+                .or_else(|| me.and_then(|e| e.fp_counterpart.clone()))
+                .filter(|s| !s.is_empty()),
+            target_label: me.and_then(|e| e.target_label.clone()).filter(|s| !s.is_empty()),
+            memory_unit: me.and_then(|e| e.memory_unit.clone()).filter(|s| !s.is_empty()),
             cfg,
             support,
             id,
@@ -259,6 +313,18 @@ mod tests {
     use super::*;
     use crate::model::{expected_tensors, Model, QuantMode, Session};
     use std::sync::Arc;
+
+    /// `--root`, then `LAIN_MODELS_ROOT`, then the settings, then `library/`.
+    #[test]
+    fn the_root_is_the_flag_then_the_environment_then_the_settings() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(pick_root(Some("/flag"), Some("/env"), Some("/settings")), Some((p("/flag"), RootSource::Flag)));
+        assert_eq!(pick_root(None, Some("/env"), Some("/settings")), Some((p("/env"), RootSource::Environment)));
+        assert_eq!(pick_root(None, Some(""), Some("/settings")), Some((p("/settings"), RootSource::Settings)), "an empty variable names nothing");
+        assert_eq!(pick_root(None, None, Some("/settings")), Some((p("/settings"), RootSource::Settings)));
+        assert_eq!(pick_root(None, None, Some("  ")), None);
+        assert_eq!(pick_root(None, None, None), None, "library/ beside the binary");
+    }
 
     const CFG: &str = r#"{"name":"t","arch_type":"rdram-moe","dim":64,"hidden_dim":0,"n_layers":2,"n_heads":2,"n_kv_heads":1,
         "vocab_size":512,"seq_len":64,"n_experts":4,"n_experts_active":2,"moe_hidden_dim":64,"shared_hidden_dim":64,

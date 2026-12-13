@@ -1,0 +1,875 @@
+/* 3D Observatory (web-only): layout and HUD styling.
+   Colour comes strictly from the theme role variables of themes.css (`var(--*)` and
+   `color-mix`). The WebGL canvas itself renders on an obsidian-black 3D void. */
+
+.body[data-view="explore"] {
+  display: flex;
+  grid-template-columns: none;
+}
+
+.x3d-shell {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.x3d-dock,
+.x3d-inspector {
+  background: var(--surface);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.x3d-center {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.x3d-dock-scroll {
+  padding-bottom: var(--s4);
+}
+
+.x3d-run-btn {
+  margin-left: 0;
+  height: var(--ctl-h-xs);
+  padding: 0 10px 0 8px;
+  border-radius: var(--ctl-r);
+  font-size: var(--t-small);
+}
+
+.x3d-group + .x3d-group {
+  margin-top: var(--s2);
+}
+
+.x3d-pad {
+  padding: var(--s1) var(--s3) var(--s2) var(--gutter);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.x3d-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.x3d-row-wrap {
+  flex-wrap: wrap;
+}
+
+.x3d-lbl {
+  font-size: var(--t-small);
+  flex: none;
+}
+
+.x3d-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--ctl-h-xs);
+  line-height: 1;
+  background: var(--raised);
+  color: var(--text);
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r);
+  padding: 0 var(--s2);
+  font-size: var(--t-small);
+}
+
+.x3d-select.small {
+  flex: 0 1 auto;
+  height: var(--ctl-h-xs);
+  padding: 0 6px;
+}
+
+.x3d-nums {
+  justify-content: space-between;
+}
+
+.x3d-num-field,
+.x3d-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  font-size: var(--t-small);
+}
+
+.x3d-mini.grow {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.x3d-num-input {
+  width: 54px;
+  height: var(--ctl-h-xs);
+  line-height: 1;
+  background: var(--raised);
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r);
+  padding: 0 6px;
+  font-size: var(--t-small);
+  text-align: right;
+}
+
+.x3d-num-input.compact {
+  width: 44px;
+}
+
+.x3d-unit-input {
+  text-align: left;
+}
+
+.x3d-tail-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+}
+
+.x3d-add-grid {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  flex-wrap: nowrap;
+}
+
+.x3d-quick-pc {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  flex-wrap: nowrap;
+}
+
+.x3d-quick-pc .x3d-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.x3d-dose-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  font-size: var(--t-key);
+  padding-top: 2px;
+}
+
+.x3d-mini.grow .x3d-num-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.x3d-prompt,
+.x3d-recipe {
+  background: var(--raised);
+  border: 1px solid var(--rule);
+  font-size: var(--t-small);
+  line-height: 18px;
+  padding: var(--s1) var(--s2);
+}
+
+.x3d-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1);
+  font-size: var(--t-small);
+}
+
+.x3d-add-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  flex-wrap: wrap;
+}
+
+.x3d-moe-rack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding-top: var(--s1);
+  border-top: 1px solid var(--rule);
+  font-size: var(--t-small);
+}
+
+.x3d-expert-pills {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--s1);
+}
+
+.x3d-epill {
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  font-size: var(--t-key);
+  color: var(--muted);
+  background: var(--raised);
+  text-align: center;
+}
+
+.x3d-epill:hover {
+  color: var(--text);
+  border-color: var(--focus);
+}
+
+.x3d-epill.forced {
+  color: var(--busy);
+  border-color: var(--busy);
+  font-weight: 700;
+}
+
+.x3d-epill.banned {
+  color: var(--error);
+  border-color: var(--error);
+  text-decoration: line-through;
+}
+
+.x3d-hint {
+  font-size: var(--t-small);
+  line-height: 18px;
+}
+
+.x3d-edit-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.x3d-edit-item {
+  border-left: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--raised) 72%, var(--surface));
+  padding: var(--s1) var(--s2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.x3d-edit-item.off {
+  opacity: 0.5;
+  border-left-color: var(--faint);
+}
+
+.x3d-edit-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  font-size: var(--t-small);
+  min-width: 0;
+}
+
+.x3d-slider-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--t-small);
+}
+
+.x3d-slider-row input[type="range"],
+.x3d-depth-scrub input[type="range"],
+.x3d-range-label input[type="range"] {
+  accent-color: var(--accent);
+  min-width: 0;
+}
+
+.x3d-fit-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding: var(--s2);
+  background: var(--raised);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+}
+
+.x3d-fit-lbl {
+  font-size: var(--t-key);
+}
+
+.x3d-sweep {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: var(--s1);
+  border-top: 1px solid var(--rule);
+  font-size: var(--t-small);
+}
+
+.x3d-sweep-head {
+  font-size: var(--t-key);
+}
+
+.x3d-sweep-row {
+  display: grid;
+  grid-template-columns: 48px 72px minmax(0, 1fr);
+  gap: var(--s2);
+}
+
+/* ---------------------------------------------------------- 3D WebGL stage & HUD overlays */
+
+.x3d-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 220px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.x3d-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.x3d-canvas:active {
+  cursor: grabbing;
+}
+
+.x3d-fallback {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  padding: var(--s6);
+  text-align: center;
+}
+
+.x3d-hud-top {
+  position: absolute;
+  top: var(--s2);
+  left: var(--s2);
+  right: 92px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  pointer-events: none;
+}
+
+.x3d-modes,
+.x3d-cam-bar,
+.x3d-subhud {
+  pointer-events: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 2px var(--s1);
+  background: color-mix(in srgb, var(--raised) 86%, transparent);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+}
+
+.x3d-mode-btn {
+  height: 24px;
+  padding: 0 var(--s2);
+  font-size: var(--t-small);
+}
+
+.x3d-mode-btn[aria-pressed="true"] {
+  background: var(--sel);
+  color: var(--focus);
+}
+
+.x3d-subhud {
+  font-size: var(--t-small);
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.x3d-range-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 0 var(--s1);
+}
+
+.x3d-hud-meta {
+  position: absolute;
+  left: var(--s2);
+  bottom: var(--s2);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  pointer-events: none;
+}
+
+.x3d-pill {
+  padding: 1px var(--s2);
+  font-size: var(--t-key);
+  background: color-mix(in srgb, var(--raised) 86%, transparent);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+}
+
+.x3d-pill.busy {
+  color: var(--busy);
+  border-color: var(--busy);
+}
+
+.x3d-hover {
+  position: absolute;
+  left: var(--x, 12px);
+  top: var(--y, 48px);
+  width: 236px;
+  padding: var(--s2) var(--s3);
+  pointer-events: none;
+  z-index: 6;
+  font-size: var(--t-small);
+  line-height: 18px;
+}
+
+.x3d-hover-title {
+  font-weight: 600;
+  color: var(--focus);
+  overflow-wrap: anywhere;
+}
+
+.x3d-hover-sub {
+  font-size: var(--t-key);
+  margin-bottom: var(--s1);
+}
+
+.x3d-hover-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.x3d-hover-row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+/* ---------------------------------------------------------- bottom replay & traversal bar */
+
+.x3d-timeline {
+  flex: none;
+  background: var(--raised);
+  border-top: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+}
+
+.x3d-transport {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  padding: var(--s1) var(--s2);
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--t-small);
+}
+
+.x3d-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--rule);
+  margin: 0 var(--s1);
+}
+
+.x3d-speeds {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.x3d-depth-scrub {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.x3d-depth-val {
+  min-width: 92px;
+  font-size: var(--t-key);
+  color: var(--accent);
+}
+
+.x3d-step-count {
+  font-size: var(--t-key);
+}
+
+.x3d-ribbon {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: var(--s1) var(--s2);
+  overflow-x: auto;
+  min-height: 30px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--muted) transparent;
+}
+
+.x3d-tok {
+  flex: none;
+  font-family: var(--mono);
+  font-size: var(--t-small);
+  line-height: 20px;
+  padding: 0 6px;
+  border-radius: 2px;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--muted);
+  white-space: pre;
+}
+
+.x3d-tok.gen {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--rule));
+}
+
+.x3d-tok.div {
+  color: var(--warn);
+  border-color: var(--warn);
+  font-weight: 700;
+}
+
+.x3d-tok.active {
+  background: var(--sel);
+  color: var(--focus);
+  border-color: var(--focus);
+  font-weight: 700;
+}
+
+.x3d-ribbon-empty {
+  font-size: var(--t-small);
+  padding: 0 var(--s1);
+}
+
+/* ---------------------------------------------------------- right telemetry inspector */
+
+.x3d-sel-head {
+  font-weight: 600;
+  color: var(--focus);
+}
+
+.x3d-kv {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+  gap: 2px var(--s2);
+  font-size: var(--t-small);
+}
+
+.x3d-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
+.x3d-nb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: var(--s1);
+  border-top: 1px solid var(--rule);
+  font-size: var(--t-small);
+}
+
+.x3d-nb-row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.x3d-out-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.x3d-out-lbl {
+  font-size: var(--t-key);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.x3d-out-text {
+  font-size: var(--t-small);
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--s1) var(--s2);
+  background: var(--raised);
+  border-left: 2px solid var(--accent);
+}
+
+.x3d-lens-list {
+  gap: 2px;
+}
+
+.x3d-lens-row {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s2);
+  padding: 0 var(--s1);
+  border-radius: 2px;
+  font-size: var(--t-small);
+}
+
+.x3d-lens-row:hover {
+  background: var(--hover);
+}
+
+.x3d-lens-row.active {
+  background: var(--sel);
+}
+
+.x3d-lens-d {
+  font-size: var(--t-key);
+}
+
+.x3d-neuron-list,
+.x3d-snaps {
+  gap: 2px;
+}
+
+.x3d-nh-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px auto auto;
+  align-items: center;
+  gap: var(--s1);
+  font-size: var(--t-small);
+}
+
+.x3d-snap-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--s2);
+  height: var(--row);
+  padding: 0 var(--s2);
+  border-radius: 2px;
+  font-size: var(--t-small);
+}
+
+.x3d-snap-row:hover {
+  background: var(--hover);
+}
+
+.x3d-snap-row.active {
+  background: var(--sel);
+  color: var(--focus);
+}
+
+/* ------------------------------------------------ Bloom slider, 3rd-person chase & right tabs */
+
+.x3d-chase-btn[aria-pressed="true"] {
+  background: var(--sel);
+  color: var(--busy);
+}
+
+.x3d-bloom-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  padding: 0 var(--s1);
+  font-size: var(--t-key);
+}
+
+.x3d-bloom-ctl input[type="range"] {
+  width: 58px;
+  accent-color: var(--accent);
+}
+
+.x3d-gold-pill {
+  color: var(--busy);
+  border-color: color-mix(in srgb, var(--busy) 65%, var(--rule));
+}
+
+.x3d-rtabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: var(--s1) var(--s2) var(--s1) calc(var(--gutter) - var(--s1));
+  border-bottom: 1px solid var(--rule);
+  flex: none;
+}
+
+.x3d-idle-guide {
+  font-size: var(--t-small);
+  line-height: 18px;
+}
+
+.x3d-key-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--s1) var(--s2);
+  background: var(--raised);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  font-size: var(--t-key);
+}
+
+.x3d-key-list > div {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: var(--s2);
+}
+
+.x3d-key-list dt {
+  color: var(--focus);
+  font-weight: 700;
+}
+
+.x3d-key-list dd {
+  color: var(--muted);
+}
+
+/* -------------------------------------------------------- 12-slot Save / Load Experiment Bank */
+
+.x3d-slot-list {
+  gap: var(--s1);
+}
+
+.x3d-slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: var(--s1) var(--s2);
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  background: var(--surface);
+  font-size: var(--t-small);
+}
+
+.x3d-slot-card.filled {
+  background: color-mix(in srgb, var(--raised) 76%, var(--surface));
+  border-left: 2px solid var(--accent);
+}
+
+.x3d-slot-card.pinned {
+  border-left-color: var(--busy);
+}
+
+.x3d-slot-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.x3d-slot-tag {
+  font-size: var(--t-key);
+  color: var(--accent);
+  flex: none;
+}
+
+.x3d-slot-rename {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 20px;
+  background: var(--surface);
+  border: 1px solid var(--focus);
+  padding: 0 var(--s1);
+  font-size: var(--t-small);
+}
+
+.x3d-slot-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  font-size: var(--t-key);
+}
+
+.x3d-slot-preview {
+  font-size: var(--t-key);
+}
+
+.x3d-slot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+/* -------------------------------------------------------- Interpretability A vs B Comparison */
+
+.x3d-tag-a {
+  color: var(--busy);
+  font-weight: 700;
+}
+
+.x3d-tag-b {
+  color: var(--moe);
+  font-weight: 700;
+}
+
+.x3d-cmp-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.x3d-cmp-step-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) minmax(0, 1fr) 56px;
+  gap: var(--s1);
+  padding: 1px var(--s1);
+  font-size: var(--t-key);
+  border-radius: 2px;
+  text-align: left;
+}
+
+.x3d-cmp-step-row:hover {
+  background: var(--hover);
+}
+
+.x3d-cmp-step-row.div {
+  color: var(--warn);
+}
+
+.x3d-cmp-step-row.active {
+  background: var(--sel);
+  color: var(--focus);
+}
+
+.x3d-cmp-layer-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--t-small);
+}
+
+/* Web-only 3D Observatory tab accent in the top tab strip */
+.tab.web-only {
+  border-left: 1px solid var(--rule);
+}
+
+@media (max-width: 1180px) {
+  .x3d-shell {
+    grid-template-columns: 268px minmax(0, 1fr) 264px;
+  }
+}
+
+@media (max-width: 899px) {
+  .x3d-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(320px, 1fr) auto auto;
+    overflow: auto;
+  }
+  .x3d-center {
+    order: -1;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+}

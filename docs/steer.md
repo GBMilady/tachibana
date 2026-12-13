@@ -177,7 +177,25 @@ is taken over: logits + bias for a logit-bias router, probabilities + bias other
 share of near-ties, and the co-selection matrix. `gear_agreement` runs two top-k gears
 (default 2 and 4, the dual-gear pair) and reports how often the low gear's experts are all
 among the high gear's; each gear is its own forward pass, so beyond the first layer the
-gears see different residual streams. `health` uses training's bounds (min share >= 0.03 and
+gears see different residual streams.
+
+`gear_agreement.signal` asks whether a runtime policy could decide the gear from the router
+alone. Both gears score the documents teacher-forced; `gain` at a position is the low
+gear's next-token cross-entropy minus the high gear's (nats), and the margin is the low
+gear's gap between its k-th and (k+1)-th selection score, which the router has before any
+expert runs. It reports `ce_low`, `ce_high`, `mean_gain`, `gain_rate` (share of positions
+where the high gear is strictly better), and the Spearman rank correlation between margin
+and gain per layer (`per_layer_rank_corr`) and for the pooled margin (`pooled_rank_corr`:
+each layer's margin over that layer's mean, averaged over layers). Negative means narrow
+margins are where the high gear helps; near zero means the margin is the wrong signal.
+`upshift` then estimates "run the high gear at the 10 / 25 / 50 / 75 % of positions with
+the narrowest pooled margin": the pooled-margin `threshold` that gives the share, the mean
+loss `ce`, and the same share chosen at random (`random_ce`) and by the gain itself
+(`oracle_ce`, the best any signal could do). These are estimates from two pure-gear passes:
+a live shift in the middle of a sequence runs on a prefix and KV cache made in the other
+gear, which this does not measure.
+
+`health` uses training's bounds (min share >= 0.03 and
 max share <= 0.30, `moe_health_report`) and prints `OK` or `COLLAPSE` as the ablation does.
 Training tracks an exponential moving average of the load over training batches; this is the
 plain share over the documents given, so judge it on a real corpus.

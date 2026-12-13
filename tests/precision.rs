@@ -46,7 +46,7 @@ fn tiny_names() -> Vec<String> {
 fn tiny(name: &str) -> (Entry, Arc<Model>) {
     let dir = fixtures().join("tiny").join(name);
     let model = Arc::new(Model::load(&dir).unwrap_or_else(|e| panic!("{name}: {e:#}")));
-    let entry = Entry { id: name.to_string(), dir, display_name: name.to_string(), family: "tiny".into(), stage: String::new(), n64_tps: None, rdram_mb: None, val_ce: None, plain_lain_ce: None, notes: String::new(), params: None, cfg: Some(model.cfg.clone()), support: Support::Ok };
+    let entry = Entry { id: name.to_string(), dir, display_name: name.to_string(), family: "tiny".into(), stage: String::new(), n64_tps: None, rdram_mb: None, val_ce: None, plain_lain_ce: None, notes: String::new(), params: None, fp_counterpart: None, target_label: None, memory_unit: None, cfg: Some(model.cfg.clone()), support: Support::Ok };
     (entry, model)
 }
 

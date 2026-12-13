@@ -35,8 +35,11 @@ struct Client {
 }
 
 impl Client {
+    /// A server with the memory guard switched off by its documented variable: what these
+    /// sessions prove does not depend on how much memory the machine has free. (The guard
+    /// over MCP has its own test, on servers started with `start_env` and `start_with`.)
     fn start(modern: bool) -> Self {
-        Self::start_env(modern, &[])
+        Self::start_env(modern, &[("TACHIBANA_MEM_GUARD", "off")])
     }
 
     /// As `start`, with extra environment for the server (its `env` block in `.mcp.json`).
@@ -169,7 +172,7 @@ fn strip_timing(v: &mut Value) {
 }
 
 fn cli_json(args: &[&str]) -> Value {
-    let out = Command::new(BIN).args(["--root", &root()]).args(args).arg("--json").output().unwrap();
+    let out = Command::new(BIN).args(["--root", &root()]).args(args).arg("--json").env("TACHIBANA_MEM_GUARD", "off").output().unwrap();
     assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{args:?}: stdout is not one JSON object: {e}"))
 }
@@ -550,7 +553,7 @@ fn schemas_come_from_the_registry_and_flag_ops_write_only_to_a_given_ledger() {
     let l = c.request("tools/list", json!({}));
     let tools = l["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), tachibana::ops::OPS.len());
-    assert_eq!(tools.len(), 72, "the count in README.md and docs/mcp.md (the_docs_list_every_operation_of_the_registry reads both)");
+    assert_eq!(tools.len(), 129, "the count in README.md and docs/mcp.md (the_docs_list_every_operation_of_the_registry reads both)");
     for (t, op) in tools.iter().zip(tachibana::ops::OPS) {
         assert_eq!(t["name"], op.name);
         // (a job op also takes the server's own `wait_ms`)
@@ -862,6 +865,8 @@ fn the_instructions_mention_adapters_and_only_name_tools_that_exist() {
         assert!(text.contains(&format!("`{op}`")), "{op}: {text}");
     }
     assert!(text.contains("`adapter`") && text.contains("`adapter_scale`") && text.contains("`reference_checked`"), "{text}");
+    // and that defaults may come from a settings profile, with the tool that shows which
+    assert!(text.contains("defaults for arguments left out may come from a settings profile") && text.contains("`settings_get`"), "{text}");
     // every op-like name in backticks is an op, or an argument / field the text explains
     let ops: Vec<&str> = tachibana::ops::OPS.iter().map(|o| o.name).collect();
     let fields = ["models", "sides", "wait_ms", "state", "result", "out_dir", "spec", "report", "scripted_reply", "mem_guard", "adapter", "adapter_scale", "reference_checked"];

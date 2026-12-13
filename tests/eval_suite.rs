@@ -14,8 +14,8 @@ use tachibana::eval::data::{self, Dataset, DatasetSpec, LongDocs};
 use tachibana::eval::score::Mask;
 use tachibana::eval::stats::BootstrapSpec;
 use tachibana::eval::suite::{self, SuiteReport, SuiteSpec, VariantSpec};
-use tachibana::eval::{self, Variant};
-use tachibana::model::{Model, QuantMode};
+use tachibana::eval;
+use tachibana::model::Model;
 use tachibana::registry::{self, Entry, Support};
 use tachibana::tok::Tokenizer;
 use serde_json::Value;
@@ -48,6 +48,9 @@ fn tiny(name: &str) -> (Entry, Arc<Model>) {
         plain_lain_ce: None,
         notes: String::new(),
         params: None,
+        fp_counterpart: None,
+        target_label: None,
+        memory_unit: None,
         cfg: Some(model.cfg.clone()),
         support: Support::Ok,
     };
@@ -133,23 +136,24 @@ fn report_does_not_depend_on_the_thread_count() {
     assert!(ja == jb, "reports differ between 1 and 8 threads");
     assert!(ja.len() > 2000);
 
-    // default variants: FP32 and N64-QAT everywhere, k variants for the MoE
+    // default variants: FP32-capable models run FP32 + N64-QAT; QAT-only models omit invalid FP32
     let dense: Vec<&str> = a.rows.iter().filter(|r| r.model_id == "tiny-l1" && r.dataset == "lain").map(|r| r.variant.as_str()).collect();
     assert_eq!(dense, ["FP32", "N64-QAT"]);
     let moe: Vec<&str> = a.rows.iter().filter(|r| r.model_id == "tiny-p2-siliconmax" && r.dataset == "lain").map(|r| r.variant.as_str()).collect();
-    assert_eq!(moe, ["FP32", "N64-QAT", "N64-QAT k=4"], "native k=2: the k=4 variant is added");
+    assert_eq!(moe, ["N64-QAT", "N64-QAT k=4"], "QAT-only MoE omits bogus FP32 and adds native k=4 variant");
     let m = a.rows.iter().find(|r| r.model_id == "tiny-p2-siliconmax").unwrap();
     assert!(m.expert_load.is_some() && m.top_k == Some(2) && m.relu2_active_pct.is_some());
-    // one QAT delta per model and dataset, signed
-    assert_eq!(a.qat.len(), 4);
+    // one QAT delta per FP32-capable model and dataset (tiny-l1 only; QAT-only models have no bogus FP32 delta)
+    assert_eq!(a.qat.len(), 2);
     for q in &a.qat {
+        assert_eq!(q.model_id, "tiny-l1");
         assert!((q.ppl_delta_pct - 100.0 * (q.ppl_n64 - q.ppl_fp32) / q.ppl_fp32).abs() < 1e-9);
         assert_eq!(q.gate_pass, q.ppl_delta_pct <= 3.0);
         assert_eq!(q.note.is_some(), q.ppl_delta_pct < 0.0);
         assert!(q.ce_delta.ci95[0] <= q.ce_delta.delta && q.ce_delta.delta <= q.ce_delta.ci95[1]);
     }
-    // the two models are paired on the same documents under each shared variant
-    assert_eq!(a.model_pairs.len(), 4, "FP32 and N64-QAT on two datasets");
+    // the two models are paired on the same documents under each shared variant (N64-QAT on 2 datasets)
+    assert_eq!(a.model_pairs.len(), 2, "N64-QAT shared across both models on two datasets");
     assert!(a.model_pairs.iter().all(|p| ["a", "b", "none"].contains(&p.better.as_str())));
     // per-document sums are kept on request and reproduce the headline CE
     let r = &a.rows[0];
@@ -163,7 +167,7 @@ fn report_does_not_depend_on_the_thread_count() {
     assert!(a.to_markdown().contains("## QAT delta") && a.to_markdown().contains("tiny-p2-siliconmax"));
     // rows under training's key names
     let rows = a.training_rows();
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 4);
     assert!(rows[0].get("val_ce").is_none(), "no shard-kind dataset here, so no val_* keys");
 }
 
@@ -407,7 +411,8 @@ fn text_datasets_on_the_real_export() {
         assert!(row.ce.is_finite() && row.ci95[0] <= row.ce && row.ce <= row.ci95[1]);
     }
     assert!(report.rows.iter().filter(|x| x.dataset == "builtin").all(|x| x.lain_tokens > 0 || x.lain_ce.is_none()));
-    assert_eq!(report.qat.len(), 2 * r.models.len());
+    let fp32_models = r.models.iter().filter(|(_, m)| m.cfg.precision_capabilities(None).supports_fp32).count();
+    assert_eq!(report.qat.len(), 2 * fp32_models);
     println!("{}", report.to_markdown());
     let tr = report.training_rows();
     assert!(tr[0]["lain_val_ce"].is_number() && tr[0]["lain_buckets"]["plain"].is_number());
@@ -415,10 +420,10 @@ fn text_datasets_on_the_real_export() {
     // on the built-in prompts the suite scores exactly what the v1 eval scores
     let prompts = eval::load_builtin(&r.root).unwrap();
     for (entry, model) in &r.models {
-        for quant in [QuantMode::FP32, QuantMode::N64] {
-            let v1 = eval::eval_variant(model, Some(entry), &r.tok, &prompts, Variant { quant, top_k: None }, &AtomicBool::new(false), |_| {}).unwrap();
-            let row = report.rows.iter().find(|x| x.model_id == model.id && x.dataset == "builtin" && x.variant == quant.label()).unwrap();
-            assert!((row.all_ce - v1.ce).abs() < 1e-9, "{} {}: suite {} vs v1 {}", model.id, quant.label(), row.all_ce, v1.ce);
+        for v in eval::default_variants(model) {
+            let v1 = eval::eval_variant(model, Some(entry), &r.tok, &prompts, v, &AtomicBool::new(false), |_| {}).unwrap();
+            let row = report.rows.iter().find(|x| x.model_id == model.id && x.dataset == "builtin" && x.variant == v.label()).unwrap();
+            assert!((row.all_ce - v1.ce).abs() < 1e-9, "{} {}: suite {} vs v1 {}", model.id, v.label(), row.all_ce, v1.ce);
             assert_eq!(row.all_tokens as usize, v1.tokens_scored);
             assert_eq!(row.relu2_active_pct.map(|x| (x * 1e6).round()), v1.relu2_active_pct.map(|x| (x * 1e6).round()));
             assert_eq!(row.expert_load, v1.expert_load);

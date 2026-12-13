@@ -365,6 +365,15 @@ pub fn run_soft_tok(models: &[BulkModel], ds: &Dataset, spec: &SoftSpec, tokeniz
         plan.npos.push(n as u32);
         plan.n_pos += n as u64;
     }
+    // A directory that already holds somebody else's manifest.json (a models root, a bulk
+    // run) is not ours to write into: this run's manifest would replace it.
+    let existing = out_dir.join("manifest.json");
+    if existing.is_file() {
+        let schema = std::fs::read_to_string(&existing).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v.get("schema").and_then(|x| x.as_str()).map(str::to_string));
+        if schema.as_deref() != Some(SCHEMA) {
+            bail!("{} already holds a manifest.json that is not a soft-target run's (a models root, or another tool's output); use a directory of its own as out_dir", out_dir.display());
+        }
+    }
     std::fs::create_dir_all(out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
     let k = spec.k;
     let prov = provenance(models, &sides);

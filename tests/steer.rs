@@ -515,11 +515,31 @@ fn router_analytics() {
                 // of the top-4 and the first choice is the same
                 assert_eq!(g.per_layer_subset_rate[0], 1.0, "{name}");
                 assert_eq!(g.per_layer_subset_rate.len(), model.cfg.n_layers);
+                // the gear signal: every position but each document's last is scored
+                let sig = g.signal.as_ref().unwrap_or_else(|| panic!("{name}: no gear signal"));
+                assert_eq!(sig.positions, 60 - docs.len() as u64, "{name}");
+                assert!(sig.ce_low.is_finite() && sig.ce_high.is_finite() && sig.ce_low > 0.0 && sig.ce_high > 0.0);
+                assert!((sig.ce_low - sig.ce_high - sig.mean_gain).abs() < 1e-9);
+                assert!((0.0..=1.0).contains(&sig.gain_rate));
+                assert_eq!(sig.per_layer_rank_corr.len(), model.cfg.n_layers);
+                for c in sig.per_layer_rank_corr.iter().chain([&sig.pooled_rank_corr]).flatten() {
+                    assert!((-1.0..=1.0).contains(c), "{name}: rank correlation {c}");
+                }
+                assert_eq!(sig.upshift.len(), router::UPSHIFT_SHARES.len());
+                for (row, want) in sig.upshift.iter().zip(router::UPSHIFT_SHARES) {
+                    assert!((row.share - want).abs() <= 0.5 / sig.positions as f64 + 1e-12, "{name}: share {} for {want}", row.share);
+                    // no choice of positions beats choosing by the gain itself
+                    assert!(row.oracle_ce <= row.ce + 1e-9 && row.oracle_ce <= row.random_ce + 1e-9, "{name}: {row:?}");
+                    assert_eq!(row.threshold.is_some(), row.share > 0.0);
+                }
+                // thresholds rise with the share: more positions, wider margins let in
+                let th: Vec<f64> = sig.upshift.iter().filter_map(|r| r.threshold).collect();
+                assert!(th.windows(2).all(|w| w[0] <= w[1]), "{name}: thresholds {th:?}");
             }
             (None, None) => {}
             other => panic!("{name}: gear agreement {other:?}"),
         }
-        println!("  {name}: shares {:.3}..{:.3} {}  gears {:?}", lo, hi, r.health.verdict, r.gear_agreement.as_ref().map(|g| (g.subset_rate, g.top1_same_rate)));
+        println!("  {name}: shares {:.3}..{:.3} {}  gears {:?}", lo, hi, r.health.verdict, r.gear_agreement.as_ref().map(|g| (g.subset_rate, g.top1_same_rate, g.signal.as_ref().map(|s| (s.mean_gain, s.pooled_rank_corr)))));
     }
     // a dense model has no router
     let dense = tiny("tiny-l1");

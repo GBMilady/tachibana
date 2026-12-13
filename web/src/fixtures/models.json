@@ -1,0 +1,102 @@
+{
+  "models": [
+    {
+      "arch": "Dense",
+      "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+      "display_name": "Tiny dense (fixture)",
+      "family": "Dense",
+      "geometry": "4L d64 2Q/1KV · 192 relu2",
+      "id": "tiny-dense",
+      "is_moe": false,
+      "n64_tps": 30.0,
+      "n_experts": 0,
+      "native_top_k": null,
+      "notes": "Random-init test fixture copied from tests/fixtures/tiny/tiny-l1; numbers are placeholders.",
+      "params": 180803,
+      "plain_lain_ce": null,
+      "precision": {
+        "can_compare_fp32_same_model": true,
+        "is_qat_trained": false,
+        "is_scalefree_ternary": false,
+        "native_quant": "fp32",
+        "quant_scheme": "FP32",
+        "supported_precisions": [
+          "fp32",
+          "n64"
+        ],
+        "supports_fp32": true,
+        "supports_n64": true
+      },
+      "quant_line": "sliding KV",
+      "rdram_mb": 0.5,
+      "seq_len": 128,
+      "stage": "fixture_random_init",
+      "support": {
+        "status": "ok"
+      },
+      "tag": "Dense",
+      "target_profile": {
+        "host_label": "Host",
+        "memory_mb": 0.5,
+        "memory_unit": "MB",
+        "quant_scheme": "sliding KV",
+        "target_label": "Target"
+      },
+      "val_ce": 6.2
+    },
+    {
+      "arch": "MoE",
+      "dir": "tests/fixtures/root_tiny/models/tiny-moe",
+      "display_name": "Tiny MoE (fixture)",
+      "family": "Mixture-of-Experts",
+      "geometry": "2L d64 2Q/1KV · 4×64 top-2 + 64 shared",
+      "id": "tiny-moe",
+      "is_moe": true,
+      "n64_tps": 40.0,
+      "n_experts": 4,
+      "native_top_k": 2,
+      "notes": "Random-init test fixture copied from tests/fixtures/tiny/tiny-smoke-moe; numbers are placeholders.",
+      "params": 181064,
+      "plain_lain_ce": null,
+      "precision": {
+        "can_compare_fp32_same_model": true,
+        "is_qat_trained": false,
+        "is_scalefree_ternary": false,
+        "native_quant": "fp32",
+        "quant_scheme": "FP32",
+        "supported_precisions": [
+          "fp32",
+          "n64"
+        ],
+        "supports_fp32": true,
+        "supports_n64": true
+      },
+      "quant_line": "",
+      "rdram_mb": 0.6,
+      "seq_len": 128,
+      "stage": "fixture_random_init",
+      "support": {
+        "status": "ok"
+      },
+      "tag": "MoE",
+      "target_profile": {
+        "host_label": "Host",
+        "memory_mb": 0.6,
+        "memory_unit": "MB",
+        "quant_scheme": "FP32",
+        "target_label": "Target"
+      },
+      "val_ce": 6.2
+    }
+  ],
+  "root": "tests/fixtures/root_tiny",
+  "schema": "lain-eval/models/v1",
+  "tokenizer": {
+    "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e",
+    "vocab_size": 512
+  },
+  "tool": {
+    "name": "tachibana",
+    "version": "0.2.0"
+  }
+}

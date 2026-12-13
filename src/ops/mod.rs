@@ -1,15 +1,24 @@
 //! The operations layer: one implementation of every operation, as a function from JSON
-//! arguments to a JSON result object, with no printing. The CLI (`main.rs`) and the MCP
-//! server (`mcp`) are both thin shells over the `OPS` registry.
+//! arguments to a JSON result object, with no printing. Every front end is a thin shell
+//! over the `OPS` registry: the CLI (`main.rs`) runs an op inline with `run_op`; the MCP
+//! server (`mcp`), the web server (`web`) and the TUI go through the one door of the bus,
+//! `Ctx::call` (`crate::bus`), which runs the same `run_op` and publishes what happens on
+//! the context's event stream.
 //!
 //! Every result is an object carrying `schema`, `tool` and `generated_utc`; results that
 //! involve a model also carry `provenance` (SHA-256 and size of each `model.safetensors`
 //! and of the tokenizer), so a number can be traced to the exact weights that produced it.
 
+pub mod app_ops;
+pub mod auth_ops;
 pub mod chat_lab_ops;
 pub mod chat_ops;
+pub mod cluster_ops;
 pub mod flag_ops;
+pub mod form;
+pub mod front_ops;
 pub mod guard;
+pub mod harness_ops;
 pub mod interp_ops;
 pub mod jobs;
 pub mod lab;
@@ -18,11 +27,18 @@ pub mod lora_ops;
 pub mod model_ops;
 pub mod run_ops;
 pub mod schema;
+pub mod script_ops;
+pub mod session_ops;
+pub mod settings_ops;
+pub mod view;
+pub mod workflow_ops;
 
+use crate::bus::{self, Bus};
 use crate::eval;
 use crate::model::{Model, QuantMode};
 use crate::registry::{self, Entry, Support};
 use crate::resources::{self, Governor, Overrides, Plan, Reservation, SessionScope};
+use crate::settings::{self, Applied, Settings, Source};
 use crate::tok::Tokenizer;
 use crate::variant;
 use anyhow::{anyhow, Context, Result};
@@ -32,7 +48,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::SystemTime;
 
 pub const TOOL_NAME: &str = "tachibana";
@@ -74,6 +90,55 @@ pub fn is_cancelled(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Cancelled>().is_some()
 }
 
+/// The authenticated principal is not authorized (RBAC role, scoped key, budget, or path sandbox).
+#[derive(Debug)]
+pub struct Forbidden(pub String);
+
+impl std::fmt::Display for Forbidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Forbidden {}
+
+pub fn forbidden(msg: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(Forbidden(msg.into()))
+}
+
+pub fn is_forbidden(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Forbidden>().is_some()
+}
+
+/// The operation is registered, with its final schema, and its body is not written yet.
+/// It answers with this error through every door, before it reads its arguments, so no
+/// pending op can be mistaken for a working one.
+#[derive(Debug)]
+pub struct Pending {
+    pub op: &'static str,
+    /// The package that writes the body (`"B1"`).
+    pub package: &'static str,
+}
+
+/// The fixed part of a pending op's error text, the same through every door.
+pub const PENDING_MARK: &str = "not implemented yet (package ";
+
+impl std::fmt::Display for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {PENDING_MARK}{})", self.op, self.package)
+    }
+}
+impl std::error::Error for Pending {}
+
+/// The whole body of an op that is still a stub: `Err(Pending)`. The package that owns the
+/// op replaces the call with the op's body, in its own file; `OPS` is not touched again.
+pub fn pending(op: &'static str, package: &'static str) -> Result<Value> {
+    Err(anyhow::Error::new(Pending { op, package }))
+}
+
+pub fn is_pending(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Pending>().is_some()
+}
+
 /// Deserializes an op's argument struct; a mismatch is a `BadArgs`.
 pub fn args<T: DeserializeOwned>(v: Value) -> Result<T> {
     let v = if v.is_null() { json!({}) } else { v };
@@ -89,6 +154,10 @@ pub struct Prog {
     pub label: String,
     /// Finished pieces of the result (eval variants, bench rows, chat turns).
     pub partial: Vec<Value>,
+    /// What the op said of the pieces so far with the latest one (`JobCtl::partial_with`):
+    /// members that stand beside `partial` in a job's status while it runs (the eval's
+    /// `best`).
+    pub beside: serde_json::Map<String, Value>,
 }
 
 /// What an op tells its caller while it runs.
@@ -100,22 +169,81 @@ pub enum Note<'a> {
 
 type Sink = Box<dyn Fn(&Note) + Send + Sync>;
 
+/// A control publishes a `progress` event when its label changes or `done` enters another
+/// of this many equal parts of the total (with no total: when `done` doubles). The CLI's
+/// sink is told of every call all the same.
+pub const PROGRESS_STEPS: usize = 200;
+
+/// Where a control publishes on the bus: `call:<call_id>` for a call through `Ctx::call`,
+/// `job:<job_id>` for a job of the job manager.
+struct Tap {
+    bus: Arc<Bus>,
+    topic: String,
+    /// A job's topic: finished pieces are `partial {index, item, elapsed_s}` (and what the
+    /// op says beside them, `JobCtl::partial_with`). A call's: `item`.
+    job: bool,
+}
+
 /// Cancellation and progress for one run of an op.
 pub struct JobCtl {
     pub job_id: String,
     pub cancel: AtomicBool,
     prog: Mutex<Prog>,
     sink: Option<Sink>,
+    /// The topic of the bus this run publishes its progress and items on, if any.
+    tap: Option<Tap>,
+    /// The last progress published on the bus: its label and its step of `PROGRESS_STEPS`.
+    published: Mutex<Option<(String, usize)>>,
     /// Memory-guard overrides that come with the caller: its session scope (an MCP
     /// connection) and, for a job, the policy stored on the job.
     overrides: OnceLock<Overrides>,
     /// The job manager already holds this run's reservations.
     prepaid: AtomicBool,
+    /// When the job began to run (`JobManager` sets it as the job turns `running`): the
+    /// `progress` and `partial` events of a job say how long it has run.
+    began: OnceLock<std::time::Instant>,
 }
 
 impl JobCtl {
     pub fn new(job_id: impl Into<String>) -> Self {
-        Self { job_id: job_id.into(), cancel: AtomicBool::new(false), prog: Mutex::new(Prog::default()), sink: None, overrides: OnceLock::new(), prepaid: AtomicBool::new(false) }
+        Self { job_id: job_id.into(), cancel: AtomicBool::new(false), prog: Mutex::new(Prog::default()), sink: None, tap: None, published: Mutex::new(None), overrides: OnceLock::new(), prepaid: AtomicBool::new(false), began: OnceLock::new() }
+    }
+
+    /// The job this control belongs to has begun to run.
+    pub(crate) fn mark_began(&self, at: std::time::Instant) {
+        let _ = self.began.set(at);
+    }
+
+    /// Adds `elapsed_s` to an event of a job that runs: the seconds since it began.
+    fn with_elapsed(&self, mut data: Value) -> Value {
+        if let (Some(began), true) = (self.began.get(), self.tap.as_ref().map(|t| t.job).unwrap_or(false)) {
+            data["elapsed_s"] = json!(began.elapsed().as_secs_f64());
+        }
+        data
+    }
+
+    /// A control that also publishes on `topic` of `bus`: `progress {done, total, label}`
+    /// (coalesced: one event per label and per step of `PROGRESS_STEPS`, so an op that
+    /// reports every token of a long text does not flood the stream), `item` for every
+    /// `emit`, and for every `partial` an `item` (a `call:` topic) or `partial {index,
+    /// item}` (a `job:` topic). `Ctx::call` and the job manager give every control one; a
+    /// control made by hand publishes nothing.
+    pub fn on_bus(mut self, bus: &Arc<Bus>, topic: impl Into<String>) -> Self {
+        let topic = topic.into();
+        self.tap = Some(Tap { bus: bus.clone(), job: topic.starts_with("job:"), topic });
+        self
+    }
+
+    /// The topic this control publishes on (`call:<call_id>` or `job:<job_id>`).
+    pub fn topic(&self) -> Option<&str> {
+        self.tap.as_ref().map(|t| t.topic.as_str())
+    }
+
+    /// Publishes an event on this control's topic; nothing when it has none.
+    pub fn publish(&self, kind: &'static str, data: Value) {
+        if let Some(t) = &self.tap {
+            t.bus.publish(&t.topic, kind, data);
+        }
     }
 
     /// Sets the caller's memory-guard overrides (once; later calls are ignored).
@@ -175,24 +303,72 @@ impl JobCtl {
         if let Some(s) = &self.sink {
             s(&Note::Progress { done, total, label });
         }
+        if self.tap.is_some() {
+            // by count, never by time: the same run publishes the same events everywhere
+            let step = if total > 0 { done.saturating_mul(PROGRESS_STEPS) / total } else { (usize::BITS - done.leading_zeros()) as usize };
+            let mut last = self.published.lock().unwrap();
+            if last.as_ref().map(|(l, s)| l != label || *s != step).unwrap_or(true) {
+                *last = Some((label.to_string(), step));
+                drop(last);
+                self.publish("progress", self.with_elapsed(json!({"done": done, "total": total, "label": label})));
+            }
+        }
     }
 
     /// Records a finished piece of the result (visible to `job_status` while running).
     pub fn partial<T: Serialize>(&self, item: &T) {
+        self.partial_with(item, |_| Value::Null);
+    }
+
+    /// As `partial`, with what the op says of the pieces so far, this one included:
+    /// `beside` is called with them, in the order they were recorded, and the object it
+    /// returns goes into the job's `partial` event beside `index` and `item`, and into the
+    /// job's status beside `partial` while it runs. The pieces are held while it is
+    /// called, so what it says and the index it is said with always belong together,
+    /// whatever thread records the next piece. (The eval's `best`: the row a list marks,
+    /// as the rows arrive.)
+    pub fn partial_with<T: Serialize>(&self, item: &T, beside: impl FnOnce(&[Value]) -> Value) {
         if let Ok(v) = serde_json::to_value(item) {
             if let Some(s) = &self.sink {
                 s(&Note::Item(&v));
             }
-            self.prog.lock().unwrap().partial.push(v);
+            let item = self.tap.as_ref().map(|_| v.clone());
+            let (index, extra) = {
+                let mut p = self.prog.lock().unwrap();
+                p.partial.push(v);
+                let extra = match beside(&p.partial) {
+                    Value::Object(extra) => extra,
+                    _ => serde_json::Map::new(),
+                };
+                if !extra.is_empty() {
+                    p.beside = extra.clone();
+                }
+                (p.partial.len() - 1, extra)
+            };
+            match (&self.tap, item) {
+                (Some(t), Some(item)) if t.job => {
+                    let mut data = json!({"index": index, "item": item});
+                    for (k, x) in extra {
+                        data[k.as_str()] = x;
+                    }
+                    self.publish("partial", self.with_elapsed(data));
+                }
+                (Some(_), Some(item)) => self.publish("item", item),
+                _ => {}
+            }
         }
     }
 
     /// Passes a streamed item to the sink without keeping it.
     pub fn emit<T: Serialize>(&self, item: &T) {
-        if let Some(s) = &self.sink {
-            if let Ok(v) = serde_json::to_value(item) {
+        if self.sink.is_none() && self.tap.is_none() {
+            return;
+        }
+        if let Ok(v) = serde_json::to_value(item) {
+            if let Some(s) = &self.sink {
                 s(&Note::Item(&v));
             }
+            self.publish("item", v);
         }
     }
 
@@ -231,9 +407,9 @@ pub static OPS: &[OpDef] = &[
     OpDef { name: "verify", summary: "Compare models with their golden_check.json (PyTorch reference logits) at the acceptance tolerances: fp32, qat_sim, and fp32_k2 / fp32_k4 for MoE.", kind: OpKind::Sync, schema: run_ops::verify_schema, run: run_ops::verify },
     OpDef { name: "eval", summary: "The eval suite: models x variants over eval_prompts.json and/or prompt files (CE, PPL, sparsity, expert load). Writes result.json and report.md under <out_dir>/<job_id>/.", kind: OpKind::Job, schema: run_ops::eval_schema, run: run_ops::eval },
     OpDef { name: "bench", summary: "Generation and prefill speed per model variant: warm-up, repeats, median and spread, several prompt lengths. `contended` is set when another operation ran meanwhile.", kind: OpKind::Job, schema: run_ops::bench_schema, run: run_ops::bench },
-    OpDef { name: "chat_script", summary: "Run a whole multi-turn Lain-at-NAVI chat from a list of steps (user message, optional scripted Lain reply) and return every turn, the final agent state and totals.", kind: OpKind::Job, schema: chat_ops::chat_script_schema, run: chat_ops::chat_script },
+    OpDef { name: "chat_script", summary: "Run a multi-turn chat script from a list of steps (user message, optional scripted reply) and return every turn, the final agent state and totals.", kind: OpKind::Job, schema: chat_ops::chat_script_schema, run: chat_ops::chat_script },
     OpDef { name: "chat_open", summary: "Open an interactive chat session (agent memory + KV cache) and return its session_id. Any number of sessions: each holds a memory-governor reservation for its KV cache until chat_close or exit. `mem_guard` here becomes the session's own policy.", kind: OpKind::Sync, schema: chat_ops::chat_open_schema, run: chat_ops::chat_open },
-    OpDef { name: "chat_send", summary: "One user turn in a chat session: generated by the model, or with a scripted Lain reply that is processed exactly as model output (tags executed).", kind: OpKind::Sync, schema: chat_ops::chat_send_schema, run: chat_ops::chat_send },
+    OpDef { name: "chat_send", summary: "One user turn in a chat session: generated by the model, or with a scripted reply that is processed exactly as model output (tags executed).", kind: OpKind::Sync, schema: chat_ops::chat_send_schema, run: chat_ops::chat_send },
     OpDef { name: "chat_state", summary: "A chat session's state: identity, bond, mood, memories, episodes, tools, token counters, config.", kind: OpKind::Sync, schema: chat_ops::chat_state_schema, run: chat_ops::chat_state },
     OpDef { name: "chat_edit", summary: "Edit a chat session: undo, regenerate, clear, new boot, identity, bond, mood, memories, config.", kind: OpKind::Sync, schema: chat_ops::chat_edit_schema, run: chat_ops::chat_edit },
     OpDef { name: "chat_close", summary: "Close a chat session and free its KV cache.", kind: OpKind::Sync, schema: chat_ops::chat_close_schema, run: chat_ops::chat_close },
@@ -271,6 +447,7 @@ pub static OPS: &[OpDef] = &[
     OpDef { name: "trace_dla", summary: "Direct logit attribution: how much each layer's attention, FFN, expert and anchor output adds to a target token's logit.", kind: OpKind::Sync, schema: interp_ops::trace_dla_schema, run: interp_ops::trace_dla },
     OpDef { name: "trace_attn", summary: "Attention patterns per layer and head for a prompt, with per-head summaries.", kind: OpKind::Sync, schema: interp_ops::trace_attn_schema, run: interp_ops::trace_attn },
     OpDef { name: "trace_patch", summary: "Activation patching: copy each site and position from a clean run into a corrupt run and measure how much of the clean behaviour returns.", kind: OpKind::Job, schema: interp_ops::trace_patch_schema, run: interp_ops::trace_patch },
+    OpDef { name: "trace_flow", summary: "3D interpretability flow trace: residual trajectories (3D PCA), logit lens, neuron activity landscapes, attention arcs, MoE router flows, and live neuron/vector interventions with optional baseline diff.", kind: OpKind::Sync, schema: interp_ops::trace_flow_schema, run: interp_ops::trace_flow },
     OpDef { name: "neuron_find", summary: "Find FFN / expert hidden units by activation on documents, ranked by selectivity against a contrast group, with their top examples.", kind: OpKind::Job, schema: interp_ops::neuron_find_schema, run: interp_ops::neuron_find },
     OpDef { name: "neuron_edit", summary: "Edit hidden units (ablate, scale, clamp, force an expert) and measure the effect: CE with a paired bootstrap, last-position distribution shift, generation side by side.", kind: OpKind::Job, schema: interp_ops::neuron_edit_schema, run: interp_ops::neuron_edit },
     OpDef { name: "steer_fit", summary: "Fit a steering vector: the difference of mean activations between two groups of documents at a residual site.", kind: OpKind::Sync, schema: interp_ops::steer_fit_schema, run: interp_ops::steer_fit },
@@ -299,6 +476,70 @@ pub static OPS: &[OpDef] = &[
     OpDef { name: "adapters", summary: "The loaded Cart-LoRA adapters, in load order: header, resident bytes, users, governor reservation, scratch-buffer fit, and (with `model`) whether each fits that model.", kind: OpKind::Sync, schema: lora_ops::adapters_schema, run: lora_ops::adapters },
     OpDef { name: "adapter_unload", summary: "Drop a loaded Cart-LoRA adapter (or every unused one) and release its reservation. An adapter a chat session or a running op still uses stays.", kind: OpKind::Sync, schema: lora_ops::adapter_unload_schema, run: lora_ops::adapter_unload },
     OpDef { name: "adapter_route", summary: "Which adapter the cartridge's AUTO routing would pick for a user turn (keywords, bond gate, wired gate), over the loaded adapters or a lora_registry.json, with every bank's score. Nothing is attached.", kind: OpKind::Sync, schema: lora_ops::adapter_route_schema, run: lora_ops::adapter_route },
+    // ---- settings (settings_ops) ----
+    OpDef { name: "settings_get", summary: "The settings this run reads: the mode (builtin, shared or profile), the profile, the settings file and its SHA-256, and for every setting its value in force, where that comes from, its scope and whether this run reads it.", kind: OpKind::Sync, schema: settings_ops::settings_get_schema, run: settings_ops::settings_get },
+    OpDef { name: "settings_set", summary: "Set or clear settings for this session (this MCP connection or CLI process, in memory), or, for the user's own front end and a run started with --settings-write, save them to this run's settings file and remember what the app keeps between runs. An argument a later call leaves out is filled from them and that call's result says so.", kind: OpKind::Sync, schema: settings_ops::settings_set_schema, run: settings_ops::settings_set },
+    OpDef { name: "settings_write", summary: "Write a settings file at an explicit path: the given values, or what is in force now, as the file's values or as a named profile. No location is ever picked, and the settings file the TUI reads is refused unless the run was started with --settings-write.", kind: OpKind::Sync, schema: settings_ops::settings_write_schema, run: settings_ops::settings_write },
+    OpDef { name: "settings_profile", summary: "Create, rename, delete, copy or switch to a profile of this run's own settings file. Answers as settings_get. Needs the permission to save: the user's own front end, or a run started with --settings-write.", kind: OpKind::Sync, schema: settings_ops::settings_profile_schema, run: settings_ops::settings_profile },
+    // ---- runs (session_ops): a generation that outlives its call, streamed on the bus ----
+    OpDef { name: "prompts", summary: "The built-in prompts and those of the given prompt files, with their token counts. A file that cannot be read as prompts is a usage error naming it.", kind: OpKind::Sync, schema: session_ops::prompts_schema, run: session_ops::prompts },
+    OpDef { name: "run_plan", summary: "Resolve the slots of an arena run into sides (precision and top-k left on auto, two slots of one model, the default slots) and say what the memory guard and the ask-first budget would answer. Loads nothing, reserves nothing.", kind: OpKind::Sync, schema: session_ops::run_plan_schema, run: session_ops::run_plan },
+    OpDef { name: "run_start", summary: "Start a run: one prompt on one or more sides, generated in lockstep from one seed and streamed token by token on the event topic of the run. Returns its run_id as soon as the models are loaded; a refusal of the memory guard is this call's error.", kind: OpKind::Sync, schema: session_ops::run_start_schema, run: session_ops::run_start },
+    OpDef { name: "run_retune", summary: "Change a run in mid-stream: another variant for a one-sided run (what was not shown yet is dropped and generation goes on from what was shown), or pacing on or off.", kind: OpKind::Sync, schema: session_ops::run_retune_schema, run: session_ops::run_retune },
+    OpDef { name: "run_stop", summary: "Stop a run and keep what was shown: it can still be read and flagged.", kind: OpKind::Sync, schema: session_ops::run_stop_schema, run: session_ops::run_stop },
+    OpDef { name: "run_state", summary: "A run in full: its state, every side's text and tokens with their statistics, on request the comparison figures of two sides and of all of them, and its flags. Without run_id: the runs of the calling client.", kind: OpKind::Sync, schema: session_ops::run_state_schema, run: session_ops::run_state },
+    OpDef { name: "run_flag", summary: "Flag a side of a run good or bad, or record which side was picked against each other one; the records are built from the run itself and appended to the ledger.", kind: OpKind::Sync, schema: session_ops::run_flag_schema, run: session_ops::run_flag },
+    OpDef { name: "run_close", summary: "Close a run: stop it if it still runs, and forget it.", kind: OpKind::Sync, schema: session_ops::run_close_schema, run: session_ops::run_close },
+    // ---- front end (app_ops, front_ops): the event stream and the tables a front end is built from ----
+    OpDef { name: "events", summary: "Read the event stream of this process: what calls, runs, chats and jobs publish while they work (tokens, progress, partial rows, state changes), in order, from a cursor. One call is one poll; `wait_ms` makes it a long poll.", kind: OpKind::Sync, schema: app_ops::events_schema, run: app_ops::events },
+    OpDef { name: "describe", summary: "The tables a front end is built from, as data: actions with their keys, menus and effects, views, the registry by group, the form of an op, themes, special tokens, table columns, dialog choices, and version and counts.", kind: OpKind::Sync, schema: front_ops::describe_schema, run: front_ops::describe },
+    OpDef { name: "result_view", summary: "A result shaped for display: its summary, and the sections a renderer draws (heatmap, bars, table, scatter, side-by-side text, token strip), chosen by the result's schema, with the follow-up calls it offers. From a job, a result object or a result file.", kind: OpKind::Sync, schema: front_ops::result_view_schema, run: front_ops::result_view },
+    OpDef { name: "form_save", summary: "Save the arguments of an op, complete or not, as a form file at an explicit path.", kind: OpKind::Sync, schema: front_ops::form_save_schema, run: front_ops::form_save },
+    OpDef { name: "form_load", summary: "Read a form file written by form_save: the op and its arguments.", kind: OpKind::Sync, schema: front_ops::form_load_schema, run: front_ops::form_load },
+    OpDef { name: "fs_list", summary: "List one directory for a file browser: directories first, at most 2,000 entries, with the completion of a name prefix. Reads no file.", kind: OpKind::Sync, schema: front_ops::fs_list_schema, run: front_ops::fs_list },
+    // ---- security, RBAC/ACL, API keys and audit (auth_ops) ----
+    OpDef { name: "auth_whoami", summary: "Report the authenticated principal, role, allowed/denied scopes, budget usage, path sandbox status, and local node identity.", kind: OpKind::Sync, schema: auth_ops::auth_whoami_schema, run: auth_ops::auth_whoami },
+    OpDef { name: "auth_users", summary: "List all configured user accounts with their roles and login timestamps (password hashes are never returned).", kind: OpKind::Sync, schema: auth_ops::auth_users_schema, run: auth_ops::auth_users },
+    OpDef { name: "auth_user_upsert", summary: "Create or update a user account with an Argon2id password hash, RBAC role, and active status.", kind: OpKind::Sync, schema: auth_ops::auth_user_upsert_schema, run: auth_ops::auth_user_upsert },
+    OpDef { name: "auth_user_delete", summary: "Delete a user account and revoke all of its active sessions immediately.", kind: OpKind::Sync, schema: auth_ops::auth_user_delete_schema, run: auth_ops::auth_user_delete },
+    OpDef { name: "auth_keys", summary: "List all API keys with their prefixes, roles, scopes, budgets, and revocation status (raw secrets are never returned).", kind: OpKind::Sync, schema: auth_ops::auth_keys_schema, run: auth_ops::auth_keys },
+    OpDef { name: "auth_key_create", summary: "Mint a scoped Bearer API key (`tch_...`) with role, optional op allow/deny lists, call/time budget, and expiry. Returns the secret once.", kind: OpKind::Sync, schema: auth_ops::auth_key_create_schema, run: auth_ops::auth_key_create },
+    OpDef { name: "auth_key_revoke", summary: "Immediately revoke an API key by id or prefix and terminate sessions derived from it.", kind: OpKind::Sync, schema: auth_ops::auth_key_revoke_schema, run: auth_ops::auth_key_revoke },
+    OpDef { name: "audit_log", summary: "Query recent structured security and operation audit entries with optional principal, op, and denied-only filters.", kind: OpKind::Sync, schema: auth_ops::audit_log_schema, run: auth_ops::audit_log },
+    // ---- cluster federation (cluster_ops) ----
+    OpDef { name: "cluster_nodes", summary: "List the local node and all registered peer nodes with live health, latency, runnable/loaded models, and aggregated RAM and CPU cores.", kind: OpKind::Sync, schema: cluster_ops::cluster_nodes_schema, run: cluster_ops::cluster_nodes },
+    OpDef { name: "cluster_node_add", summary: "Register or update a remote `tachibana serve` peer node in the cluster and optionally probe its health.", kind: OpKind::Sync, schema: cluster_ops::cluster_node_add_schema, run: cluster_ops::cluster_node_add },
+    OpDef { name: "cluster_node_remove", summary: "Remove a peer node from the cluster by id or name.", kind: OpKind::Sync, schema: cluster_ops::cluster_node_remove_schema, run: cluster_ops::cluster_node_remove },
+    OpDef { name: "cluster_dispatch", summary: "Execute any operation on a named cluster node or 'auto' (best online node holding the target model with most free memory).", kind: OpKind::Sync, schema: cluster_ops::cluster_dispatch_schema, run: cluster_ops::cluster_dispatch },
+    OpDef { name: "cluster_broadcast", summary: "Fan out an operation in parallel across multiple or all online cluster nodes and collect per-node results and latencies.", kind: OpKind::Sync, schema: cluster_ops::cluster_broadcast_schema, run: cluster_ops::cluster_broadcast },
+    // ---- autonomous agent harness & artifact registry (harness_ops) ----
+    OpDef { name: "harness_run", summary: "Launch a multi-step research playbook (a built-in recipe, or a custom step DAG with `$steps` templating, budgets and approval gates).", kind: OpKind::Sync, schema: harness_ops::harness_run_schema, run: harness_ops::harness_run },
+    OpDef { name: "harness_status", summary: "Read the live state, step outcomes, pending approval gate, budget counters, and artifact URIs of a harness run.", kind: OpKind::Sync, schema: harness_ops::harness_status_schema, run: harness_ops::harness_status },
+    OpDef { name: "harness_list", summary: "List all harness runs and available built-in playbook templates.", kind: OpKind::Sync, schema: harness_ops::harness_list_schema, run: harness_ops::harness_list },
+    OpDef { name: "harness_control", summary: "Approve or reject a pending human-in-the-loop gate, or pause, resume, or cancel an active harness run.", kind: OpKind::Sync, schema: harness_ops::harness_control_schema, run: harness_ops::harness_control },
+    OpDef { name: "artifacts_list", summary: "List structured research artifacts indexed under `tachibana://artifact/<id>` URIs.", kind: OpKind::Sync, schema: harness_ops::artifacts_list_schema, run: harness_ops::artifacts_list },
+    OpDef { name: "artifact_read", summary: "Read a structured artifact's metadata and full JSON payload by ID or `tachibana://artifact/<id>` URI.", kind: OpKind::Sync, schema: harness_ops::artifact_read_schema, run: harness_ops::artifact_read },
+    // ---- Lab DAG workflow compositor & expanded dataflow ops (workflow_ops) ----
+    OpDef { name: "workflow_validate", summary: "Validate a Lab DAG WorkflowGraph for acyclicity, valid op names, edge endpoints, and parallel execution wave schedule.", kind: OpKind::Sync, schema: workflow_ops::workflow_validate_schema, run: workflow_ops::workflow_validate },
+    OpDef { name: "workflow_run", summary: "Run a saved or inline workflow graph with parallel waves, wire data, cluster routing and input overrides.", kind: OpKind::Sync, schema: workflow_ops::workflow_run_schema, run: workflow_ops::workflow_run },
+    OpDef { name: "workflow_status", summary: "Read the per-node execution states, timings, wire outputs, and artifact URIs of a workflow run.", kind: OpKind::Sync, schema: workflow_ops::workflow_status_schema, run: workflow_ops::workflow_status },
+    OpDef { name: "workflow_cancel", summary: "Cancel a running workflow DAG mid-flight (owner or admin).", kind: OpKind::Sync, schema: workflow_ops::workflow_cancel_schema, run: workflow_ops::workflow_cancel },
+    OpDef { name: "workflow_save", summary: "Validate and save a workflow to the library.", kind: OpKind::Sync, schema: workflow_ops::workflow_save_schema, run: workflow_ops::workflow_save },
+    OpDef { name: "workflow_load", summary: "Load a saved workflow or built-in starter WorkflowGraph by ID.", kind: OpKind::Sync, schema: workflow_ops::workflow_load_schema, run: workflow_ops::workflow_load },
+    OpDef { name: "workflow_list", summary: "List all saved workflows and built-in starter graphs in the workflow library.", kind: OpKind::Sync, schema: workflow_ops::workflow_list_schema, run: workflow_ops::workflow_list },
+    OpDef { name: "workflow_delete", summary: "Delete a saved workflow from the library by ID.", kind: OpKind::Sync, schema: workflow_ops::workflow_delete_schema, run: workflow_ops::workflow_delete },
+    OpDef { name: "data_transform", summary: "Pure JSON dataflow transform (extract, merge, template, math, filter, sort_top, diff_json, switch) for passing data between operations.", kind: OpKind::Sync, schema: workflow_ops::data_transform_schema, run: workflow_ops::data_transform },
+    OpDef { name: "prompt_template", summary: "Render a `{{key}}` prompt template with variables and optional sweep expansion into a prompt batch.", kind: OpKind::Sync, schema: workflow_ops::prompt_template_schema, run: workflow_ops::prompt_template },
+    OpDef { name: "batch_fanout", summary: "Map any operation in parallel across an array of values (prompts, models, seeds, layers) locally or across cluster nodes.", kind: OpKind::Sync, schema: workflow_ops::batch_fanout_schema, run: workflow_ops::batch_fanout },
+    // ---- TachibanaScript, Jupyter-style notebooks, and cron/timer scheduler (script_ops) ----
+    OpDef { name: "script_run", summary: "Evaluate TachibanaScript code (or a stateful Jupyter-style notebook cell via `kernel_id`) with `@op(...)`, cluster routing, loops, pipes, and artifact creation.", kind: OpKind::Sync, schema: script_ops::script_run_schema, run: script_ops::script_run },
+    OpDef { name: "script_compile", summary: "Bi-directional compiler between TachibanaScript source code and Lab Visual DAG WorkflowGraph JSON.", kind: OpKind::Sync, schema: script_ops::script_compile_schema, run: script_ops::script_compile },
+    OpDef { name: "notebook_list", summary: "List saved notebooks, built-in starter notebooks, and active stateful kernel sessions.", kind: OpKind::Sync, schema: script_ops::notebook_list_schema, run: script_ops::notebook_list },
+    OpDef { name: "notebook_save", summary: "Persist a multi-cell Jupyter-style Tachibana notebook (`.tnb.json`) to the notebook library.", kind: OpKind::Sync, schema: script_ops::notebook_save_schema, run: script_ops::notebook_save },
+    OpDef { name: "notebook_load", summary: "Load a saved or built-in Tachibana notebook by ID.", kind: OpKind::Sync, schema: script_ops::notebook_load_schema, run: script_ops::notebook_load },
+    OpDef { name: "schedule_create", summary: "Schedule any Lab workflow, TachibanaScript/notebook, harness playbook, or op on a recurring interval, 5-field cron expression, or one-shot timer.", kind: OpKind::Sync, schema: script_ops::schedule_create_schema, run: script_ops::schedule_create },
+    OpDef { name: "schedule_list", summary: "List all configured schedules and timers with trigger specs, next run times, run counts, and recent execution logs.", kind: OpKind::Sync, schema: script_ops::schedule_list_schema, run: script_ops::schedule_list },
+    OpDef { name: "schedule_control", summary: "Enable, disable, immediately trigger (`run_now`), or delete a scheduled workflow/script timer.", kind: OpKind::Sync, schema: script_ops::schedule_control_schema, run: script_ops::schedule_control },
 ];
 
 pub fn find_op(name: &str) -> Option<&'static OpDef> {
@@ -312,6 +553,12 @@ pub fn find_op(name: &str) -> Option<&'static OpDef> {
 /// the job manager (the CLI runs it inline) is admitted here with the same plan the manager
 /// would use, so there is one admission rule for jobs. A governor refusal comes back as
 /// `guard::ResourceRefused`; a warning as `resource_warning` on the result.
+///
+/// Settings act here and nowhere else: before the op runs, arguments the caller left out
+/// are filled from the context's settings (`settings::Settings::fill`), and a result that
+/// settings touched carries a `settings` block saying which file, which profile and what
+/// was applied. A context on built-in settings (every one that was not handed others)
+/// fills nothing and adds nothing.
 pub fn run_op(ctx: &Ctx, name: &str, arguments: Value, ctl: &JobCtl) -> Result<Value> {
     let op = find_op(name).ok_or_else(|| bad(format!("unknown operation {name:?}")))?;
     run_def(ctx, op, arguments, ctl)
@@ -322,6 +569,8 @@ pub fn run_op(ctx: &Ctx, name: &str, arguments: Value, ctl: &JobCtl) -> Result<V
 /// (`JobManager::submit`), which is how a test runs an operation that is not registered.
 pub fn run_def(ctx: &Ctx, op: &OpDef, mut arguments: Value, ctl: &JobCtl) -> Result<Value> {
     let mem_guard = guard::take_mem_guard(&mut arguments)?;
+    guard::check_outputs(ctx, op, &arguments)?;
+    let applied = ctx.fill_call(op, &mut arguments);
     let ov = guard::overrides_for(ctx, op, ctl, mem_guard);
     let _guard = ctx.enter(op.name);
     let _frame = guard::enter(ov.clone(), op.kind == OpKind::Job);
@@ -333,8 +582,22 @@ pub fn run_def(ctx: &Ctx, op: &OpDef, mut arguments: Value, ctl: &JobCtl) -> Res
             o.insert("oversubscribed".into(), json!(st.system.cores.map(|c| st.threads_active > c).unwrap_or(false)));
         }
     }
+    if let Some(applied) = applied {
+        ctx.report_settings(op, &ov, applied, &mut result);
+    }
     guard::attach_warnings(&mut result, guard::take_warnings());
     Ok(result)
+}
+
+/// The argument a filled call carries from `Ctx::prefill` to `run_def`: the number of the
+/// record of what was filled. It is taken off before the op sees its arguments; one that
+/// names no record is left in place, and the op refuses it as any unknown argument.
+pub const SETTINGS_TICKET: &str = "__settings_ticket";
+
+/// The ops that report the settings themselves: nothing is filled into them and their
+/// results carry no `settings` block.
+fn is_settings_op(op: &str) -> bool {
+    matches!(op, "settings_get" | "settings_set" | "settings_write" | "settings_profile")
 }
 
 /// An op's argument schema as callers see it: its own, plus the common `mem_guard`.
@@ -385,6 +648,39 @@ pub struct Ctx {
     exclusive_started: AtomicU64,
     /// Which shell runs the ops (`cli`, `mcp`): recorded as the `source` of a flag.
     origin: OnceLock<&'static str>,
+    /// The settings of this run: built-in unless the front end handed others in
+    /// (`set_settings`). Session values (`settings_set`) live in them.
+    settings: RwLock<Settings>,
+    /// `--settings-write`: `settings_write` may write the protected file.
+    settings_write: AtomicBool,
+    /// The settings file the TUI reads, which `settings_write` refuses to write.
+    protected_settings: Mutex<Option<PathBuf>>,
+    /// What `prefill` filled, by ticket, until `run_def` collects it.
+    tickets: Mutex<HashMap<u64, Applied>>,
+    next_ticket: AtomicU64,
+    /// The event stream of this context, the calls in flight on it and the memory-guard
+    /// scopes of its clients. `Ctx::call` (in `crate::bus`) is the door every front end
+    /// but the CLI calls through.
+    pub bus: Arc<Bus>,
+    /// The runs of the playground and the arena (`run_start` and friends).
+    pub runs: crate::runs::RunTable,
+    /// Production authentication, RBAC/ACL, path sandbox, budgets, and audit log.
+    pub auth: Arc<crate::auth::AuthManager>,
+    /// Multi-node cluster federation registry, remote dispatch, and broadcast engine.
+    pub cluster: Arc<crate::cluster::ClusterManager>,
+    /// Autonomous agent playbook runner and structured artifact registry.
+    pub harness: Arc<crate::harness::HarnessManager>,
+    /// Lab visual DAG workflow compositor library and parallel wave scheduler.
+    pub workflows: Arc<crate::workflow::WorkflowManager>,
+    /// TachibanaScript interpreter, stateful Jupyter-style notebook kernels, and notebook library.
+    pub scripts: Arc<crate::script::ScriptManager>,
+    /// Built-in cron, interval, and one-shot timer scheduler for workflows, scripts, playbooks, and ops.
+    pub scheduler: Arc<crate::scheduler::SchedulerManager>,
+    /// Native + external inference provider registry (tachibana-core, OpenAI HTTP+SSE, Sidecar, optional FFI).
+    pub providers: Arc<crate::providers::ProviderRegistry>,
+    /// Weak self-reference populated in `Ctx::open_with_clock` so ops like `cluster_dispatch`,
+    /// `harness_run`, and `workflow_run` can invoke nested `Ctx::call` cleanly.
+    self_ref: OnceLock<Weak<Ctx>>,
 }
 
 struct Cached {
@@ -442,9 +738,51 @@ impl Drop for OpGuard<'_> {
     }
 }
 
-/// Ops that only read job state do not disturb a benchmark.
+/// Ops that only read state (jobs, the books, a ledger, the event stream, the tables of a
+/// front end, a run) do not disturb a benchmark: they are not counted as company for
+/// `bench`'s `contended`, and `bench {exclusive}` does not wait for them.
 fn is_passive(op: &str) -> bool {
-    matches!(op, "job_status" | "job_cancel" | "jobs" | "resources" | "resources_policy" | "resources_preflight" | "models_loaded" | "flags_list" | "flags_get" | "adapters" | "adapter_route")
+    matches!(
+        op,
+        "job_status"
+            | "job_cancel"
+            | "jobs"
+            | "resources"
+            | "resources_policy"
+            | "resources_preflight"
+            | "models_loaded"
+            | "flags_list"
+            | "flags_get"
+            | "adapters"
+            | "adapter_route"
+            | "events"
+            | "describe"
+            | "run_state"
+            | "run_plan"
+            | "prompts"
+            | "fs_list"
+            | "form_load"
+            | "result_view"
+            | "auth_whoami"
+            | "auth_users"
+            | "auth_keys"
+            | "audit_log"
+            | "cluster_nodes"
+            | "harness_status"
+            | "harness_list"
+            | "artifacts_list"
+            | "artifact_read"
+            | "workflow_list"
+            | "workflow_load"
+            | "workflow_status"
+            | "workflow_validate"
+            | "data_transform"
+            | "prompt_template"
+            | "script_compile"
+            | "notebook_list"
+            | "notebook_load"
+            | "schedule_list"
+    ) || is_settings_op(op)
 }
 
 impl Ctx {
@@ -454,6 +792,12 @@ impl Ctx {
 
     /// As `open`, with another governor (tests use one over a `resources::FixedProbe`).
     pub fn open_with(root: PathBuf, governor: Governor) -> Result<Arc<Self>> {
+        Self::open_with_clock(root, governor, Arc::new(bus::SystemClock::new()))
+    }
+
+    /// As `open_with`, with the clock the bus stamps events with and paces by (tests use a
+    /// `bus::ManualClock`, so that nothing depends on real time).
+    pub fn open_with_clock(root: PathBuf, governor: Governor, clock: Arc<dyn bus::Clock>) -> Result<Arc<Self>> {
         if !root.is_dir() {
             return Err(bad(format!("models root {} does not exist (use --root or LAIN_MODELS_ROOT)", root.display())));
         }
@@ -461,7 +805,8 @@ impl Ctx {
         let tok = Arc::new(Tokenizer::load(&tok_path)?);
         let tok_hash = hash_file(&tok_path)?;
         let entries = registry::scan(&root, Some(tok.vocab_size()))?;
-        Ok(Arc::new(Self {
+        let providers = Arc::new(crate::providers::ProviderRegistry::with_native(&root));
+        let ctx = Arc::new(Self {
             root,
             tok,
             tok_hash,
@@ -482,17 +827,207 @@ impl Ctx {
             exclusive_waiting: AtomicUsize::new(0),
             exclusive_started: AtomicU64::new(0),
             origin: OnceLock::new(),
-        }))
+            settings: RwLock::new(Settings::builtin()),
+            settings_write: AtomicBool::new(false),
+            protected_settings: Mutex::new(None),
+            tickets: Mutex::new(HashMap::new()),
+            next_ticket: AtomicU64::new(1),
+            bus: Bus::new(clock),
+            runs: crate::runs::RunTable::default(),
+            auth: Arc::new(crate::auth::AuthManager::new_in_memory()),
+            cluster: Arc::new(crate::cluster::ClusterManager::default()),
+            harness: Arc::new(crate::harness::HarnessManager::default()),
+            workflows: Arc::new(crate::workflow::WorkflowManager::default()),
+            scripts: Arc::new(crate::script::ScriptManager::default()),
+            scheduler: Arc::new(crate::scheduler::SchedulerManager::default()),
+            providers,
+            self_ref: OnceLock::new(),
+        });
+        let _ = ctx.self_ref.set(Arc::downgrade(&ctx));
+        Ok(ctx)
     }
 
-    /// Names the shell this context serves (`"cli"`, `"mcp"`); the first call wins.
+    /// Upgrades the context's internal weak self-reference to an `Arc<Ctx>`.
+    pub fn self_arc(&self) -> Option<Arc<Self>> {
+        self.self_ref.get().and_then(|w| w.upgrade())
+    }
+
+    /// As `open_with`, on the given settings (`set_settings`).
+    pub fn open_with_settings(root: PathBuf, governor: Governor, settings: Settings) -> Result<Arc<Self>> {
+        let ctx = Self::open_with(root, governor)?;
+        ctx.set_settings(settings);
+        Ok(ctx)
+    }
+
+    /// The settings of this run (a copy).
+    pub fn settings(&self) -> Settings {
+        self.settings.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Reads the settings of this run in place, without copying them.
+    pub fn read_settings<R>(&self, read: impl FnOnce(&Settings) -> R) -> R {
+        read(&self.settings.read().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// Makes `settings` the settings of this run: arguments left out are filled from them,
+    /// `default_threads` follows `threads.default`, and what they say about the memory
+    /// guard is handed to this context's governor, below the environment.
+    pub fn set_settings(&self, settings: Settings) {
+        let layer = settings.governor_layer();
+        *self.settings.write().unwrap_or_else(|p| p.into_inner()) = settings;
+        self.governor.apply_settings(layer);
+        self.jobs.wake();
+    }
+
+    /// Changes the settings of this run in place (a session value, a profile picked in the
+    /// TUI), then hands the governor what they now say.
+    pub fn update_settings<R>(&self, change: impl FnOnce(&mut Settings) -> R) -> R {
+        let (out, layer) = {
+            let mut st = self.settings.write().unwrap_or_else(|p| p.into_inner());
+            let out = change(&mut st);
+            (out, st.governor_layer())
+        };
+        self.governor.apply_settings(layer);
+        self.jobs.wake();
+        out
+    }
+
+    /// `--settings-write`: lets `settings_write` write the protected settings file.
+    pub fn allow_settings_write(&self, allow: bool) {
+        self.settings_write.store(allow, Ordering::SeqCst);
+    }
+
+    pub fn settings_write_allowed(&self) -> bool {
+        self.settings_write.load(Ordering::SeqCst)
+    }
+
+    /// Names the settings file the TUI reads, which `settings_write` then refuses to write
+    /// unless `allow_settings_write` was called. The binary sets it for every headless
+    /// run; a context nobody told has none.
+    pub fn protect_settings_file(&self, path: Option<PathBuf>) {
+        *self.protected_settings.lock().unwrap() = path;
+    }
+
+    pub fn protected_settings_file(&self) -> Option<PathBuf> {
+        self.protected_settings.lock().unwrap().clone()
+    }
+
+    fn cores(&self) -> usize {
+        self.governor.system().cores.or_else(|| std::thread::available_parallelism().ok().map(|n| n.get())).unwrap_or(1)
+    }
+
+    /// Fills the arguments a caller left out from this run's settings, ahead of `run_op`:
+    /// for a front end that needs the filled arguments before the op runs (the MCP server
+    /// plans a job's memory from them). What was filled travels with the arguments
+    /// (`SETTINGS_TICKET`) and is reported by the op's result as if `run_op` had filled it.
+    pub fn prefill(&self, op: &OpDef, arguments: &mut Value) {
+        if is_settings_op(op.name) || !arguments.is_object() {
+            return;
+        }
+        let applied = {
+            let st = self.settings.read().unwrap_or_else(|p| p.into_inner());
+            if st.is_plain() {
+                return;
+            }
+            st.fill_on(op, arguments, &|| self.cores())
+        };
+        if !applied.is_empty() {
+            // unique in this process, and not a number a caller would send by chance
+            let ticket = (self.next_ticket.fetch_add(1, Ordering::SeqCst) << 32) | (draw_seed() & 0xffff_ffff);
+            self.tickets.lock().unwrap().insert(ticket, applied);
+            arguments[SETTINGS_TICKET] = json!(ticket);
+        }
+    }
+
+    /// The fill step of `run_def`. `None` when settings have no part in this call.
+    fn fill_call(&self, op: &OpDef, arguments: &mut Value) -> Option<Applied> {
+        if is_settings_op(op.name) {
+            return None;
+        }
+        // what `prefill` filled for this call already
+        let earlier = match arguments.get(SETTINGS_TICKET).and_then(|t| t.as_u64()) {
+            Some(t) => self.tickets.lock().unwrap().remove(&t),
+            None => None,
+        };
+        if earlier.is_some() {
+            if let Some(o) = arguments.as_object_mut() {
+                o.remove(SETTINGS_TICKET);
+            }
+        }
+        let st = self.settings.read().unwrap_or_else(|p| p.into_inner());
+        if st.is_plain() && earlier.is_none() {
+            return None;
+        }
+        let mut applied = st.fill_on(op, arguments, &|| self.cores());
+        if let Some(e) = earlier {
+            applied.merge(e);
+        }
+        Some(applied)
+    }
+
+    /// Adds the `settings` block to a result: what was filled, and the settings in force
+    /// that are not arguments (`settings::START_KEYS`), each only when the settings value
+    /// is the one that holds for this call.
+    fn report_settings(&self, op: &OpDef, ov: &Overrides, mut applied: Applied, result: &mut Value) {
+        let st = self.settings();
+        // the default thread count, for an op that has no thread argument of its own
+        let schema = (op.schema)();
+        let has_threads = ["threads", "workers"].iter().any(|n| schema.get("properties").map(|p| p.get(*n).is_some()).unwrap_or(false));
+        if !has_threads {
+            if let Some((v, src)) = st.explicit(settings::key::THREADS) {
+                applied.note(settings::key::THREADS, v, &src);
+            }
+        }
+        // the memory guard: the policy when it is the settings' that decided, the headroom
+        // and the safety factor unless the environment fixed them
+        let (policy, scope) = self.governor.effective_policy(ov);
+        if matches!(scope, resources::Scope::Profile | resources::Scope::Settings) {
+            applied.note(settings::key::MEM_POLICY, json!(policy.label()), &Source::Saved);
+        }
+        let (layer, env_fixed) = (self.governor.settings_layer(), self.governor.env_fixed());
+        if let (false, Some(mb)) = (env_fixed.0, layer.headroom_mb) {
+            applied.note(settings::key::MEM_HEADROOM_MB, json!(mb), &Source::Saved);
+        }
+        if let (false, Some(f)) = (env_fixed.1, layer.safety) {
+            applied.note(settings::key::MEM_SAFETY, json!(f), &Source::Saved);
+        }
+        // the models root, unless --root or the environment named it
+        if let (v, Source::Profile(_) | Source::Saved) = st.lookup(settings::key::MODELS_ROOT) {
+            applied.note(settings::key::MODELS_ROOT, v, &Source::Saved);
+        }
+        if let (Some(block), Some(o)) = (st.block(&applied), result.as_object_mut()) {
+            o.insert("settings".into(), block);
+        }
+    }
+
+    /// Names the shell this context serves (`"cli"`, `"mcp"`); the first call wins. A call
+    /// through the bus names its own door (`bus::Caller::origin`), which outranks this:
+    /// one context can serve a TUI and a web server at once.
     pub fn set_origin(&self, origin: &'static str) {
         let _ = self.origin.set(origin);
     }
 
-    /// The shell this context serves: `cli`, `mcp`, or `ops` for a direct library caller.
+    /// The door the op running on this thread was called through: the caller's origin
+    /// (`tui`, `web`, `mcp`, `cli`) when the call came through the bus, else the shell this
+    /// context serves (`set_origin`), else `ops` for a direct library caller. It is the
+    /// `source` of a flag.
     pub fn origin(&self) -> &'static str {
-        self.origin.get().copied().unwrap_or("ops")
+        bus::origin().or_else(|| self.origin.get().copied()).unwrap_or("ops")
+    }
+
+    /// The graceful stop every front end shares: cancels the calls in flight and every
+    /// job, then waits up to 1.5 s for running jobs to record that.
+    pub fn shutdown(&self) {
+        self.bus.cancel_all();
+        self.runs.shutdown();
+        self.jobs.cancel_all();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        for job in self.jobs.list() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if !job.state().finished() && !left.is_zero() {
+                self.jobs.wait(&job, left);
+            }
+        }
     }
 
     fn enter(&self, op: &str) -> Option<OpGuard<'_>> {
@@ -547,9 +1082,23 @@ impl Ctx {
     }
 
     /// Re-reads `manifest.json` and `<root>/models`.
+    ///
+    /// Publishes `rescanned {count}` on the topic `models` when the list of models (their
+    /// ids, directories or whether each can be run) is not the one before. A rescan that
+    /// finds the same models publishes nothing, so a front end may re-read `models` on
+    /// the event without a loop.
     pub fn rescan(&self) -> Result<Vec<Entry>> {
         let entries = registry::scan(&self.root, Some(self.tok.vocab_size()))?;
-        *self.entries.lock().unwrap() = entries.clone();
+        let key = |list: &[Entry]| list.iter().map(|e| (e.id.clone(), e.dir.clone(), e.runnable())).collect::<Vec<_>>();
+        let changed = {
+            let mut held = self.entries.lock().unwrap();
+            let changed = key(&held) != key(&entries);
+            *held = entries.clone();
+            changed
+        };
+        if changed {
+            self.bus.publish(bus::TOPIC_MODELS, "rescanned", json!({"count": entries.len()}));
+        }
         Ok(entries)
     }
 
@@ -563,15 +1112,32 @@ impl Ctx {
         if reference.is_empty() {
             return Err(bad("model reference is empty"));
         }
+        let check_dir_allowed = |dir: &Path| -> Result<()> {
+            if let Some(caller) = bus::caller() {
+                if !caller.principal.paths.unrestricted {
+                    caller.principal.paths.check_read(dir, &self.root)?;
+                }
+            }
+            Ok(())
+        };
         let as_dir = registry::expand_home(reference);
         if as_dir.is_dir() && as_dir.join("config.json").is_file() {
+            check_dir_allowed(&as_dir)?;
             return Ok(registry::inspect_dir(&as_dir, Some(self.tok.vocab_size())));
         }
         if let Some(e) = self.entries.lock().unwrap().iter().find(|e| e.id == reference) {
+            check_dir_allowed(&e.dir)?;
             return Ok(e.clone());
         }
         // a model exported since the last scan
-        self.rescan()?.into_iter().find(|e| e.id == reference).ok_or_else(|| bad(format!("no model {reference:?}: not a directory with config.json and not an ID under {}", self.root.join("models").display())))
+        let found = self.rescan()?.into_iter().find(|e| e.id == reference).ok_or_else(|| {
+            bad(format!(
+                "no model {reference:?}: not a directory with config.json and not an ID under {}",
+                self.root.join("models").display()
+            ))
+        })?;
+        check_dir_allowed(&found.dir)?;
+        Ok(found)
     }
 
     /// Resolves and loads (or returns the cached) model. A model whose `model.safetensors`
@@ -655,6 +1221,8 @@ impl Ctx {
                 }
             }
         };
+        // a call through the bus says which model it is waiting for
+        bus::publish_to_call("loading", json!({"model_id": e.id}));
         let m = Arc::new(Model::load(&e.dir).with_context(|| format!("loading {}", e.id))?);
         // the load buffer is gone; the weights are now really allocated
         hold.truncate(1);
@@ -781,10 +1349,15 @@ impl Ctx {
     }
 
     /// Threads a job gets when the caller did not say: the cores divided among the jobs
-    /// running now, at least 1.
+    /// running now, at least 1. A run that reads settings follows `threads.default`
+    /// instead when it is set: every core, or a fixed number.
     pub fn default_threads(&self) -> usize {
-        let cores = self.governor.system().cores.or_else(|| std::thread::available_parallelism().ok().map(|n| n.get())).unwrap_or(1);
-        (cores / self.jobs.running().max(1)).max(1)
+        let wanted = self.settings.read().unwrap_or_else(|p| p.into_inner()).threads_default();
+        match wanted {
+            settings::Threads::N(n) => n.max(1),
+            settings::Threads::All => self.cores().max(1),
+            settings::Threads::Auto => (self.cores() / self.jobs.running().max(1)).max(1),
+        }
     }
 
     /// The referenced models, or every runnable one under the root when `refs` is empty.

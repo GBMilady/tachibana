@@ -1,10 +1,51 @@
-//! `models`, `model_info`, `tokenize`.
+//! `models`, `model_info`, `tokenize`, and the figures of a model every list shows (`tag`,
+//! `quant_line`).
 
 use super::{args, bad, Ctx, JobCtl};
 use crate::registry::{Entry, Support};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+/// The badge of a model in a list, as a word: its architecture (`MoE`, `Dense`, `Sparse`),
+/// or `unsup` for a model that cannot be run. (A front end puts its own mark before it:
+/// `!` for a model that loads with a warning, `×` for one that does not run; which of the
+/// two is `support.status`.)
+pub fn tag(e: &Entry) -> &'static str {
+    match e.support {
+        Support::Unsupported(_) => "unsup",
+        _ => e.tag(),
+    }
+}
+
+/// What a model's config says of its quantisation and its residual wiring, as the detail
+/// of a model shows it on one line (`T3-g64, scalar QK-norm, U-Net, x0, sliding KV`).
+/// Empty for a model without a readable config.
+pub fn quant_line(e: &Entry) -> String {
+    let Some(c) = &e.cfg else { return String::new() };
+    let mut feats = Vec::new();
+    if c.q2_alphabet == "ternary3" && c.qat_bits_ffn == 2 {
+        feats.push(if c.ternary_scalefree { "T3 scale-free" } else { "T3-g64" });
+    }
+    if c.act_bf8_qat {
+        feats.push("BF8 act");
+    }
+    if c.qk_norm_scalar {
+        feats.push("scalar QK-norm");
+    } else if c.qk_norm {
+        feats.push("QK-norm");
+    }
+    if c.unet_skips {
+        feats.push("U-Net");
+    }
+    if c.x0_residual {
+        feats.push("x0");
+    }
+    if c.kv_sliding_window > 0 {
+        feats.push("sliding KV");
+    }
+    feats.join(", ")
+}
 
 /// The registry view of one model.
 pub fn model_json(e: &Entry) -> Value {
@@ -18,6 +59,28 @@ pub fn model_json(e: &Entry) -> Value {
     if let Some(r) = reason {
         support["reason"] = json!(r);
     }
+    let ql = quant_line(e);
+    let precision = e.precision();
+    let quant_scheme = if !ql.is_empty() {
+        ql.clone()
+    } else if precision.as_ref().map(|p| p.native_quant == "n64").unwrap_or(false) {
+        "QAT-int".to_string()
+    } else {
+        "FP32".to_string()
+    };
+    let target_label = e
+        .target_label
+        .as_deref()
+        .unwrap_or(if e.n64_tps.is_some() || e.rdram_mb.is_some() { "Target" } else { "Host" });
+    let memory_unit = e.memory_unit.as_deref().unwrap_or("MB");
+    let target_profile = json!({
+        "target_label": target_label,
+        "host_label": "Host",
+        "memory_unit": memory_unit,
+        "est_tok_s": e.n64_tps,
+        "memory_mb": e.rdram_mb,
+        "quant_scheme": quant_scheme,
+    });
     json!({
         "id": e.id,
         "dir": e.dir.display().to_string(),
@@ -25,7 +88,9 @@ pub fn model_json(e: &Entry) -> Value {
         "family": e.family,
         "stage": e.stage,
         "arch": e.tag(),
+        "tag": tag(e),
         "geometry": e.geometry(),
+        "quant_line": ql,
         "params": e.params,
         "seq_len": c.map(|c| c.seq_len),
         "is_moe": e.is_moe(),
@@ -33,10 +98,12 @@ pub fn model_json(e: &Entry) -> Value {
         "native_top_k": c.filter(|c| c.is_moe()).map(|c| c.n_experts_active),
         "n64_tps": e.n64_tps,
         "rdram_mb": e.rdram_mb,
+        "target_profile": target_profile,
         "val_ce": e.val_ce,
         "plain_lain_ce": e.plain_lain_ce,
         "notes": e.notes,
         "support": support,
+        "precision": precision.and_then(|p| serde_json::to_value(p).ok()).unwrap_or(Value::Null),
     })
 }
 
@@ -73,13 +140,17 @@ pub fn models(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
 #[serde(deny_unknown_fields)]
 struct ModelInfoArgs {
     model: String,
+    /// Load the model and hash its weights (default true).
+    #[serde(default)]
+    weights: Option<bool>,
 }
 
 pub fn model_info_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "model": {"type": "string", "description": "A model ID from `models`, or a directory containing config.json and model.safetensors."}
+            "model": {"type": "string", "description": "A model ID from `models`, or a directory containing config.json and model.safetensors."},
+            "weights": {"type": "boolean", "default": true, "description": "false: the config as scanned, without loading the model or hashing its weights (quant_summary, warnings, loaded_params, weights_sha256 and weights_bytes are then null). Default true."}
         },
         "required": ["model"],
         "additionalProperties": false
@@ -92,6 +163,13 @@ pub fn model_info(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let mut out = model_json(&e);
     out["config"] = e.cfg.as_ref().and_then(|c| serde_json::to_value(c).ok()).unwrap_or(Value::Null);
     out["has_golden_check"] = json!(e.dir.join("golden_check.json").is_file());
+    if !a.weights.unwrap_or(true) {
+        // the config as scanned: nothing is loaded, nothing is hashed
+        for k in ["quant_summary", "warnings", "loaded_params", "weights_sha256", "weights_bytes"] {
+            out[k] = Value::Null;
+        }
+        return Ok(ctx.finish("model_info", out, &[]));
+    }
     if e.runnable() {
         let m = ctx.load(&e)?;
         out["quant_summary"] = json!(m.quant_summary());

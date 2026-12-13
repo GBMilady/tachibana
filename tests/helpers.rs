@@ -43,8 +43,10 @@ fn ctx() -> Arc<Ctx> {
     Ctx::open_with(root(), Governor::new(probe, cfg, None)).unwrap()
 }
 
+/// The binary on the fixture root, with the memory guard switched off by its documented
+/// variable: these tests are about wording, not about what the machine has free.
 fn cli(args: &[&str]) -> Output {
-    Command::new(BIN).arg("--root").arg(root()).args(args).output().unwrap()
+    Command::new(BIN).arg("--root").arg(root()).args(args).env("TACHIBANA_MEM_GUARD", "off").output().unwrap()
 }
 
 fn stderr(o: &Output) -> String {

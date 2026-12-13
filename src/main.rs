@@ -10,6 +10,7 @@ mod tui;
 use anyhow::Result;
 use tachibana::ops::{self, bad, guard, Ctx, JobCtl, Note, OpDef, OpKind};
 use tachibana::registry;
+use tachibana::settings::{self, Settings, Source};
 use tachibana::variant::{parse_quant, quant_name, Accept};
 use serde_json::{json, Map, Value};
 use std::io::Write;
@@ -20,12 +21,65 @@ tachibana — test, compare and evaluate Lain64 N64 language models
 
 USAGE
   tachibana [--root DIR]                    interactive TUI
+  tachibana [--connect URL --token TOK]     TUI, CLI, or MCP as a remote network client
   tachibana <command> [flags] [--json]      run one operation headless
   tachibana call <op> '<json arguments>'    run an operation with JSON arguments
   tachibana mcp [--root DIR]                MCP server on stdio for agent harnesses
+  tachibana web [--port N] [--open]         local browser app on 127.0.0.1 only;
+                                            prints the single-use URL that opens a session
+  tachibana serve [flags]                   production async network daemon (auth, RBAC,
+                                            TLS, Streamable HTTP /mcp, cluster mesh)
+  tachibana auth <subcommand>               manage users and scoped Bearer API keys
 
-  --root DIR   models root (else $LAIN_MODELS_ROOT, else ./library)
-  --json       print the operation's result object and nothing else on stdout
+  --root DIR        models root (else $LAIN_MODELS_ROOT, else ./library)
+  --json            print the operation's result object and nothing else on stdout
+  --connect URL     connect TUI, CLI, or stdio MCP to a remote `tachibana serve` daemon
+                    (else $TACHIBANA_URL)
+  --token TOKEN     Bearer API key (`tch_...`) for --connect (else $TACHIBANA_TOKEN)
+  --node NAME       target cluster node name or 'auto' when using --connect
+  --insecure        accept self-signed TLS certificates when using --connect
+
+SERVE (after serve: production network daemon)
+  --bind ADDR           socket address to bind (default 127.0.0.1:7164; e.g. 0.0.0.0:7164)
+  --tls-cert FILE       PEM certificate chain for native Rustls HTTPS
+  --tls-key FILE        PEM private key for native Rustls HTTPS
+  --trust-proxy         honor X-Forwarded-For / X-Forwarded-Proto from a reverse proxy
+  --allow-origin URL    add an allowed browser Origin for CORS (repeatable)
+  --auth-file FILE      persistent auth store path (default <config>/tachibana/auth.json)
+  --audit-file FILE     append-only JSONL audit log path (default <config>/tachibana/audit.jsonl)
+  --cluster-file FILE   persistent peer registry path (default <config>/tachibana/cluster.json)
+  --schedules-file FILE persistent schedules path (default <config>/tachibana/schedules.json)
+  --data-dir DIR        writable workspace root for non-admin sandbox (repeatable)
+  --node-name NAME      human-readable cluster node name (default hostname)
+  --node-tag TAG        tag for this node in cluster discovery (repeatable)
+  --peer NAME=URL       register a cluster peer at startup (repeatable; use --peer-token)
+  --peer-token TOKEN    default Bearer token for --peer registrations
+  --admin-user NAME     bootstrap admin username if auth store is empty (default admin)
+  --admin-password PW   bootstrap admin password (else $TACHIBANA_ADMIN_PASSWORD or random)
+  --assets DIR          serve a built page from DIR instead of the embedded copy
+  --selftest            also serve the page's self-test (/?selftest=1)
+
+AUTH (after auth: offline / bootstrap credential management)
+  auth init [--auth-file FILE] [--admin-user NAME] [--admin-password PW]
+  auth user add --username NAME --password PW [--role viewer|researcher|operator|admin]
+  auth user delete --username NAME
+  auth user list
+  auth key create --label NAME [--role ...] [--max-calls N] [--max-wall-ms MS]
+  auth key revoke --id ID
+  auth key list
+
+WEB (after web; the settings flags are the TUI's)
+  --port N                 the port on 127.0.0.1 (default 7164; 0 picks a free one)
+  --open                   hand the address to the system's browser
+  --assets DIR             serve a built page from DIR instead of the one in the binary
+  --selftest               also serve the page's self-test (/?selftest=1)
+  --client-grace SECONDS   how long a window that went quiet keeps its runs (default 60)
+
+SETTINGS (before the command; for mcp and web also after it)
+  --settings shared|FILE   read the user's settings file (shared) or FILE
+  --profile NAME           use that profile of the file (the user's file unless --settings FILE)
+  --no-settings            built-in defaults only: nothing is read, nothing is saved
+  --settings-write         a headless run may write the settings file the TUI reads
 
 SHORT FORMS (human output)
   list                                           models found under <root>/models
@@ -63,6 +117,7 @@ fn help() -> String {
         s.push_str(&format!("  {:<20} {}{}\n", op.name, first, kind));
     }
     s.push_str("\nMemory guard: every load, session and job is checked against free memory; nothing else limits how many run at once.\n  --mem-guard enforce|warn|off  after a command: that call (a job: everything it starts); before it: the whole run\n  TACHIBANA_MEM_GUARD=warn|off  always; `resources` shows the policy in force, `resources_policy` sets it until exit\n  call --batch FILE             one {\"op\", \"arguments\", \"mem_guard\"?} per line, run in order in one process (- = stdin)\n");
+    s.push_str("\nSettings: the TUI and the web UI read and write <config>/tachibana/settings.json ($XDG_CONFIG_HOME, else ~/.config). A headless run\n(a command, call, mcp) reads no settings file unless its own command line says so; no environment variable does.\n  --settings shared|FILE, --profile NAME   arguments left out are filled from the saved shared values or the profile;\n                                           the result then carries a `settings` block (file, SHA-256, what was applied)\n  settings_get                             what this run reads, and every setting with its value and where it comes from\n");
     s.push_str("\nExit codes: 0 success, 1 runtime failure, 2 usage error, 3 refused by the memory guard.\n");
     s
 }
@@ -167,7 +222,8 @@ fn flags_to_args(op: &OpDef, a: &mut Args) -> Result<Value> {
             key = "files".into();
         }
         let Some(prop) = props.get(&key) else {
-            return Err(bad(format!("{}: unknown flag {flag} (arguments: {})", op.name, props.keys().map(|k| format!("--{}", k.replace('_', "-"))).collect::<Vec<_>>().join(" "))));
+            let hint = if SETTINGS_FLAGS.contains(&flag.as_str()) { format!("; {flag} goes before the command") } else { String::new() };
+            return Err(bad(format!("{}: unknown flag {flag} (arguments: {}){hint}", op.name, props.keys().map(|k| format!("--{}", k.replace('_', "-"))).collect::<Vec<_>>().join(" "))));
         };
         let ty = prop.get("type");
         let ty_is = |t: &str| ty.map(|x| x == t || x.as_array().map(|a| a.iter().any(|y| y == t)).unwrap_or(false)).unwrap_or(false);
@@ -236,7 +292,8 @@ const AUTO_MESSAGES: [&str; 8] = [
     "it is late. what are you doing right now?",
 ];
 
-/// `gen` keeps its flags and defaults (FP32 unless `--qat`, seed 42).
+/// `gen` keeps its flags and defaults (FP32 unless `--qat`, seed 42). Only what was typed
+/// is set here; `short_defaults` adds the rest after the settings had their turn.
 fn gen_args(a: &mut Args) -> Result<Value> {
     let model = a.value("--model")?.ok_or_else(|| bad("gen needs --model ID"))?;
     let chat = a.flag("--chat");
@@ -248,19 +305,69 @@ fn gen_args(a: &mut Args) -> Result<Value> {
     }
     let prompt = a.value("--prompt")?.unwrap_or_else(|| if chat { "are you still awake? it's 3am.".into() } else { "The Wired is not merely a network of computers; it is".into() });
     o.insert("prompt".into(), json!(prompt));
-    o.insert("temperature".into(), json!(a.parsed::<f32>("--temp")?.unwrap_or(0.7)));
-    o.insert("top_p".into(), json!(a.parsed::<f32>("--top-p")?.unwrap_or(0.9)));
-    o.insert("max_tokens".into(), json!(a.parsed::<usize>("--max")?.unwrap_or(128)));
-    o.insert("seed".into(), json!(a.parsed::<u64>("--seed")?.unwrap_or(42)));
+    if let Some(t) = a.parsed::<f32>("--temp")? {
+        o.insert("temperature".into(), json!(t));
+    }
+    if let Some(p) = a.parsed::<f32>("--top-p")? {
+        o.insert("top_p".into(), json!(p));
+    }
+    if let Some(n) = a.parsed::<usize>("--max")? {
+        o.insert("max_tokens".into(), json!(n));
+    }
+    if let Some(seed) = a.parsed::<u64>("--seed")? {
+        o.insert("seed".into(), json!(seed));
+    }
     let mut variant = Map::new();
-    variant.insert("quant".into(), json!(if a.flag("--qat") { "n64" } else { "fp32" }));
+    if a.flag("--qat") {
+        variant.insert("quant".into(), json!("n64"));
+    }
     if let Some(k) = a.parsed::<usize>("--k")? {
         variant.insert("top_k".into(), json!(k));
     }
-    o.insert("variant".into(), Value::Object(variant));
+    if !variant.is_empty() {
+        o.insert("variant".into(), Value::Object(variant));
+    }
     o.insert("per_token".into(), json!(true));
     a.done()?;
     Ok(Value::Object(o))
+}
+
+/// The defaults of the short forms, for what neither a typed flag nor the settings gave:
+/// `gen` samples at 0.7 / 0.9 for 128 tokens with seed 42 on FP32, `chat` at 0.7 / 0.9 on
+/// N64-QAT, `bench` with seed 42. Without settings this is all of them, as it always was.
+fn short_defaults(cmd: &str, op: &OpDef, arguments: &mut Value) {
+    let Some(o) = arguments.as_object_mut() else { return };
+    let mut default = |name: &str, v: Value| {
+        if o.get(name).map(|x| x.is_null()).unwrap_or(true) {
+            o.insert(name.to_string(), v);
+        }
+    };
+    let quant = match cmd {
+        "gen" => {
+            default("temperature", json!(0.7f32));
+            default("top_p", json!(0.9f32));
+            default("max_tokens", json!(128));
+            default("seed", json!(42));
+            Some("fp32")
+        }
+        "chat" => {
+            default("temperature", json!(0.7f32));
+            default("top_p", json!(0.9f32));
+            Some("n64")
+        }
+        _ => {
+            if op.name == "bench" && cmd != "call" {
+                default("seed", json!(42));
+            }
+            None
+        }
+    };
+    if let Some(quant) = quant {
+        default("variant", json!({}));
+        if let Some(v) = o.get_mut("variant").and_then(|v| v.as_object_mut()) {
+            v.entry("quant").or_insert(json!(quant));
+        }
+    }
 }
 
 /// `chat` keeps its flags: a script file, or `--auto N` canned messages (default 4).
@@ -289,17 +396,25 @@ fn chat_args(a: &mut Args) -> Result<Value> {
     let mut o = Map::new();
     o.insert("model".into(), json!(model));
     o.insert("config".into(), Value::Object(config));
-    o.insert("temperature".into(), json!(a.parsed::<f32>("--temp")?.unwrap_or(0.7)));
-    o.insert("top_p".into(), json!(a.parsed::<f32>("--top-p")?.unwrap_or(0.9)));
+    if let Some(t) = a.parsed::<f32>("--temp")? {
+        o.insert("temperature".into(), json!(t));
+    }
+    if let Some(p) = a.parsed::<f32>("--top-p")? {
+        o.insert("top_p".into(), json!(p));
+    }
     if let Some(s) = a.parsed::<u64>("--seed")? {
         o.insert("seed".into(), json!(s));
     }
     let mut variant = Map::new();
-    variant.insert("quant".into(), json!(if a.flag("--fp32") { "fp32" } else { "n64" }));
+    if a.flag("--fp32") {
+        variant.insert("quant".into(), json!("fp32"));
+    }
     if let Some(k) = a.parsed::<usize>("--k")? {
         variant.insert("top_k".into(), json!(k));
     }
-    o.insert("variant".into(), Value::Object(variant));
+    if !variant.is_empty() {
+        o.insert("variant".into(), Value::Object(variant));
+    }
     a.done()?;
     match (&script, auto) {
         (Some(path), None) | (Some(path), Some(0)) => {
@@ -660,6 +775,406 @@ fn batch(ctx: &Arc<Ctx>, file: &str) -> Result<i32> {
     Ok(worst)
 }
 
+/// The flags that say which settings a run reads. They are read from the command line and
+/// from nowhere else: no environment variable selects a settings file or a profile.
+const SETTINGS_FLAGS: [&str; 4] = ["--settings", "--profile", "--no-settings", "--settings-write"];
+
+#[derive(Default)]
+struct SettingsFlags {
+    /// `--settings shared|FILE`.
+    file: Option<String>,
+    /// `--profile NAME`.
+    profile: Option<String>,
+    /// `--no-settings`.
+    none: bool,
+    /// `--settings-write`.
+    write: bool,
+}
+
+impl SettingsFlags {
+    /// Takes one settings flag off the front of the arguments; false when the front is
+    /// something else.
+    fn take_front(&mut self, a: &mut Args) -> Result<bool> {
+        let Some(flag) = a.rest.first().cloned() else { return Ok(false) };
+        match flag.as_str() {
+            "--settings" | "--profile" => {
+                if a.rest.len() < 2 {
+                    return Err(bad(if flag == "--settings" { "--settings needs a value: shared, or a settings file" } else { "--profile needs a profile name" }));
+                }
+                let v = a.rest.remove(1);
+                a.rest.remove(0);
+                if flag == "--settings" {
+                    self.file = Some(v);
+                } else {
+                    self.profile = Some(v);
+                }
+            }
+            "--no-settings" => {
+                a.rest.remove(0);
+                self.none = true;
+            }
+            "--settings-write" => {
+                a.rest.remove(0);
+                self.write = true;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Takes the settings flags from anywhere in what is left (after `mcp`, which has no
+    /// arguments of its own).
+    fn take_all(&mut self, a: &mut Args) -> Result<()> {
+        if let Some(v) = a.value("--settings")? {
+            self.file = Some(v);
+        }
+        if let Some(v) = a.value("--profile")? {
+            self.profile = Some(v);
+        }
+        self.none |= a.flag("--no-settings");
+        self.write |= a.flag("--settings-write");
+        Ok(())
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.none && (self.file.is_some() || self.profile.is_some()) {
+            return Err(bad("--no-settings excludes --settings and --profile"));
+        }
+        if self.file.as_deref().map(|f| f.trim().is_empty()).unwrap_or(false) {
+            return Err(bad("--settings needs a value: shared, or a settings file"));
+        }
+        Ok(())
+    }
+
+    /// The file the flags name: the user's own for `shared` (or no `--settings`), which
+    /// may not exist yet; else the given one.
+    fn path(&self) -> Result<(std::path::PathBuf, bool)> {
+        match self.file.as_deref() {
+            None | Some(settings::SHARED) => {
+                let path = settings::user_path().ok_or_else(|| bad("there is no configuration directory to look in (XDG_CONFIG_HOME, HOME and APPDATA are unset): give --settings FILE"))?;
+                Ok((path, false))
+            }
+            Some(file) => Ok((registry::expand_home(file), true)),
+        }
+    }
+
+    /// The settings of a headless run: built-in defaults unless the command line asked for
+    /// a file or a profile. A file that cannot be read whole, a value in it that cannot
+    /// be read, or a profile it does not have is a usage error; the file is left alone.
+    fn headless(&self) -> Result<Settings> {
+        self.check()?;
+        if self.none || (self.file.is_none() && self.profile.is_none()) {
+            return Ok(Settings::builtin_headless());
+        }
+        let (path, must_exist) = self.path()?;
+        let st = Settings::load_headless(&path, self.profile.as_deref(), must_exist)?;
+        for p in st.problems() {
+            eprintln!("settings: {}", p.message);
+        }
+        Ok(st)
+    }
+
+    /// The settings of the TUI: the user's file (or `--settings FILE`) with every scope
+    /// read and saves going back to it; `--no-settings` is the built-in defaults with no
+    /// save target. A file that cannot be read does not stop the TUI: it starts on the
+    /// built-in defaults with no save target (so the file is left as it is) and shows the
+    /// reason on its status line; the same lines go to stderr, where they are still to be
+    /// read after the TUI has given the terminal back.
+    fn tui(&self) -> Result<Settings> {
+        self.check()?;
+        if self.write {
+            return Err(bad("--settings-write is for a headless run (a command or mcp); the TUI writes its own settings file"));
+        }
+        if self.none {
+            return Ok(Settings::builtin());
+        }
+        let st = match self.path() {
+            Ok((path, _)) => Settings::load_or_refuse(&path, self.profile.as_deref()),
+            // nowhere to look and nothing asked for: built-in defaults, nothing saved
+            Err(_) if self.file.is_none() && self.profile.is_none() => Settings::builtin(),
+            Err(e) => return Err(e),
+        };
+        for p in st.problems() {
+            eprintln!("settings: {}", p.message);
+        }
+        Ok(st)
+    }
+}
+
+/// Resolves the models root (`--root`, the environment, the settings, `library/`) and
+/// records in the settings what outranks them, so `settings_get` and the Settings tab can
+/// say where a value comes from.
+fn root_of(root_flag: Option<&str>, st: &mut Settings) -> Result<std::path::PathBuf> {
+    st.capture_env(&|name| std::env::var(name).ok());
+    if let Some(flag) = root_flag {
+        st.outrank(settings::key::MODELS_ROOT, json!(flag), Source::CommandLine);
+    }
+    let (root, _) = registry::resolve_root_from(root_flag, st.models_root().as_deref()).map_err(|e| bad(format!("{e:#}")))?;
+    Ok(root)
+}
+
+/// The context of a headless run on its settings. `settings_write` may not write the
+/// settings file the TUI reads unless `--settings-write` was given, in every mode.
+fn open(root: std::path::PathBuf, st: Settings, flags: &SettingsFlags) -> Result<Arc<Ctx>> {
+    let ctx = Ctx::open(root)?;
+    ctx.set_settings(st);
+    ctx.protect_settings_file(settings::user_path());
+    ctx.allow_settings_write(flags.write);
+    Ok(ctx)
+}
+
+/// `tachibana web [--port N] [--open] [--assets DIR] [--selftest] [--client-grace SECONDS]`:
+/// the user's own front end in a browser. Its settings are the TUI's (the user's file, or
+/// `--settings FILE`, or `--no-settings` for the built-in defaults and no save target), and
+/// a settings file that cannot be read does not stop it. Standard output carries the
+/// address, one line, and nothing else; a further line on standard input that is not `q`
+/// prints a fresh one (for a second browser), `q` stops the server.
+fn web(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, session_guard: bool) -> Result<i32> {
+    use tachibana::web;
+    flags.take_all(&mut a)?;
+    let mut options = web::Options::default();
+    if let Some(v) = a.value("--port")? {
+        options.port = v.parse().map_err(|_| bad(format!("--port must be a port number 0..=65535 (0 picks a free one), got {v:?}")))?;
+    }
+    if let Some(v) = a.value("--assets")? {
+        options.assets = Some(registry::expand_home(&v));
+    }
+    if let Some(v) = a.value("--client-grace")? {
+        let seconds: f64 = v.parse().ok().filter(|s: &f64| s.is_finite() && *s >= 0.0 && *s <= 86_400.0).ok_or_else(|| bad(format!("--client-grace must be seconds 0..=86400, got {v:?}")))?;
+        options.client_grace = std::time::Duration::from_secs_f64(seconds);
+    }
+    options.open = a.flag("--open");
+    options.selftest = a.flag("--selftest");
+    a.done()?;
+    if session_guard {
+        return Err(bad("--mem-guard before a command sets the policy of a headless run; the web server follows TACHIBANA_MEM_GUARD, and its page sets a policy per view"));
+    }
+    if flags.write {
+        return Err(bad("--settings-write is for a headless run (a command or mcp); the web server saves to its own settings file"));
+    }
+    let mut st = flags.tui()?;
+    let root = root_of(root_flag, &mut st)?;
+    // a form or a settings export never lands on a settings file: this run's own, and the user's
+    let protect = st.file().map(std::path::Path::to_path_buf).or_else(settings::user_path);
+    let ctx = Ctx::open(root)?;
+    ctx.set_settings(st);
+    ctx.protect_settings_file(protect);
+    let mut announce = |address: &str| {
+        println!("tachibana web: {address}");
+        let _ = std::io::stdout().flush();
+    };
+    web::serve(ctx, options, std::io::BufReader::new(std::io::stdin()), &mut announce)?;
+    Ok(0)
+}
+
+/// `tachibana serve [...]`: production async Tokio/Axum network daemon with Argon2id +
+/// scoped API key authentication, RBAC/ACL, path sandboxing, optional native TLS,
+/// Streamable HTTP `/mcp`, and multi-node Cluster Mesh federation.
+fn serve_cmd(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, session_guard: Option<tachibana::resources::Policy>) -> Result<i32> {
+    use tachibana::auth;
+    use tachibana::server::{self, ServeOptions};
+
+    flags.take_all(&mut a)?;
+    let mut opts = ServeOptions::default();
+    if let Some(v) = a.value("--bind")? {
+        opts.bind = v.parse().map_err(|_| bad(format!("--bind must be HOST:PORT (e.g. 0.0.0.0:7164), got {v:?}")))?;
+    }
+    if let Some(v) = a.value("--tls-cert")? {
+        opts.tls_cert = Some(registry::expand_home(&v));
+    }
+    if let Some(v) = a.value("--tls-key")? {
+        opts.tls_key = Some(registry::expand_home(&v));
+    }
+    if opts.tls_cert.is_some() != opts.tls_key.is_some() {
+        return Err(bad("pass both --tls-cert and --tls-key together"));
+    }
+    opts.trust_proxy = a.flag("--trust-proxy");
+    opts.selftest = a.flag("--selftest");
+    if let Some(v) = a.value("--assets")? {
+        opts.assets = Some(registry::expand_home(&v));
+    }
+    // Repeatable flags go through `values`: `value` consumes every occurrence and keeps
+    // only the last, so looping on it silently drops all but one.
+    opts.allow_origins.extend(a.values("--allow-origin")?);
+    let auth_file = a.value("--auth-file")?.map(|v| registry::expand_home(&v)).or_else(auth::default_auth_path);
+    let audit_file = a.value("--audit-file")?.map(|v| registry::expand_home(&v)).or_else(auth::default_audit_path);
+    let cluster_file = a.value("--cluster-file")?.map(|v| registry::expand_home(&v)).or_else(auth::default_cluster_path);
+    let schedules_file = a.value("--schedules-file")?.map(|v| registry::expand_home(&v)).or_else(tachibana::scheduler::default_schedules_path);
+    let mut data_dirs: Vec<_> = a.values("--data-dir")?.iter().map(|d| registry::expand_home(d)).collect();
+    let node_name = a.value("--node-name")?;
+    let node_tags = tachibana::cluster::merge_tags(a.values("--node-tag")?);
+    let peers = a.values("--peer")?;
+    let peer_token = a.value("--peer-token")?;
+    let admin_user = a.value("--admin-user")?.unwrap_or_else(|| "admin".into());
+    let admin_password = a.value("--admin-password")?.or_else(|| std::env::var("TACHIBANA_ADMIN_PASSWORD").ok());
+    a.done()?;
+
+    // Initialize structured tracing if RUST_LOG is set
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "tachibana=info,tower_http=info".into()))
+        .with_writer(std::io::stderr)
+        .try_init();
+
+    let mut st = flags.tui()?;
+    let root = root_of(root_flag, &mut st)?;
+    if data_dirs.is_empty() {
+        data_dirs.push(root.join("reports"));
+        data_dirs.push(root.join("files"));
+        data_dirs.push(root.join("flags"));
+    }
+    let protect = st.file().map(std::path::Path::to_path_buf).or_else(settings::user_path);
+    let ctx = Ctx::open(root)?;
+    ctx.set_settings(st);
+    ctx.protect_settings_file(protect);
+    ctx.session.set_policy(session_guard);
+
+    ctx.auth.configure(auth_file.clone(), audit_file.clone(), data_dirs, true)?;
+    let bootstrap = ctx.auth.ensure_bootstrap_admin(&admin_user, admin_password.as_deref())?;
+
+    let scheme = if opts.tls_cert.is_some() { "https" } else { "http" };
+    let public_url = format!("{scheme}://{}", opts.bind);
+    ctx.cluster.configure(node_name, Some(public_url), node_tags, cluster_file)?;
+    ctx.scheduler.configure(schedules_file)?;
+    ctx.scheduler.ensure_worker(&ctx);
+    for spec in peers {
+        let Some((name, url)) = spec.split_once('=') else {
+            return Err(bad(format!("--peer must be NAME=URL, got {spec:?}")));
+        };
+        ctx.cluster.upsert_peer_from_cli(name, url, peer_token.clone())?;
+    }
+
+    let (_, resolved_node, _) = ctx.cluster.local_identity();
+    server::serve_blocking(ctx, opts, move |addr, tls| {
+        let proto = if tls { "https" } else { "http" };
+        println!("tachibana serve: {proto}://{addr} (node={resolved_node}, mcp={proto}://{addr}/mcp)");
+        if let Some(p) = &auth_file {
+            println!("  auth store: {}", p.display());
+        }
+        if let Some((u, pw)) = &bootstrap {
+            println!("  [BOOTSTRAP ADMIN CREATED] username={u} password={pw}");
+            println!("  Change or rotate this password after signing in, or mint scoped API keys via `auth_key_create`.");
+        }
+        let _ = std::io::stdout().flush();
+    })?;
+    Ok(0)
+}
+
+/// `tachibana auth <init|user|key> ...`: manage persistent credentials and API keys offline.
+fn auth_cmd(mut a: Args, json_out: bool) -> Result<i32> {
+    use tachibana::auth::{self, AuthManager, Budget, Role};
+    let auth_file = a.value("--auth-file")?.map(|v| registry::expand_home(&v)).or_else(auth::default_auth_path);
+    let mgr = AuthManager::new_in_memory();
+    mgr.configure(auth_file.clone(), None, Vec::new(), true)?;
+
+    let sub = if !a.rest.is_empty() { a.rest.remove(0) } else { return Err(bad("auth needs a subcommand: init, user, or key")) };
+    match sub.as_str() {
+        "init" => {
+            let user = a.value("--admin-user")?.unwrap_or_else(|| "admin".into());
+            let pw = a.value("--admin-password")?.or_else(|| std::env::var("TACHIBANA_ADMIN_PASSWORD").ok());
+            a.done()?;
+            match mgr.ensure_bootstrap_admin(&user, pw.as_deref())? {
+                Some((u, pass)) => {
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&json!({"created": true, "username": u, "password": pass, "auth_file": auth_file}))?);
+                    } else {
+                        println!("Initialized auth store with admin user `{u}` password `{pass}`");
+                    }
+                }
+                None => {
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&json!({"created": false, "message": "auth store already has active users"}))?);
+                    } else {
+                        println!("Auth store already has active users.");
+                    }
+                }
+            }
+            Ok(0)
+        }
+        "user" => {
+            let act = if !a.rest.is_empty() { a.rest.remove(0) } else { return Err(bad("auth user needs: add, delete, or list")) };
+            match act.as_str() {
+                "add" => {
+                    let username = a.value("--username")?.ok_or_else(|| bad("--username is required"))?;
+                    let password = a.value("--password")?;
+                    let role_s = a.value("--role")?.unwrap_or_else(|| "researcher".into());
+                    let role = Role::parse(&role_s).ok_or_else(|| bad(format!("invalid --role {role_s:?}")))?;
+                    a.done()?;
+                    let rec = mgr.upsert_user(&username, password.as_deref(), role, true)?;
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&rec.public_json())?);
+                    } else {
+                        println!("Saved user `{}` (role={})", rec.username, rec.role);
+                    }
+                    Ok(0)
+                }
+                "delete" => {
+                    let username = a.value("--username")?.ok_or_else(|| bad("--username is required"))?;
+                    a.done()?;
+                    let deleted = mgr.delete_user(&username)?;
+                    println!("{}", if json_out { json!({"username": username, "deleted": deleted}).to_string() } else if deleted { format!("Deleted user `{username}`") } else { format!("User `{username}` not found") });
+                    Ok(0)
+                }
+                "list" => {
+                    a.done()?;
+                    let users: Vec<Value> = mgr.list_users().iter().map(|u| u.public_json()).collect();
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&users)?);
+                    } else {
+                        for u in mgr.list_users() {
+                            println!("  {:<20} {:<12} active={}", u.username, u.role, u.active);
+                        }
+                    }
+                    Ok(0)
+                }
+                other => Err(bad(format!("unknown auth user action {other:?} (add, delete, list)"))),
+            }
+        }
+        "key" => {
+            let act = if !a.rest.is_empty() { a.rest.remove(0) } else { return Err(bad("auth key needs: create, revoke, or list")) };
+            match act.as_str() {
+                "create" => {
+                    let label = a.value("--label")?.ok_or_else(|| bad("--label is required"))?;
+                    let role_s = a.value("--role")?.unwrap_or_else(|| "researcher".into());
+                    let role = Role::parse(&role_s).ok_or_else(|| bad(format!("invalid --role {role_s:?}")))?;
+                    let max_calls = a.value("--max-calls")?.map(|v| v.parse::<u64>().map_err(|_| bad("--max-calls must be integer"))).transpose()?;
+                    let max_wall_ms = a.value("--max-wall-ms")?.map(|v| v.parse::<u64>().map_err(|_| bad("--max-wall-ms must be integer"))).transpose()?;
+                    let budget = if max_calls.is_some() || max_wall_ms.is_some() { Some(Budget { max_calls, max_wall_ms }) } else { None };
+                    a.done()?;
+                    let (rec, secret) = mgr.create_key(&label, role, None, Vec::new(), budget, None, Some("cli".into()))?;
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&json!({"key": rec.public_json(), "token": secret}))?);
+                    } else {
+                        println!("Created API key `{}` (id={}, role={})", rec.label, rec.id, rec.role);
+                        println!("TOKEN (shown once): {secret}");
+                    }
+                    Ok(0)
+                }
+                "revoke" => {
+                    let id = a.value("--id")?.ok_or_else(|| bad("--id is required"))?;
+                    a.done()?;
+                    let ok = mgr.revoke_key(&id)?;
+                    println!("{}", if json_out { json!({"id": id, "revoked": ok}).to_string() } else if ok { format!("Revoked key `{id}`") } else { format!("Key `{id}` not found") });
+                    Ok(0)
+                }
+                "list" => {
+                    a.done()?;
+                    let keys: Vec<Value> = mgr.list_keys().iter().map(|k| k.public_json()).collect();
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&keys)?);
+                    } else {
+                        for k in mgr.list_keys() {
+                            println!("  {:<22} {:<14} {:<11} revoked={} label={}", k.id, k.prefix, k.role, k.revoked, k.label);
+                        }
+                    }
+                    Ok(0)
+                }
+                other => Err(bad(format!("unknown auth key action {other:?} (create, revoke, list)"))),
+            }
+        }
+        other => Err(bad(format!("unknown auth subcommand {other:?} (init, user, key)"))),
+    }
+}
+
 fn real_main() -> Result<i32> {
     let mut a = Args { rest: std::env::args().skip(1).collect() };
     if a.rest.iter().any(|x| x == "--help" || x == "-h") {
@@ -668,35 +1183,109 @@ fn real_main() -> Result<i32> {
     }
     let root_flag = a.value("--root")?;
     let json_out = a.flag("--json");
-    let root = registry::resolve_root(root_flag.as_deref()).map_err(|e| bad(format!("{e:#}")))?;
-    // `--mem-guard P` before the command is the policy of this whole run (the session scope);
-    // after the command it is that op's `mem_guard` argument
-    let session_guard = if a.rest.first().map(|x| x == "--mem-guard").unwrap_or(false) {
-        a.rest.remove(0);
-        if a.rest.is_empty() {
-            return Err(bad("--mem-guard needs a value: enforce, warn or off"));
+    let connect_url = a.value("--connect")?.or_else(|| std::env::var("TACHIBANA_URL").ok().filter(|s| !s.trim().is_empty()));
+    let connect_token = a.value("--token")?.or_else(|| std::env::var("TACHIBANA_TOKEN").ok().filter(|s| !s.trim().is_empty()));
+    let connect_node = a.value("--node")?;
+    let connect_insecure = a.flag("--insecure");
+    // before the command: the settings flags, and `--mem-guard P`, the policy of this
+    // whole run (the session scope; after the command it is that op's `mem_guard` argument)
+    let mut flags = SettingsFlags::default();
+    let mut session_guard = None;
+    loop {
+        if flags.take_front(&mut a)? {
+            continue;
         }
-        let v = a.rest.remove(0);
-        Some(tachibana::resources::Policy::parse(&v).ok_or_else(|| bad(format!("--mem-guard must be enforce, warn or off, got {v:?}")))?)
-    } else {
-        None
-    };
+        if a.rest.first().map(|x| x == "--mem-guard").unwrap_or(false) {
+            a.rest.remove(0);
+            if a.rest.is_empty() {
+                return Err(bad("--mem-guard needs a value: enforce, warn or off"));
+            }
+            let v = a.rest.remove(0);
+            session_guard = Some(tachibana::resources::Policy::parse(&v).ok_or_else(|| bad(format!("--mem-guard must be enforce, warn or off, got {v:?}")))?);
+            continue;
+        }
+        break;
+    }
     let cmd = if a.rest.first().map(|x| !x.starts_with('-')).unwrap_or(false) { Some(a.rest.remove(0)) } else { None };
     let Some(cmd) = cmd else {
         if session_guard.is_some() {
             return Err(bad("--mem-guard before a command sets the policy of a headless run; the TUI follows TACHIBANA_MEM_GUARD"));
         }
         a.done()?;
-        tui::run(root)?;
+        // the last step before the TUI, after every argument has been checked: its settings
+        let mut st = flags.tui()?;
+        let root = root_of(root_flag.as_deref(), &mut st)?;
+        if let Some(url) = connect_url {
+            let mut cfg = tachibana::client::RemoteConfig::new(url, connect_token, "tui")?;
+            cfg.node = connect_node;
+            cfg.insecure_tls = connect_insecure;
+            let remote = tachibana::client::RemoteClient::connect(cfg)?;
+            tui::run_remote(root, st, remote)?;
+        } else {
+            tui::run(root, st)?;
+        }
         return Ok(0);
     };
+    if cmd == "serve" {
+        return serve_cmd(a, flags, root_flag.as_deref(), session_guard);
+    }
+    if cmd == "auth" {
+        return auth_cmd(a, json_out);
+    }
     if cmd == "mcp" {
+        flags.take_all(&mut a)?;
         a.done()?;
-        let ctx = Ctx::open(root)?;
+        if let Some(url) = connect_url {
+            let mut cfg = tachibana::client::RemoteConfig::new(url, connect_token, "mcp-bridge")?;
+            cfg.node = connect_node;
+            cfg.insecure_tls = connect_insecure;
+            let remote = tachibana::client::RemoteClient::connect(cfg)?;
+            tachibana::mcp::serve_remote(remote, std::io::stdin().lock(), std::io::stdout())?;
+            return Ok(0);
+        }
+        let mut st = flags.headless()?;
+        let ctx = open(root_of(root_flag.as_deref(), &mut st)?, st, &flags)?;
         ctx.session.set_policy(session_guard);
         tachibana::mcp::serve(ctx, std::io::stdin().lock(), std::io::stdout())?;
         return Ok(0);
     }
+    if cmd == "web" {
+        return web(a, flags, root_flag.as_deref(), session_guard.is_some());
+    }
+    // Remote CLI execution when --connect / TACHIBANA_URL is set
+    if let Some(url) = connect_url {
+        let mut cfg = tachibana::client::RemoteConfig::new(url, connect_token, "cli")?;
+        cfg.node = connect_node;
+        cfg.insecure_tls = connect_insecure;
+        let remote = tachibana::client::RemoteClient::connect(cfg)?;
+        let (op_name, arguments): (String, Value) = match cmd.as_str() {
+            "call" => {
+                if a.rest.is_empty() {
+                    return Err(bad("call needs an operation name: tachibana --connect URL call <op> '<json>'"));
+                }
+                let name = a.rest.remove(0);
+                let raw = if a.rest.is_empty() { "{}".to_string() } else { a.rest.remove(0) };
+                a.done()?;
+                let v: Value = serde_json::from_str(&raw).map_err(|e| bad(format!("call {name}: arguments are not JSON: {e}")))?;
+                (name, v)
+            }
+            "list" => {
+                a.done()?;
+                ("models".into(), json!({}))
+            }
+            "gen" => ("generate".into(), gen_args(&mut a)?),
+            "chat" => ("chat_script".into(), chat_args(&mut a)?),
+            other => {
+                let op = ops::find_op(other).ok_or_else(|| bad(format!("unknown command {other:?} (see --help)")))?;
+                (op.name.to_string(), flags_to_args(op, &mut a)?)
+            }
+        };
+        let res = remote.call(None, &op_name, arguments)?;
+        println!("{}", serde_json::to_string_pretty(&res)?);
+        return Ok(0);
+    }
+    let mut st = flags.headless()?;
+    let root = root_of(root_flag.as_deref(), &mut st)?;
     let (op_name, arguments): (String, Option<Value>) = match cmd.as_str() {
         "call" => {
             if a.rest.is_empty() {
@@ -709,7 +1298,7 @@ fn real_main() -> Result<i32> {
                 }
                 let file = a.rest.remove(0);
                 a.done()?;
-                let ctx = Ctx::open(root)?;
+                let ctx = open(root, st, &flags)?;
                 ctx.set_origin("cli");
                 ctx.session.set_policy(session_guard);
                 return batch(&ctx, &file);
@@ -751,11 +1340,17 @@ fn real_main() -> Result<i32> {
             v
         }
     };
-    let ctx = Ctx::open(root)?;
+    let ctx = open(root, st, &flags)?;
     ctx.set_origin("cli");
     ctx.session.set_policy(session_guard);
-    // the CLI's defaults where an op has none: reports under the root, a fixed bench seed,
-    // the flag ledger under the root (`call` passes its JSON through untouched)
+    // a typed flag, then the settings (when this run reads any), then the CLI's own
+    // defaults where an op has none: the short forms' sampling, reports under the root, a
+    // fixed bench seed, the flag ledger under the root (`call` passes its JSON through
+    // untouched, and is filled when it runs)
+    if cmd != "call" {
+        ctx.prefill(op, &mut arguments);
+        short_defaults(&cmd, op, &mut arguments);
+    }
     if op.name == "eval" && cmd != "call" && arguments.get("out_dir").is_none() {
         arguments["out_dir"] = json!(ctx.root.join("reports").display().to_string());
     }
@@ -768,9 +1363,6 @@ fn real_main() -> Result<i32> {
             let ledger = registry::expand_home(arguments["ledger"].as_str().unwrap_or_default());
             arguments["out_dir"] = json!(ledger.join("export").display().to_string());
         }
-    }
-    if op.name == "bench" && cmd != "call" && arguments.get("seed").is_none() {
-        arguments["seed"] = json!(42);
     }
     run(&ctx, op, arguments, json_out)
 }

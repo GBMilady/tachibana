@@ -1,0 +1,276 @@
+{
+  "refused": {
+    "error": {
+      "assessment": {
+        "available_basis": "fixed",
+        "available_bytes": 1000,
+        "cores": 8,
+        "items": 2,
+        "needed_bytes": 6433729,
+        "overrides": [
+          "this call only: set `mem_guard` to \"warn\" or \"off\" on the request (CLI: --mem-guard warn|off)",
+          "this batch job: set `mem_guard` in the job spec; it applies to everything the job starts",
+          "this session: set the session's memory-guard policy (MCP connection, chat session or TUI run)",
+          "until the process exits: set the process memory-guard policy",
+          "always: start with TACHIBANA_MEM_GUARD=warn or TACHIBANA_MEM_GUARD=off"
+        ],
+        "plan": "eval job",
+        "policy": "enforce",
+        "policy_scope": "default",
+        "reserved_pending_bytes": 0,
+        "reserved_resident_bytes": 0,
+        "safety_factor": 1.1,
+        "threads": 1,
+        "threads_active": 0,
+        "total_bytes": 68719476736
+      },
+      "kind": "resource_refused",
+      "message": "Memory guard: \"eval job\" (2 items, 1 threads) needs 6 MiB new, but only 1000 B is available without swapping (64.0 GiB RAM, 0 B kept as headroom, 0 B swap in use): short by 6 MiB. Running it risks thrashing to swap or an out-of-memory kill. Refused under policy \"enforce\" (from the default); override it to run anyway."
+    },
+    "jobs": {
+      "jobs": [
+        {
+          "error": "resource_refused: Memory guard: \"eval job\" (2 items, 1 threads) needs 6 MiB new, but only 1000 B is available without swapping (64.0 GiB RAM, 0 B kept as headroom, 0 B swap in use): short by 6 MiB. Running it risks thrashing to swap or an out-of-memory kill. Refused under policy \"enforce\" (from the default); override it to run anyway.",
+          "job_id": "eval-<id>",
+          "op": "eval",
+          "out_dir": "<dir>/eval",
+          "progress": {
+            "done": 0,
+            "label": "",
+            "total": 0
+          },
+          "resource_refused": {
+            "assessment": {
+              "available_basis": "fixed",
+              "available_bytes": 1000,
+              "cores": 8,
+              "items": 2,
+              "needed_bytes": 6433729,
+              "overrides": [
+                "this call only: set `mem_guard` to \"warn\" or \"off\" on the request (CLI: --mem-guard warn|off)",
+                "this batch job: set `mem_guard` in the job spec; it applies to everything the job starts",
+                "this session: set the session's memory-guard policy (MCP connection, chat session or TUI run)",
+                "until the process exits: set the process memory-guard policy",
+                "always: start with TACHIBANA_MEM_GUARD=warn or TACHIBANA_MEM_GUARD=off"
+              ],
+              "plan": "eval job",
+              "policy": "enforce",
+              "policy_scope": "default",
+              "reserved_pending_bytes": 0,
+              "reserved_resident_bytes": 0,
+              "safety_factor": 1.1,
+              "threads": 1,
+              "threads_active": 0,
+              "total_bytes": 68719476736
+            },
+            "error": "resource_refused",
+            "message": "Memory guard: \"eval job\" (2 items, 1 threads) needs 6 MiB new, but only 1000 B is available without swapping (64.0 GiB RAM, 0 B kept as headroom, 0 B swap in use): short by 6 MiB. Running it risks thrashing to swap or an out-of-memory kill. Refused under policy \"enforce\" (from the default); override it to run anyway."
+          },
+          "state": "failed"
+        }
+      ],
+      "schema": "lain-eval/jobs/v1",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    }
+  },
+  "waiting": {
+    "cancel": {
+      "job_id": "eval-<id>",
+      "op": "eval",
+      "out_dir": "<dir>/eval",
+      "progress": {
+        "done": 0,
+        "label": "",
+        "total": 0
+      },
+      "schema": "lain-eval/job_cancel/v1",
+      "state": "cancelled",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "events": [
+      {
+        "data": {
+          "state": "queued"
+        },
+        "kind": "state",
+        "topic": "job:eval-<id>"
+      },
+      {
+        "data": {
+          "shortfall_bytes": 142848,
+          "state": "queued",
+          "waiting_bytes": 6433729,
+          "waiting_on": "memory"
+        },
+        "kind": "state",
+        "topic": "job:eval-<id>"
+      },
+      {
+        "data": {
+          "state": "cancelled"
+        },
+        "kind": "state",
+        "topic": "job:eval-<id>"
+      }
+    ],
+    "jobs": {
+      "jobs": [
+        {
+          "job_id": "eval-<id>",
+          "op": "eval",
+          "out_dir": "<dir>/eval",
+          "progress": {
+            "done": 0,
+            "label": "",
+            "total": 0
+          },
+          "shortfall_bytes": 142848,
+          "state": "queued",
+          "waiting_bytes": 6433729,
+          "waiting_on": "memory"
+        }
+      ],
+      "schema": "lain-eval/jobs/v1",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "queued": {
+      "job_id": "eval-<id>",
+      "op": "eval",
+      "out_dir": "<dir>/eval",
+      "progress": {
+        "done": 0,
+        "label": "",
+        "total": 0
+      },
+      "schema": "lain-eval/job_status/v1",
+      "state": "queued",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "status": {
+      "job_id": "eval-<id>",
+      "op": "eval",
+      "out_dir": "<dir>/eval",
+      "progress": {
+        "done": 0,
+        "label": "",
+        "total": 0
+      },
+      "schema": "lain-eval/job_status/v1",
+      "shortfall_bytes": 142848,
+      "state": "queued",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      },
+      "waiting_bytes": 6433729,
+      "waiting_on": "memory"
+    },
+    "view": {
+      "actions": [],
+      "op": "eval",
+      "result": {
+        "job_id": "eval-<id>",
+        "op": "eval",
+        "out_dir": "<dir>/eval",
+        "progress": {
+          "done": 0,
+          "label": "",
+          "total": 0
+        },
+        "state": "cancelled"
+      },
+      "result_schema": "",
+      "schema": "lain-eval/result_view/v1",
+      "sections": [
+        {
+          "footer": [],
+          "header": [
+            [
+              {
+                "role": "text",
+                "text": "The job was cancelled."
+              }
+            ]
+          ],
+          "kind": "lines",
+          "lines": [
+            "The job was cancelled."
+          ],
+          "title": "message"
+        }
+      ],
+      "summary": {
+        "fields": [
+          {
+            "display": "",
+            "group": 1,
+            "key": "elapsed_s",
+            "path": "/elapsed_s",
+            "value": null
+          },
+          {
+            "display": "eval-<id>",
+            "group": 1,
+            "key": "job_id",
+            "path": "/job_id",
+            "value": "eval-<id>"
+          },
+          {
+            "display": "eval",
+            "group": 1,
+            "key": "op",
+            "path": "/op",
+            "value": "eval"
+          },
+          {
+            "display": "<dir>/eval",
+            "group": 1,
+            "key": "out_dir",
+            "path": "/out_dir",
+            "value": "<dir>/eval"
+          },
+          {
+            "display": "",
+            "group": 1,
+            "key": "queued_s",
+            "path": "/queued_s",
+            "value": null
+          },
+          {
+            "display": "cancelled",
+            "group": 1,
+            "key": "state",
+            "path": "/state",
+            "value": "cancelled"
+          }
+        ],
+        "folded": [
+          {
+            "count": 3,
+            "display": "3 fields",
+            "key": "progress",
+            "kind": "object",
+            "path": "/progress"
+          }
+        ]
+      },
+      "title": "eval-<id> · cancelled",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    }
+  }
+}

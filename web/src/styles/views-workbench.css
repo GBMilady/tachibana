@@ -1,0 +1,299 @@
+/* CSP-safe Syntax-Highlighted CodeEditor & Pure-SVG MetricChart styles.
+   Every colour strictly references role variables from themes.css (`var(--*)` / `color-mix`). */
+
+/* ---- CodeEditor ---- */
+
+.codeed {
+  position: relative;
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  overflow: hidden;
+  min-height: calc(var(--code-rows, 3) * 19px + 14px);
+}
+
+.codeed.codeed-cm {
+  display: block;
+  overflow: visible;
+}
+
+.codeed-cm-host {
+  min-width: 0;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.codeed.codeed-cm .cm-editor {
+  background: var(--surface);
+  border-radius: 3px;
+}
+
+.codeed.codeed-cm .cm-editor.cm-focused {
+  outline: none;
+}
+
+.codeed.codeed-cm .codeed-hint {
+  position: absolute;
+  right: 8px;
+  bottom: 4px;
+  z-index: 3;
+  font-size: 10px;
+  color: var(--faint);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  padding: 1px 5px;
+  border-radius: 3px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.codeed.codeed-cm:focus-within .codeed-hint {
+  opacity: 0.9;
+}
+
+.codeed:focus-within {
+  border-color: var(--focus);
+}
+
+.codeed-gutter {
+  background: color-mix(in srgb, var(--raised) 78%, var(--surface));
+  border-right: 1px solid var(--rule);
+  padding: 7px 6px 7px 4px;
+  text-align: right;
+  font-size: 11px;
+  line-height: 19px;
+  color: var(--faint);
+  user-select: none;
+  overflow: hidden;
+}
+
+.codeed-ln {
+  height: 19px;
+}
+
+.codeed-stage {
+  position: relative;
+  min-width: 0;
+  min-height: calc(var(--code-rows, 3) * 19px + 14px);
+}
+
+.codeed-pre,
+.codeed-input {
+  margin: 0;
+  padding: 7px 10px;
+  font-size: 12px;
+  line-height: 19px;
+  tab-size: 2;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  letter-spacing: 0;
+}
+
+.codeed-pre {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--text);
+}
+
+.codeed-line {
+  min-height: 19px;
+}
+
+.codeed-input {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: 100%;
+  resize: vertical;
+  border: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--accent);
+  overflow: auto;
+}
+
+.codeed-input::placeholder {
+  color: var(--faint);
+}
+
+.codeed-input:focus {
+  outline: none;
+}
+
+.tok-plain { color: var(--text); }
+.tok-kw { color: var(--accent); font-weight: 600; }
+.tok-fn { color: var(--fp32); }
+.tok-str { color: var(--good); }
+.tok-num { color: var(--warn); }
+.tok-comment { color: var(--faint); font-style: italic; }
+.tok-op { color: var(--muted); }
+.tok-key { color: var(--n64); }
+
+/* ---- Pure-SVG MetricChart ---- */
+
+.mchart {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--raised) 55%, var(--surface));
+  border: 1px solid var(--rule);
+}
+
+.mchart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.mchart-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mchart-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mchart-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.mchart-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.mchart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.mchart-grid {
+  stroke: var(--rule);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.mchart-tick {
+  fill: var(--faint);
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
+
+.mchart-axis-lbl {
+  fill: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+.mchart-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.mchart-area {
+  fill: currentColor;
+  fill-opacity: 0.13;
+}
+
+.mchart-pt {
+  fill: currentColor;
+  stroke: var(--surface);
+  stroke-width: 1.2;
+}
+
+.mchart-cross {
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 3 2;
+}
+
+.mchart-hit {
+  fill: transparent;
+  cursor: crosshair;
+}
+
+.mchart-tip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11px;
+  line-height: 15px;
+  padding-top: 2px;
+  border-top: 1px solid var(--rule);
+}
+
+.mchart-bar-lbl {
+  fill: var(--text);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.mchart-bar-val {
+  fill: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.mchart-bar-track {
+  fill: color-mix(in srgb, var(--rule) 55%, var(--surface));
+}
+
+.mchart-bar-fill {
+  fill: currentColor;
+  fill-opacity: 0.8;
+  transition: fill-opacity var(--quick);
+}
+
+.mchart-bar-fill.best {
+  fill-opacity: 1;
+}
+
+.mchart-bar-row.hover .mchart-bar-fill {
+  fill-opacity: 1;
+}
+
+.mchart-bar-row.hover .mchart-bar-val {
+  fill: var(--text);
+}
+
+.tone-accent { color: var(--accent); }
+.tone-fp32 { color: var(--fp32); }
+.tone-n64 { color: var(--n64); }
+.tone-good { color: var(--good); }
+.tone-warn { color: var(--warn); }
+.tone-error { color: var(--error); }
+
+.eval-chart-wrap {
+  padding: 10px 14px;
+}
+
+.nb-cell .codeed {
+  border: 0;
+  border-radius: 0;
+}

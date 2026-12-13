@@ -814,6 +814,40 @@ fn eval_variants(model: &Model, requested: &Option<Vec<VariantArg>>) -> Result<V
     Ok(out)
 }
 
+/// The rows of an eval report every list marks: `{n64_ce?: index}`, the first row with the
+/// lowest cross-entropy among those that did not run in FP32 (none: the key is left out).
+pub fn eval_best(results: &[crate::eval::VariantResult]) -> Value {
+    let mut best: Option<usize> = None;
+    for (i, r) in results.iter().enumerate() {
+        if r.quant != "FP32" && best.map(|b| r.ce < results[b].ce).unwrap_or(true) {
+            best = Some(i);
+        }
+    }
+    match best {
+        Some(i) => json!({"n64_ce": i}),
+        None => json!({}),
+    }
+}
+
+/// `best` of the rows an eval job has scored so far, in the order they arrived (the
+/// `index` of its `partial` events): what stands beside each row on the stream, so that a
+/// list marks the best row while the suite runs. The same rule as the result's `best`;
+/// with `parallel_models` above 1 the rows arrive in another order than the result lists
+/// them, and so the two indices count differently.
+fn best_so_far(rows: &[Value]) -> Value {
+    let mut best: Option<(usize, f64)> = None;
+    for (i, r) in rows.iter().enumerate() {
+        let Some(ce) = r["ce"].as_f64() else { continue };
+        if r["quant"] != "FP32" && best.map(|(_, b)| ce < b).unwrap_or(true) {
+            best = Some((i, ce));
+        }
+    }
+    match best {
+        Some((i, _)) => json!({"best": {"n64_ce": i}}),
+        None => json!({"best": {}}),
+    }
+}
+
 pub fn eval(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
     let a: EvalArgs = args(a)?;
     let out_dir = a.out_dir.clone().ok_or_else(|| bad("out_dir is required: the job writes <out_dir>/<job_id>/{status.json, result.json, report.md}"))?;
@@ -851,7 +885,7 @@ pub fn eval(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
                     })
                     .ok_or_else(|| anyhow::Error::new(Cancelled))?;
                     base += last;
-                    ctl.partial(&r);
+                    ctl.partial_with(&r, best_so_far);
                     results.push(r);
                 }
             }
@@ -877,7 +911,7 @@ pub fn eval(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
                             });
                             match r {
                                 Some(r) => {
-                                    ctl.partial(&r);
+                                    ctl.partial_with(&r, best_so_far);
                                     rows.push(r);
                                 }
                                 None => return,
@@ -891,6 +925,7 @@ pub fn eval(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
                 results.extend(slot.into_inner().unwrap().ok_or_else(|| anyhow::Error::new(Cancelled))?);
             }
         }
+        let best = eval_best(&results);
         let report = Report::new(&ctx.tok, &prompts, results);
         let md = report.to_markdown();
         let refs: Vec<&Entry> = entries.iter().collect();
@@ -901,6 +936,7 @@ pub fn eval(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
                 "label": a.label,
                 "parallel_models": parallel,
                 "report": serde_json::to_value(&report)?,
+                "best": best,
                 "artifacts": {"dir": art.dir.display().to_string(), "json": art.path("result.json"), "md": art.path("report.md"), "status": art.path("status.json")},
             }),
             &refs,
@@ -993,11 +1029,22 @@ fn bench_variants(model: &Model, requested: &Option<Vec<VariantArg>>) -> Result<
         }
         return Ok(out);
     }
-    let mut out = vec![(QuantMode::FP32, None), (QuantMode::N64, None)];
+    let caps = model.cfg.precision_capabilities(None);
+    let mut out = Vec::new();
+    if caps.supports_fp32 {
+        out.push((QuantMode::FP32, None));
+    }
+    if caps.supports_n64 {
+        out.push((QuantMode::N64, None));
+    }
+    if out.is_empty() {
+        out.push((QuantMode::N64, None));
+    }
     if model.cfg.is_moe() && model.cfg.n_experts >= 4 {
+        let base_q = if caps.supports_n64 { QuantMode::N64 } else { QuantMode::FP32 };
         for k in [2usize, 4] {
             if k != model.native_top_k() {
-                out.push((QuantMode::N64, Some(k)));
+                out.push((base_q, Some(k)));
             }
         }
     }

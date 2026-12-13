@@ -1,0 +1,1051 @@
+{
+  "events": [
+    {
+      "data": {
+        "state": "queued"
+      },
+      "kind": "state",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "state": "running"
+      },
+      "kind": "state",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "model_id": "tiny-dense"
+      },
+      "kind": "loading",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "done": 16,
+        "label": "tiny-dense · FP32",
+        "total": 162
+      },
+      "kind": "progress",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "done": 32,
+        "label": "tiny-dense · FP32",
+        "total": 162
+      },
+      "kind": "progress",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "done": 48,
+        "label": "tiny-dense · FP32",
+        "total": 162
+      },
+      "kind": "progress",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "done": 64,
+        "label": "tiny-dense · FP32",
+        "total": 162
+      },
+      "kind": "progress",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "done": 80,
+        "label": "tiny-dense · FP32",
+        "total": 162
+      },
+      "kind": "progress",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "done": 81,
+        "label": "tiny-dense · FP32",
+        "total": 162
+      },
+      "kind": "progress",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "best": {},
+        "index": 0,
+        "item": {
+          "block_active_pct": null,
+          "ce": 6.6865,
+          "display_name": "Tiny dense (fixture)",
+          "expert_load": null,
+          "expert_load_by_layer": null,
+          "expert_share_max": null,
+          "expert_share_min": null,
+          "family": "Dense",
+          "model_id": "tiny-dense",
+          "n64_tps": 30.0,
+          "params": 180803,
+          "ppl": 801.5049,
+          "prompts": [
+            {
+              "ce": 6.458,
+              "id": "wired",
+              "ppl": 637.8023,
+              "tokens_scored": 32,
+              "windows": 1
+            },
+            {
+              "ce": 6.5253,
+              "id": "memory",
+              "ppl": 682.1652,
+              "tokens_scored": 27,
+              "windows": 1
+            },
+            {
+              "ce": 7.2167,
+              "id": "navi_chat",
+              "ppl": 1361.9335,
+              "tokens_scored": 22,
+              "windows": 1
+            }
+          ],
+          "quant": "FP32",
+          "rdram_mb": 0.5,
+          "relu2_active_pct": 50.643,
+          "relu2_active_pct_by_layer": [
+            50.9774,
+            49.8521,
+            50.0193,
+            51.7233
+          ],
+          "tokens_scored": 81,
+          "top_k": null,
+          "val_ce": 6.2,
+          "variant": "FP32"
+        }
+      },
+      "kind": "partial",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "done": 97,
+        "label": "tiny-dense · N64-QAT",
+        "total": 162
+      },
+      "kind": "progress",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "done": 113,
+        "label": "tiny-dense · N64-QAT",
+        "total": 162
+      },
+      "kind": "progress",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "done": 129,
+        "label": "tiny-dense · N64-QAT",
+        "total": 162
+      },
+      "kind": "progress",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "done": 145,
+        "label": "tiny-dense · N64-QAT",
+        "total": 162
+      },
+      "kind": "progress",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "done": 161,
+        "label": "tiny-dense · N64-QAT",
+        "total": 162
+      },
+      "kind": "progress",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "done": 162,
+        "label": "tiny-dense · N64-QAT",
+        "total": 162
+      },
+      "kind": "progress",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "best": {
+          "n64_ce": 1
+        },
+        "index": 1,
+        "item": {
+          "block_active_pct": null,
+          "ce": 6.6793,
+          "display_name": "Tiny dense (fixture)",
+          "expert_load": null,
+          "expert_load_by_layer": null,
+          "expert_share_max": null,
+          "expert_share_min": null,
+          "family": "Dense",
+          "model_id": "tiny-dense",
+          "n64_tps": 30.0,
+          "params": 180803,
+          "ppl": 795.7855,
+          "prompts": [
+            {
+              "ce": 6.4302,
+              "id": "wired",
+              "ppl": 620.3204,
+              "tokens_scored": 32,
+              "windows": 1
+            },
+            {
+              "ce": 6.4815,
+              "id": "memory",
+              "ppl": 652.9571,
+              "tokens_scored": 27,
+              "windows": 1
+            },
+            {
+              "ce": 7.2844,
+              "id": "navi_chat",
+              "ppl": 1457.4225,
+              "tokens_scored": 22,
+              "windows": 1
+            }
+          ],
+          "quant": "N64-QAT",
+          "rdram_mb": 0.5,
+          "relu2_active_pct": 50.725,
+          "relu2_active_pct_by_layer": [
+            50.9709,
+            49.865,
+            49.4985,
+            52.5656
+          ],
+          "tokens_scored": 81,
+          "top_k": null,
+          "val_ce": 6.2,
+          "variant": "N64-QAT"
+        }
+      },
+      "kind": "partial",
+      "topic": "job:eval-<id>"
+    },
+    {
+      "data": {
+        "state": "done"
+      },
+      "kind": "state",
+      "topic": "job:eval-<id>"
+    }
+  ],
+  "queued": {
+    "job_id": "eval-<id>",
+    "op": "eval",
+    "out_dir": "<dir>/eval",
+    "progress": {
+      "done": 0,
+      "label": "",
+      "total": 0
+    },
+    "schema": "lain-eval/job_status/v1",
+    "state": "queued",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "status": {
+    "job_id": "eval-<id>",
+    "op": "eval",
+    "out_dir": "<dir>/eval",
+    "progress": {
+      "done": 162,
+      "label": "tiny-dense · N64-QAT",
+      "total": 162
+    },
+    "result": {
+      "artifacts": {
+        "dir": "<dir>/eval/eval-<id>",
+        "json": "<dir>/eval/eval-<id>/result.json",
+        "md": "<dir>/eval/eval-<id>/report.md",
+        "status": "<dir>/eval/eval-<id>/status.json"
+      },
+      "best": {
+        "n64_ce": 1
+      },
+      "job_id": "eval-<id>",
+      "label": null,
+      "parallel_models": 1,
+      "provenance": {
+        "models": [
+          {
+            "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+            "model_id": "tiny-dense",
+            "weights_bytes": 726452,
+            "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+          }
+        ],
+        "tokenizer": {
+          "bytes": 5408,
+          "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+        }
+      },
+      "report": {
+        "method": [
+          "CE: mean negative log-likelihood in nats of each token given the tokens before it (teacher-forced, leading <|bos|>), f64 over f32 logits; PPL = exp(CE); model totals are token-weighted over prompts.",
+          "Prompts longer than the model context are cut into consecutive seq_len-token windows, each scored from an empty KV cache; the first token of a window is context only.",
+          "ReLU² active %: share of ternary / main hidden units with activation > 0 over every scored token and layer; the Q4 anchor spine and the MoE shared expert are excluded, and for a MoE only the experts the router selected count.",
+          "Expert load: how often the router selected each expert, summed over layers and scored tokens; share min / max are the extremes over layers.",
+          "N64-QAT: fake-quantized weights (and BF8 activations where the model trains with them) plus INT8 KV cache, as reference/lain_model.py set_qat(q4=True, kv_int8=True). N64 tok/s and RDRAM are the model's own metadata, not measured here.",
+          "Mac tok/s is the teacher-forced scoring rate on this machine (forward step plus log-softmax), single-threaded."
+        ],
+        "prompts": [
+          {
+            "category": "Prose",
+            "id": "wired",
+            "mode": "complete",
+            "source": "eval_prompts.json",
+            "tokens": 33
+          },
+          {
+            "category": "Technical",
+            "id": "memory",
+            "mode": "complete",
+            "source": "eval_prompts.json",
+            "tokens": 28
+          },
+          {
+            "category": "Chat",
+            "id": "navi_chat",
+            "mode": "chat",
+            "source": "eval_prompts.json",
+            "tokens": 23
+          }
+        ],
+        "results": [
+          {
+            "block_active_pct": null,
+            "ce": 6.6865,
+            "display_name": "Tiny dense (fixture)",
+            "expert_load": null,
+            "expert_load_by_layer": null,
+            "expert_share_max": null,
+            "expert_share_min": null,
+            "family": "Dense",
+            "model_id": "tiny-dense",
+            "n64_tps": 30.0,
+            "params": 180803,
+            "ppl": 801.5049,
+            "prompts": [
+              {
+                "ce": 6.458,
+                "id": "wired",
+                "ppl": 637.8023,
+                "tokens_scored": 32,
+                "windows": 1
+              },
+              {
+                "ce": 6.5253,
+                "id": "memory",
+                "ppl": 682.1652,
+                "tokens_scored": 27,
+                "windows": 1
+              },
+              {
+                "ce": 7.2167,
+                "id": "navi_chat",
+                "ppl": 1361.9335,
+                "tokens_scored": 22,
+                "windows": 1
+              }
+            ],
+            "quant": "FP32",
+            "rdram_mb": 0.5,
+            "relu2_active_pct": 50.643,
+            "relu2_active_pct_by_layer": [
+              50.9774,
+              49.8521,
+              50.0193,
+              51.7233
+            ],
+            "tokens_scored": 81,
+            "top_k": null,
+            "val_ce": 6.2,
+            "variant": "FP32"
+          },
+          {
+            "block_active_pct": null,
+            "ce": 6.6793,
+            "display_name": "Tiny dense (fixture)",
+            "expert_load": null,
+            "expert_load_by_layer": null,
+            "expert_share_max": null,
+            "expert_share_min": null,
+            "family": "Dense",
+            "model_id": "tiny-dense",
+            "n64_tps": 30.0,
+            "params": 180803,
+            "ppl": 795.7855,
+            "prompts": [
+              {
+                "ce": 6.4302,
+                "id": "wired",
+                "ppl": 620.3204,
+                "tokens_scored": 32,
+                "windows": 1
+              },
+              {
+                "ce": 6.4815,
+                "id": "memory",
+                "ppl": 652.9571,
+                "tokens_scored": 27,
+                "windows": 1
+              },
+              {
+                "ce": 7.2844,
+                "id": "navi_chat",
+                "ppl": 1457.4225,
+                "tokens_scored": 22,
+                "windows": 1
+              }
+            ],
+            "quant": "N64-QAT",
+            "rdram_mb": 0.5,
+            "relu2_active_pct": 50.725,
+            "relu2_active_pct_by_layer": [
+              50.9709,
+              49.865,
+              49.4985,
+              52.5656
+            ],
+            "tokens_scored": 81,
+            "top_k": null,
+            "val_ce": 6.2,
+            "variant": "N64-QAT"
+          }
+        ],
+        "tool": "tachibana 0.2.0"
+      },
+      "schema": "lain-eval/eval/v1",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "schema": "lain-eval/job_status/v1",
+    "state": "done",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "view": {
+    "actions": [],
+    "op": "eval",
+    "result": {
+      "artifacts": {
+        "dir": "<dir>/eval/eval-<id>",
+        "json": "<dir>/eval/eval-<id>/result.json",
+        "md": "<dir>/eval/eval-<id>/report.md",
+        "status": "<dir>/eval/eval-<id>/status.json"
+      },
+      "best": {
+        "n64_ce": 1
+      },
+      "job_id": "eval-<id>",
+      "label": null,
+      "parallel_models": 1,
+      "provenance": {
+        "models": [
+          {
+            "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+            "model_id": "tiny-dense",
+            "weights_bytes": 726452,
+            "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+          }
+        ],
+        "tokenizer": {
+          "bytes": 5408,
+          "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+        }
+      },
+      "report": {
+        "method": [
+          "CE: mean negative log-likelihood in nats of each token given the tokens before it (teacher-forced, leading <|bos|>), f64 over f32 logits; PPL = exp(CE); model totals are token-weighted over prompts.",
+          "Prompts longer than the model context are cut into consecutive seq_len-token windows, each scored from an empty KV cache; the first token of a window is context only.",
+          "ReLU² active %: share of ternary / main hidden units with activation > 0 over every scored token and layer; the Q4 anchor spine and the MoE shared expert are excluded, and for a MoE only the experts the router selected count.",
+          "Expert load: how often the router selected each expert, summed over layers and scored tokens; share min / max are the extremes over layers.",
+          "N64-QAT: fake-quantized weights (and BF8 activations where the model trains with them) plus INT8 KV cache, as reference/lain_model.py set_qat(q4=True, kv_int8=True). N64 tok/s and RDRAM are the model's own metadata, not measured here.",
+          "Mac tok/s is the teacher-forced scoring rate on this machine (forward step plus log-softmax), single-threaded."
+        ],
+        "prompts": [
+          {
+            "category": "Prose",
+            "id": "wired",
+            "mode": "complete",
+            "source": "eval_prompts.json",
+            "tokens": 33
+          },
+          {
+            "category": "Technical",
+            "id": "memory",
+            "mode": "complete",
+            "source": "eval_prompts.json",
+            "tokens": 28
+          },
+          {
+            "category": "Chat",
+            "id": "navi_chat",
+            "mode": "chat",
+            "source": "eval_prompts.json",
+            "tokens": 23
+          }
+        ],
+        "results": [
+          {
+            "block_active_pct": null,
+            "ce": 6.6865,
+            "display_name": "Tiny dense (fixture)",
+            "expert_load": null,
+            "expert_load_by_layer": null,
+            "expert_share_max": null,
+            "expert_share_min": null,
+            "family": "Dense",
+            "model_id": "tiny-dense",
+            "n64_tps": 30.0,
+            "params": 180803,
+            "ppl": 801.5049,
+            "prompts": [
+              {
+                "ce": 6.458,
+                "id": "wired",
+                "ppl": 637.8023,
+                "tokens_scored": 32,
+                "windows": 1
+              },
+              {
+                "ce": 6.5253,
+                "id": "memory",
+                "ppl": 682.1652,
+                "tokens_scored": 27,
+                "windows": 1
+              },
+              {
+                "ce": 7.2167,
+                "id": "navi_chat",
+                "ppl": 1361.9335,
+                "tokens_scored": 22,
+                "windows": 1
+              }
+            ],
+            "quant": "FP32",
+            "rdram_mb": 0.5,
+            "relu2_active_pct": 50.643,
+            "relu2_active_pct_by_layer": [
+              50.9774,
+              49.8521,
+              50.0193,
+              51.7233
+            ],
+            "tokens_scored": 81,
+            "top_k": null,
+            "val_ce": 6.2,
+            "variant": "FP32"
+          },
+          {
+            "block_active_pct": null,
+            "ce": 6.6793,
+            "display_name": "Tiny dense (fixture)",
+            "expert_load": null,
+            "expert_load_by_layer": null,
+            "expert_share_max": null,
+            "expert_share_min": null,
+            "family": "Dense",
+            "model_id": "tiny-dense",
+            "n64_tps": 30.0,
+            "params": 180803,
+            "ppl": 795.7855,
+            "prompts": [
+              {
+                "ce": 6.4302,
+                "id": "wired",
+                "ppl": 620.3204,
+                "tokens_scored": 32,
+                "windows": 1
+              },
+              {
+                "ce": 6.4815,
+                "id": "memory",
+                "ppl": 652.9571,
+                "tokens_scored": 27,
+                "windows": 1
+              },
+              {
+                "ce": 7.2844,
+                "id": "navi_chat",
+                "ppl": 1457.4225,
+                "tokens_scored": 22,
+                "windows": 1
+              }
+            ],
+            "quant": "N64-QAT",
+            "rdram_mb": 0.5,
+            "relu2_active_pct": 50.725,
+            "relu2_active_pct_by_layer": [
+              50.9709,
+              49.865,
+              49.4985,
+              52.5656
+            ],
+            "tokens_scored": 81,
+            "top_k": null,
+            "val_ce": 6.2,
+            "variant": "N64-QAT"
+          }
+        ],
+        "tool": "tachibana 0.2.0"
+      },
+      "schema": "lain-eval/eval/v1",
+      "tool": {
+        "name": "tachibana",
+        "version": "0.2.0"
+      }
+    },
+    "result_schema": "lain-eval/eval/v1",
+    "schema": "lain-eval/result_view/v1",
+    "sections": [
+      {
+        "columns": [
+          {
+            "key": "category",
+            "label": "category",
+            "num": false
+          },
+          {
+            "key": "id",
+            "label": "id",
+            "num": false
+          },
+          {
+            "key": "mode",
+            "label": "mode",
+            "num": false
+          },
+          {
+            "key": "source",
+            "label": "source",
+            "num": false
+          },
+          {
+            "key": "tokens",
+            "label": "tokens",
+            "num": true
+          }
+        ],
+        "footer": [],
+        "header": [],
+        "kind": "table",
+        "rows": [
+          [
+            "Prose",
+            "wired",
+            "complete",
+            "eval_prompts.json",
+            33
+          ],
+          [
+            "Technical",
+            "memory",
+            "complete",
+            "eval_prompts.json",
+            28
+          ],
+          [
+            "Chat",
+            "navi_chat",
+            "chat",
+            "eval_prompts.json",
+            23
+          ]
+        ],
+        "text": [
+          [
+            "Prose",
+            "wired",
+            "complete",
+            "eval_prompts.json",
+            "33"
+          ],
+          [
+            "Technical",
+            "memory",
+            "complete",
+            "eval_prompts.json",
+            "28"
+          ],
+          [
+            "Chat",
+            "navi_chat",
+            "chat",
+            "eval_prompts.json",
+            "23"
+          ]
+        ],
+        "title": "report.prompts"
+      },
+      {
+        "columns": [
+          {
+            "key": "display_name",
+            "label": "display_name",
+            "num": false
+          },
+          {
+            "key": "family",
+            "label": "family",
+            "num": false
+          },
+          {
+            "key": "model_id",
+            "label": "model_id",
+            "num": false
+          },
+          {
+            "key": "quant",
+            "label": "quant",
+            "num": false
+          },
+          {
+            "key": "variant",
+            "label": "variant",
+            "num": false
+          },
+          {
+            "key": "block_active_pct",
+            "label": "block_active_pct",
+            "num": false
+          },
+          {
+            "key": "ce",
+            "label": "ce",
+            "num": true
+          },
+          {
+            "key": "expert_load",
+            "label": "expert_load",
+            "num": false
+          },
+          {
+            "key": "expert_load_by_layer",
+            "label": "expert_load_by_layer",
+            "num": false
+          },
+          {
+            "key": "expert_share_max",
+            "label": "expert_share_max",
+            "num": false
+          },
+          {
+            "key": "expert_share_min",
+            "label": "expert_share_min",
+            "num": false
+          },
+          {
+            "key": "mac_tps",
+            "label": "mac_tps",
+            "num": true
+          },
+          {
+            "key": "n64_tps",
+            "label": "n64_tps",
+            "num": true
+          },
+          {
+            "key": "params",
+            "label": "params",
+            "num": true
+          },
+          {
+            "key": "ppl",
+            "label": "ppl",
+            "num": true
+          },
+          {
+            "key": "rdram_mb",
+            "label": "rdram_mb",
+            "num": true
+          },
+          {
+            "key": "relu2_active_pct",
+            "label": "relu2_active_pct",
+            "num": true
+          },
+          {
+            "key": "seconds",
+            "label": "seconds",
+            "num": true
+          },
+          {
+            "key": "tokens_scored",
+            "label": "tokens_scored",
+            "num": true
+          },
+          {
+            "key": "top_k",
+            "label": "top_k",
+            "num": false
+          },
+          {
+            "key": "val_ce",
+            "label": "val_ce",
+            "num": true
+          }
+        ],
+        "detail": [
+          [
+            [
+              {
+                "role": "muted",
+                "text": "prompts  "
+              },
+              {
+                "role": "text",
+                "text": "[{\"ce\":6.458028390192353,\"id\":\"wired\",\"ppl\":637.8023188003522,\"tokens_scored\":32,\"windows\":1},{\"ce\":6.52527184768889,\"id\":\"memory\",\"ppl\":682.1651934778656,\"tokens_scored\":27,\"windows\":1},{\"ce\":7.216660625513095,\"id\":\"navi_chat\",\"ppl\":1361.9334526763578,\"tokens_scored\":22,\"windows\":1}]"
+              }
+            ],
+            [
+              {
+                "role": "muted",
+                "text": "relu2_active_pct_by_layer  "
+              },
+              {
+                "role": "text",
+                "text": "[50.97736625514403,49.85210905349795,50.01929012345679,51.72325102880658]"
+              }
+            ]
+          ],
+          [
+            [
+              {
+                "role": "muted",
+                "text": "prompts  "
+              },
+              {
+                "role": "text",
+                "text": "[{\"ce\":6.430236148223617,\"id\":\"wired\",\"ppl\":620.3204182825363,\"tokens_scored\":32,\"windows\":1},{\"ce\":6.481511386144446,\"id\":\"memory\",\"ppl\":652.9570711459681,\"tokens_scored\":27,\"windows\":1},{\"ce\":7.284424731829412,\"id\":\"navi_chat\",\"ppl\":1457.42248289039,\"tokens_scored\":22,\"windows\":1}]"
+              }
+            ],
+            [
+              {
+                "role": "muted",
+                "text": "relu2_active_pct_by_layer  "
+              },
+              {
+                "role": "text",
+                "text": "[50.97093621399177,49.86496913580247,49.498456790123456,52.56558641975309]"
+              }
+            ]
+          ]
+        ],
+        "footer": [],
+        "header": [],
+        "kind": "table",
+        "rows": [
+          [
+            "Tiny dense (fixture)",
+            "Dense",
+            "tiny-dense",
+            "FP32",
+            "FP32",
+            null,
+            6.6865,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            180803,
+            801.5049,
+            0.5,
+            50.643,
+            null,
+            81,
+            null,
+            6.2
+          ],
+          [
+            "Tiny dense (fixture)",
+            "Dense",
+            "tiny-dense",
+            "N64-QAT",
+            "N64-QAT",
+            null,
+            6.6793,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            180803,
+            795.7855,
+            0.5,
+            50.725,
+            null,
+            81,
+            null,
+            6.2
+          ]
+        ],
+        "text": [
+          [
+            "Tiny dense (fixture)",
+            "Dense",
+            "tiny-dense",
+            "FP32",
+            "FP32",
+            "-",
+            "6.6865",
+            "-",
+            "-",
+            "-",
+            "-",
+            null,
+            null,
+            "180803",
+            "801.5049",
+            "0.5000",
+            "50.6430",
+            null,
+            "81",
+            "-",
+            "6.2000"
+          ],
+          [
+            "Tiny dense (fixture)",
+            "Dense",
+            "tiny-dense",
+            "N64-QAT",
+            "N64-QAT",
+            "-",
+            "6.6793",
+            "-",
+            "-",
+            "-",
+            "-",
+            null,
+            null,
+            "180803",
+            "795.7855",
+            "0.5000",
+            "50.7250",
+            null,
+            "81",
+            "-",
+            "6.2000"
+          ]
+        ],
+        "title": "report.results"
+      }
+    ],
+    "summary": {
+      "fields": [
+        {
+          "display": "eval-<id>",
+          "group": 1,
+          "key": "job_id",
+          "path": "/job_id",
+          "value": "eval-<id>"
+        },
+        {
+          "display": "-",
+          "group": 1,
+          "key": "label",
+          "path": "/label",
+          "value": null
+        },
+        {
+          "display": "false",
+          "group": 1,
+          "key": "oversubscribed",
+          "path": "/oversubscribed",
+          "value": false
+        },
+        {
+          "display": "1",
+          "group": 1,
+          "key": "parallel_models",
+          "path": "/parallel_models",
+          "value": 1
+        },
+        {
+          "display": "<utc>",
+          "group": 1,
+          "key": "generated_utc",
+          "path": "/generated_utc",
+          "value": "<utc>"
+        }
+      ],
+      "folded": [
+        {
+          "count": 4,
+          "display": "4 fields",
+          "key": "artifacts",
+          "kind": "object",
+          "path": "/artifacts"
+        },
+        {
+          "count": 1,
+          "display": "1 field",
+          "key": "best",
+          "kind": "object",
+          "path": "/best"
+        },
+        {
+          "count": 2,
+          "display": "2 fields",
+          "key": "provenance",
+          "kind": "object",
+          "path": "/provenance"
+        },
+        {
+          "count": 5,
+          "display": "5 fields",
+          "key": "report",
+          "kind": "object",
+          "path": "/report"
+        },
+        {
+          "count": 2,
+          "display": "tachibana 0.2.0",
+          "key": "tool",
+          "kind": "object",
+          "path": "/tool"
+        }
+      ]
+    },
+    "title": "eval-<id>",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  }
+}

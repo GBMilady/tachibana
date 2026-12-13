@@ -1,0 +1,330 @@
+{
+  "closed": {
+    "closed": true,
+    "run_id": "run-<id>",
+    "schema": "lain-eval/run_close/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "events": [
+    {
+      "data": {
+        "state": "running"
+      },
+      "kind": "state",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "dropped": 0,
+        "prefix": [
+          {
+            "special": false,
+            "text": "The Wired is"
+          }
+        ],
+        "prompt_tokens": 6,
+        "side": 0
+      },
+      "kind": "primed",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.8044,
+        "id": 350,
+        "index": 0,
+        "logprob": -4.8381,
+        "pending": 0,
+        "piece": "ig",
+        "rank": 15,
+        "side": 0,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.5653,
+        "id": 95,
+        "index": 1,
+        "logprob": -5.0842,
+        "pending": 0,
+        "piece": "?",
+        "rank": 30,
+        "side": 0,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.6829,
+        "id": 384,
+        "index": 2,
+        "logprob": -3.9703,
+        "pending": 0,
+        "piece": "ways",
+        "rank": 1,
+        "side": 0,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.6396,
+        "id": 444,
+        "index": 3,
+        "logprob": -3.7032,
+        "pending": 0,
+        "piece": " time",
+        "rank": 1,
+        "side": 0,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.4529,
+        "id": 53,
+        "index": 4,
+        "logprob": -4.4797,
+        "pending": 0,
+        "piece": "\u0015",
+        "rank": 10,
+        "side": 0,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "entropy": 5.8057,
+        "id": 112,
+        "index": 5,
+        "logprob": -5.6649,
+        "pending": 0,
+        "piece": "P",
+        "rank": 85,
+        "side": 0,
+        "special": false
+      },
+      "kind": "token",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "generated": 6,
+        "reason": "max tokens",
+        "side": 0
+      },
+      "kind": "done",
+      "topic": "run:run-<id>"
+    },
+    {
+      "data": {
+        "state": "finished"
+      },
+      "kind": "state",
+      "topic": "run:run-<id>"
+    }
+  ],
+  "flag": {
+    "flag_ids": [
+      "<id>"
+    ],
+    "provenance": {
+      "models": [
+        {
+          "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+          "model_id": "tiny-dense",
+          "weights_bytes": 726452,
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+        }
+      ],
+      "tokenizer": {
+        "bytes": 5408,
+        "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+      }
+    },
+    "report": {
+      "flag": {
+        "corrected": false,
+        "id": "<id>",
+        "kind": "generation",
+        "label": "good",
+        "model": "tiny-dense",
+        "preview": "ig?ways time\u0015P",
+        "source": "<origin>",
+        "turns": 0
+      },
+      "ledger": "<dir>/flags/flags.jsonl",
+      "records": 1,
+      "schema": "lain-eval/flag-receipt/v1"
+    },
+    "run_id": "run-<id>",
+    "schema": "lain-eval/run_flag/v1",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "start": {
+    "prompt": "The Wired is",
+    "prompt_tokens": 6,
+    "provenance": {
+      "models": [
+        {
+          "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+          "model_id": "tiny-dense",
+          "weights_bytes": 726452,
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+        }
+      ],
+      "tokenizer": {
+        "bytes": 5408,
+        "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+      }
+    },
+    "run_id": "run-<id>",
+    "schema": "lain-eval/run_start/v1",
+    "seed": 5,
+    "sides": [
+      {
+        "model_id": "tiny-dense",
+        "n64_tps": 30.0,
+        "side": 0,
+        "variant": {
+          "label": "N64-QAT",
+          "quant": "n64",
+          "top_k": null
+        }
+      }
+    ],
+    "state": "running",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  },
+  "state": {
+    "flags": [],
+    "params": {
+      "chat": false,
+      "max_tokens": 6,
+      "pace": false,
+      "stop": "none",
+      "temperature": 0.7,
+      "top_p": 0.9
+    },
+    "prompt": "The Wired is",
+    "provenance": {
+      "models": [
+        {
+          "dir": "tests/fixtures/root_tiny/models/tiny-dense",
+          "model_id": "tiny-dense",
+          "weights_bytes": 726452,
+          "weights_sha256": "19e62f3c150f743f4eccf2f3fab551f9ff86e402c2de04acfa4898267a687cab"
+        }
+      ],
+      "tokenizer": {
+        "bytes": 5408,
+        "sha256": "c63784fb43d67946e446726b516748a3725b0b83f5bf6c7e1a4b00d2a3c2fb9e"
+      }
+    },
+    "retuned": false,
+    "run_id": "run-<id>",
+    "schema": "lain-eval/run_state/v1",
+    "seed": 5,
+    "sides": [
+      {
+        "generated": 6,
+        "model_id": "tiny-dense",
+        "n64_tps": 30.0,
+        "pending": 0,
+        "prefix": [
+          {
+            "special": false,
+            "text": "The Wired is"
+          }
+        ],
+        "prime": {
+          "dropped": 0,
+          "prompt_tokens": 6
+        },
+        "side": 0,
+        "stop_reason": "max tokens",
+        "text": "ig?ways time\u0015P",
+        "tokens": [
+          {
+            "entropy": 5.8044,
+            "id": 350,
+            "logprob": -4.8381,
+            "piece": "ig",
+            "rank": 15,
+            "special": false
+          },
+          {
+            "entropy": 5.5653,
+            "id": 95,
+            "logprob": -5.0842,
+            "piece": "?",
+            "rank": 30,
+            "special": false
+          },
+          {
+            "entropy": 5.6829,
+            "id": 384,
+            "logprob": -3.9703,
+            "piece": "ways",
+            "rank": 1,
+            "special": false
+          },
+          {
+            "entropy": 5.6396,
+            "id": 444,
+            "logprob": -3.7032,
+            "piece": " time",
+            "rank": 1,
+            "special": false
+          },
+          {
+            "entropy": 5.4529,
+            "id": 53,
+            "logprob": -4.4797,
+            "piece": "\u0015",
+            "rank": 10,
+            "special": false
+          },
+          {
+            "entropy": 5.8057,
+            "id": 112,
+            "logprob": -5.6649,
+            "piece": "P",
+            "rank": 85,
+            "special": false
+          }
+        ],
+        "variant": {
+          "label": "N64-QAT",
+          "quant": "n64",
+          "top_k": null
+        }
+      }
+    ],
+    "state": "finished",
+    "tool": {
+      "name": "tachibana",
+      "version": "0.2.0"
+    }
+  }
+}

@@ -12,7 +12,7 @@
 //! context cap ([`estimate_session`]).
 //!
 //! Policy is [`Policy::Enforce`] by default (an over-budget plan is refused). It can be
-//! changed at five scopes, the most specific one that is set wins:
+//! changed at seven scopes, the most specific one that is set wins:
 //!
 //! 1. the invocation (`Overrides::invocation`, a field on the request),
 //! 2. the batch job (`Overrides::job`, a field on the job spec, for everything the job starts),
@@ -21,10 +21,20 @@
 //! 4. the process (`Governor::set_process_policy`, until exit),
 //! 5. the environment (`TACHIBANA_MEM_GUARD=off|warn|enforce`, read when the governor is
 //!    created; `off` disables the guard completely unless a more specific scope turns it
-//!    back on).
+//!    back on),
+//! 6. the settings profile selected for the run, and
+//! 7. the saved settings, for a run that reads a settings file
+//!    (`Governor::apply_settings`: both sit below the environment and above the default,
+//!    as do the headroom and the safety factor a profile or the file sets).
 //!
 //! The governor only counts bytes. CPU oversubscription (more worker threads than cores) is
 //! reported as advice and never changes a verdict.
+//!
+//! Whoever wants to be told when the books change registers a watcher
+//! ([`Governor::watch`]): it is called, with no lock of the books held, whenever the bytes
+//! reserved or the policy that applies to a call without an override of its own are no
+//! longer what the watcher was told last ([`Books`]). The ops layer publishes that on the
+//! event stream as `changed` on the topic `resources`.
 
 use crate::config::{ModelConfig, ModelMeta};
 use crate::model::{expected_tensors, read_header};
@@ -477,6 +487,10 @@ pub enum Scope {
     Session,
     Process,
     Environment,
+    /// The settings profile selected for the run.
+    Profile,
+    /// The saved settings, for a run that reads a settings file.
+    Settings,
     Default,
 }
 
@@ -488,6 +502,8 @@ impl Scope {
             Scope::Session => "the session",
             Scope::Process => "the process setting",
             Scope::Environment => "TACHIBANA_MEM_GUARD",
+            Scope::Profile => "the settings profile",
+            Scope::Settings => "the saved settings",
             Scope::Default => "the default",
         }
     }
@@ -779,14 +795,23 @@ impl Default for GovernorConfig {
 impl GovernorConfig {
     /// The default with `TACHIBANA_MEM_HEADROOM_MB` and `TACHIBANA_MEM_SAFETY` applied.
     pub fn from_env() -> Self {
+        Self::from_env_lookup(&|name| std::env::var(name).ok()).0
+    }
+
+    /// As `from_env`, from a lookup, and which of the two variables were set and readable
+    /// (headroom, safety): those outrank what the settings say (`Governor::apply_settings`).
+    pub fn from_env_lookup(env: &dyn Fn(&str) -> Option<String>) -> (Self, (bool, bool)) {
         let mut c = Self::default();
-        if let Some(mb) = std::env::var(ENV_HEADROOM_MB).ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+        let mut set = (false, false);
+        if let Some(mb) = env(ENV_HEADROOM_MB).and_then(|v| v.trim().parse::<u64>().ok()) {
             c.headroom_bytes = Some(mb * MIB);
+            set.0 = true;
         }
-        if let Some(f) = std::env::var(ENV_SAFETY).ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|f| f.is_finite() && *f > 0.0) {
+        if let Some(f) = env(ENV_SAFETY).and_then(|v| v.trim().parse::<f64>().ok()).filter(|f| f.is_finite() && *f > 0.0) {
             c.safety_factor = f;
+            set.1 = true;
         }
-        c
+        (c, set)
     }
     /// The larger of 2 GiB and 10 % of RAM unless fixed; the floor when RAM is unknown.
     pub fn headroom(&self, total: Option<u64>) -> u64 {
@@ -873,34 +898,114 @@ impl State {
     }
 }
 
+/// The books in brief, as a watcher is told them ([`Governor::watch`]) and as the event
+/// `changed` on the topic `resources` carries them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Books {
+    /// Everything reserved, allocated or not.
+    pub reserved_bytes: u64,
+    /// The OS "available" number as the governor sampled it last (`None`: not sampled
+    /// yet, or the OS does not say). Telling a watcher never takes a new sample.
+    pub available_bytes: Option<u64>,
+    /// What applies to a call that brings no override of its own (a session's own policy
+    /// is that session's: `resources` answers for the caller).
+    pub effective_policy: Policy,
+    pub effective_scope: Scope,
+}
+
+type Tell = Box<dyn Fn(&Books) -> bool + Send + Sync>;
+
+struct Watcher {
+    key: usize,
+    /// What it was told last, or what the books were when it began to watch.
+    last: (u64, Policy, Scope),
+    tell: Tell,
+}
+
 struct Inner {
     probe: Arc<dyn Probe>,
     cfg: Mutex<GovernorConfig>,
     env_policy: Option<Policy>,
+    /// Whether the environment fixed the headroom and the safety factor: the settings
+    /// then do not.
+    env_cfg: (bool, bool),
+    /// What a settings profile or the saved settings set (`apply_settings`).
+    settings: Mutex<SettingsLayer>,
     process_policy: Mutex<Option<Policy>>,
     state: Mutex<State>,
     scopes: Mutex<Vec<Weak<ScopeInner>>>,
     next_id: AtomicU64,
     sample: Mutex<Option<(Instant, SystemInfo)>>,
+    watchers: Mutex<Vec<Watcher>>,
 }
 
 impl Inner {
     fn release(&self, id: u64) {
-        let mut st = self.state.lock().unwrap();
-        let gone = match st.entries.get_mut(&id) {
-            Some(e) => {
-                e.info.holders = e.info.holders.saturating_sub(1);
-                e.info.holders == 0
-            }
-            None => false,
-        };
-        if gone {
-            if let Some(e) = st.entries.remove(&id) {
-                if let Some(k) = e.info.key {
-                    st.by_key.remove(&(e.info.kind, k));
+        let gone = {
+            let mut st = self.state.lock().unwrap();
+            let gone = match st.entries.get_mut(&id) {
+                Some(e) => {
+                    e.info.holders = e.info.holders.saturating_sub(1);
+                    e.info.holders == 0
+                }
+                None => false,
+            };
+            if gone {
+                if let Some(e) = st.entries.remove(&id) {
+                    if let Some(k) = e.info.key {
+                        st.by_key.remove(&(e.info.kind, k));
+                    }
                 }
             }
+            gone
+        };
+        if gone {
+            self.changed();
         }
+    }
+
+    /// The policy for a call without an override of its own, and where it comes from.
+    fn base_policy(&self) -> (Policy, Scope) {
+        if let Some(p) = *self.process_policy.lock().unwrap() {
+            return (p, Scope::Process);
+        }
+        if let Some(p) = self.env_policy {
+            return (p, Scope::Environment);
+        }
+        if let Some((p, scope)) = self.settings.lock().unwrap().policy {
+            return (p, scope);
+        }
+        (Policy::Enforce, Scope::Default)
+    }
+
+    /// The books in brief. No probe is run: the available number is the last sample's.
+    fn books(&self) -> Books {
+        let reserved_bytes = {
+            let st = self.state.lock().unwrap();
+            st.pending() + st.resident()
+        };
+        let available_bytes = self.sample.lock().unwrap().as_ref().and_then(|(_, info)| info.available_bytes);
+        let (effective_policy, effective_scope) = self.base_policy();
+        Books { reserved_bytes, available_bytes, effective_policy, effective_scope }
+    }
+
+    /// Tells every watcher whose last word is no longer true. Called after a change, with
+    /// no lock of the books held. Watchers are told one change at a time, in the order the
+    /// books were read, so the last thing a watcher hears is how the books are.
+    fn changed(&self) {
+        let mut watchers = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
+        if watchers.is_empty() {
+            return;
+        }
+        let now = self.books();
+        let key = (now.reserved_bytes, now.effective_policy, now.effective_scope);
+        watchers.retain_mut(|w| {
+            if w.last == key {
+                return true;
+            }
+            w.last = key;
+            (w.tell)(&now)
+        });
     }
 }
 
@@ -952,6 +1057,7 @@ impl Reservation {
         if let Some(e) = self.inner.state.lock().unwrap().entries.get_mut(&self.id) {
             e.info.bytes = bytes;
         }
+        self.inner.changed();
     }
 }
 
@@ -1005,9 +1111,26 @@ pub struct SessionPolicy {
     pub policy: Option<Policy>,
 }
 
+/// What the settings layer hands the governor (`settings::Settings::governor_layer`): the
+/// policy a profile (`Scope::Profile`) or the saved settings (`Scope::Settings`) set, a
+/// fixed headroom in MiB and a safety factor. Each sits below the matching environment
+/// variable and above the built-in default.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SettingsLayer {
+    pub policy: Option<(Policy, Scope)>,
+    pub headroom_mb: Option<u64>,
+    pub safety: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PolicyStatus {
     pub default: Policy,
+    /// The policy of the settings profile selected for the run, when it sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Policy>,
+    /// The policy of the saved settings, for a run that reads a settings file that sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Policy>,
     pub environment: Option<Policy>,
     pub process: Option<Policy>,
     pub sessions: Vec<SessionPolicy>,
@@ -1058,28 +1181,72 @@ impl Governor {
 
     /// As `from_env`, with another probe.
     pub fn from_env_with(probe: Arc<dyn Probe>) -> Self {
-        let env = std::env::var(ENV_GUARD).ok().and_then(|v| Policy::parse(&v));
-        Self::new(probe, GovernorConfig::from_env(), env)
+        Self::from_env_lookup(probe, &|name| std::env::var(name).ok())
+    }
+
+    /// As `from_env_with`, with the environment as a lookup (a test passes its own).
+    pub fn from_env_lookup(probe: Arc<dyn Probe>, env: &dyn Fn(&str) -> Option<String>) -> Self {
+        let policy = env(ENV_GUARD).and_then(|v| Policy::parse(&v));
+        let (cfg, env_cfg) = GovernorConfig::from_env_lookup(env);
+        Self::build(probe, cfg, policy, env_cfg)
     }
 
     /// Everything explicit: no environment is read.
     pub fn new(probe: Arc<dyn Probe>, cfg: GovernorConfig, env_policy: Option<Policy>) -> Self {
+        Self::build(probe, cfg, env_policy, (false, false))
+    }
+
+    fn build(probe: Arc<dyn Probe>, cfg: GovernorConfig, env_policy: Option<Policy>, env_cfg: (bool, bool)) -> Self {
         Self {
             inner: Arc::new(Inner {
                 probe,
                 cfg: Mutex::new(cfg),
                 env_policy,
+                env_cfg,
+                settings: Mutex::new(SettingsLayer::default()),
                 process_policy: Mutex::new(None),
                 state: Mutex::new(State::default()),
                 scopes: Mutex::new(Vec::new()),
                 next_id: AtomicU64::new(1),
                 sample: Mutex::new(None),
+                watchers: Mutex::new(Vec::new()),
             }),
         }
     }
 
+    /// The configuration in force: the one the governor was made with (or `set_config`
+    /// gave it), with the headroom and the safety factor of the settings layer laid over
+    /// it wherever the environment did not fix them.
     pub fn config(&self) -> GovernorConfig {
-        self.inner.cfg.lock().unwrap().clone()
+        let mut c = self.inner.cfg.lock().unwrap().clone();
+        let s = self.inner.settings.lock().unwrap();
+        if let (false, Some(mb)) = (self.inner.env_cfg.0, s.headroom_mb) {
+            c.headroom_bytes = Some(mb.saturating_mul(MIB));
+        }
+        if let (false, Some(f)) = (self.inner.env_cfg.1, s.safety.filter(|f| f.is_finite() && *f > 0.0)) {
+            c.safety_factor = f;
+        }
+        c
+    }
+
+    /// Sets what a settings profile or the saved settings say about the memory guard
+    /// (replacing what was set before; the default layer clears it). The policy applies
+    /// below the environment's; the headroom and the safety factor apply unless
+    /// `TACHIBANA_MEM_HEADROOM_MB` / `TACHIBANA_MEM_SAFETY` fixed them.
+    pub fn apply_settings(&self, layer: SettingsLayer) {
+        *self.inner.settings.lock().unwrap() = layer;
+        self.inner.changed();
+    }
+
+    /// The settings layer as last applied.
+    pub fn settings_layer(&self) -> SettingsLayer {
+        self.inner.settings.lock().unwrap().clone()
+    }
+
+    /// Whether the environment fixed the headroom and the safety factor
+    /// (`TACHIBANA_MEM_HEADROOM_MB`, `TACHIBANA_MEM_SAFETY`), in that order.
+    pub fn env_fixed(&self) -> (bool, bool) {
+        self.inner.env_cfg
     }
 
     pub fn set_config(&self, cfg: GovernorConfig) {
@@ -1089,6 +1256,33 @@ impl Governor {
     /// The policy from now until the process exits (`None` clears it).
     pub fn set_process_policy(&self, policy: Option<Policy>) {
         *self.inner.process_policy.lock().unwrap() = policy;
+        self.inner.changed();
+    }
+
+    /// Registers a watcher of the books under `key` (one per key: a second call with the
+    /// same key changes nothing). `tell` is called whenever the bytes reserved, or the
+    /// policy that applies to a call without an override of its own, differ from what this
+    /// watcher was told last; what the books are when it begins to watch is taken as
+    /// told. It is called on the thread that changed the books, with no lock of the books
+    /// held, one change at a time; it must not call back into the governor in a way that
+    /// changes the books. A watcher that returns `false` is removed.
+    pub fn watch(&self, key: usize, tell: impl Fn(&Books) -> bool + Send + Sync + 'static) {
+        let mut watchers = self.inner.watchers.lock().unwrap_or_else(|p| p.into_inner());
+        if watchers.iter().any(|w| w.key == key) {
+            return;
+        }
+        let now = self.inner.books();
+        watchers.push(Watcher { key, last: (now.reserved_bytes, now.effective_policy, now.effective_scope), tell: Box::new(tell) });
+    }
+
+    /// Whether a watcher is registered under `key`.
+    pub fn watched(&self, key: usize) -> bool {
+        self.inner.watchers.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|w| w.key == key)
+    }
+
+    /// The books in brief, as a watcher is told them. Takes no new sample of the machine.
+    pub fn books(&self) -> Books {
+        self.inner.books()
     }
 
     pub fn process_policy(&self) -> Option<Policy> {
@@ -1109,7 +1303,8 @@ impl Governor {
     }
 
     /// The policy that applies and the scope it came from: invocation, then job, then
-    /// session, then process, then environment, then the default (`Enforce`).
+    /// session, then process, then environment, then the settings profile, then the saved
+    /// settings, then the default (`Enforce`).
     pub fn effective_policy(&self, ov: &Overrides) -> (Policy, Scope) {
         if let Some(p) = ov.invocation {
             return (p, Scope::Invocation);
@@ -1125,6 +1320,9 @@ impl Governor {
         }
         if let Some(p) = self.inner.env_policy {
             return (p, Scope::Environment);
+        }
+        if let Some((p, scope)) = self.inner.settings.lock().unwrap().policy {
+            return (p, scope);
         }
         (Policy::Enforce, Scope::Default)
     }
@@ -1145,14 +1343,22 @@ impl Governor {
 
     /// Books bytes without asking. For memory that is already in use, or to hold a place.
     pub fn reserve(&self, kind: Kind, label: impl Into<String>, bytes: u64) -> Reservation {
-        let mut st = self.inner.state.lock().unwrap();
-        self.insert(&mut st, kind, label.into(), bytes, None, 0, false)
+        let r = {
+            let mut st = self.inner.state.lock().unwrap();
+            self.insert(&mut st, kind, label.into(), bytes, None, 0, false)
+        };
+        self.inner.changed();
+        r
     }
 
     /// As `reserve`, sharing the entry with every other holder of the same kind and key.
     pub fn reserve_keyed(&self, kind: Kind, label: impl Into<String>, bytes: u64, key: impl Into<String>) -> Reservation {
-        let mut st = self.inner.state.lock().unwrap();
-        self.insert(&mut st, kind, label.into(), bytes, Some(key.into()), 0, false)
+        let r = {
+            let mut st = self.inner.state.lock().unwrap();
+            self.insert(&mut st, kind, label.into(), bytes, Some(key.into()), 0, false)
+        };
+        self.inner.changed();
+        r
     }
 
     fn insert(&self, st: &mut State, kind: Kind, label: String, bytes: u64, key: Option<String>, threads: usize, fitted: bool) -> Reservation {
@@ -1302,6 +1508,10 @@ impl Governor {
                 reservations.push(self.insert(&mut st, Kind::Worker, format!("{} workers", plan.label), plan.threads as u64 * cfg.worker_overhead_bytes, None, plan.threads, fitted));
             }
         }
+        drop(st);
+        if !reservations.is_empty() {
+            self.inner.changed();
+        }
         Admission { verdict, reservations }
     }
 
@@ -1382,6 +1592,7 @@ impl Governor {
             .map(|s| SessionPolicy { id: s.id, label: s.label.clone(), policy: *s.policy.lock().unwrap() })
             .collect();
         let (effective, effective_scope) = self.effective_policy(&Overrides::none());
+        let layer = self.settings_layer();
         Status {
             process_rss_bytes: process_rss_bytes(),
             headroom_bytes: cfg.headroom(system.total_bytes),
@@ -1392,7 +1603,16 @@ impl Governor {
             threads_active: st.threads(),
             by_kind,
             reservations: st.entries.values().map(|e| e.info.clone()).collect(),
-            policy: PolicyStatus { default: Policy::Enforce, environment: self.inner.env_policy, process: self.process_policy(), sessions, effective, effective_scope },
+            policy: PolicyStatus {
+                default: Policy::Enforce,
+                profile: layer.policy.filter(|(_, s)| *s == Scope::Profile).map(|(p, _)| p),
+                settings: layer.policy.filter(|(_, s)| *s != Scope::Profile).map(|(p, _)| p),
+                environment: self.inner.env_policy,
+                process: self.process_policy(),
+                sessions,
+                effective,
+                effective_scope,
+            },
             system,
             config: cfg,
         }
@@ -1452,10 +1672,150 @@ mod tests {
         assert_eq!(GovernorConfig { headroom_bytes: Some(GIB), ..c }.headroom(Some(64 * GIB)), GIB);
     }
 
+    /// The whole chain, one link taken away at a time: invocation, job, session, process,
+    /// environment, settings profile, saved settings, the default.
+    #[test]
+    fn the_policy_chain_ends_in_profile_then_saved_settings_then_enforce() {
+        let probe = Arc::new(FixedProbe::machine(8 * GIB, 4 * GIB, 4));
+        let g = Governor::new(probe.clone(), GovernorConfig::default(), Some(Policy::Warn));
+        let scope = g.session("test");
+        scope.set_policy(Some(Policy::Off));
+        g.set_process_policy(Some(Policy::Warn));
+        g.apply_settings(SettingsLayer { policy: Some((Policy::Off, Scope::Profile)), ..Default::default() });
+        let mut ov = Overrides { invocation: Some(Policy::Enforce), job: Some(Policy::Warn), session: Some(scope.clone()) };
+        assert_eq!(g.effective_policy(&ov), (Policy::Enforce, Scope::Invocation));
+        ov.invocation = None;
+        assert_eq!(g.effective_policy(&ov), (Policy::Warn, Scope::Job));
+        ov.job = None;
+        assert_eq!(g.effective_policy(&ov), (Policy::Off, Scope::Session));
+        scope.set_policy(None);
+        assert_eq!(g.effective_policy(&ov), (Policy::Warn, Scope::Process));
+        g.set_process_policy(None);
+        assert_eq!(g.effective_policy(&ov), (Policy::Warn, Scope::Environment));
+        // without the environment: the profile, then the saved settings, then the default
+        let g = Governor::new(probe, GovernorConfig::default(), None);
+        g.apply_settings(SettingsLayer { policy: Some((Policy::Off, Scope::Profile)), ..Default::default() });
+        assert_eq!(g.effective_policy(&Overrides::none()), (Policy::Off, Scope::Profile));
+        assert_eq!((g.status().policy.profile, g.status().policy.settings), (Some(Policy::Off), None));
+        g.apply_settings(SettingsLayer { policy: Some((Policy::Warn, Scope::Settings)), ..Default::default() });
+        assert_eq!(g.effective_policy(&Overrides::none()), (Policy::Warn, Scope::Settings));
+        assert_eq!(serde_json::to_value(g.preflight(&Plan::new("p"), &Overrides::none()).report()).unwrap()["policy_scope"], "settings");
+        g.apply_settings(SettingsLayer::default());
+        assert_eq!(g.effective_policy(&Overrides::none()), (Policy::Enforce, Scope::Default));
+        // a governor nobody handed settings reports as before: no new member
+        let v = serde_json::to_value(g.status().policy).unwrap();
+        assert!(v.get("profile").is_none() && v.get("settings").is_none(), "{v}");
+        assert_eq!(serde_json::to_string(&Scope::Profile).unwrap(), "\"profile\"");
+    }
+
+    /// Headroom and safety factor: the environment, then the settings, then the built-in rule.
+    #[test]
+    fn headroom_and_safety_come_from_the_environment_then_the_settings() {
+        let probe = || Arc::new(FixedProbe::machine(64 * GIB, 32 * GIB, 8));
+        let layer = SettingsLayer { policy: None, headroom_mb: Some(512), safety: Some(1.5) };
+        // nothing in the environment: the settings apply, and clearing them restores the rule
+        let g = Governor::from_env_lookup(probe(), &|_| None);
+        assert_eq!((g.config().headroom_bytes, g.config().safety_factor, g.env_fixed()), (None, 1.10, (false, false)));
+        g.apply_settings(layer.clone());
+        assert_eq!((g.config().headroom_bytes, g.config().safety_factor), (Some(512 * MIB), 1.5));
+        assert_eq!(g.status().headroom_bytes, 512 * MIB);
+        g.apply_settings(SettingsLayer::default());
+        assert_eq!((g.config().headroom_bytes, g.config().safety_factor), (None, 1.10));
+        // both variables set: the settings change neither
+        let g = Governor::from_env_lookup(probe(), &|name| match name {
+            ENV_HEADROOM_MB => Some("100".into()),
+            ENV_SAFETY => Some("1.25".into()),
+            _ => None,
+        });
+        g.apply_settings(layer.clone());
+        assert_eq!((g.config().headroom_bytes, g.config().safety_factor, g.env_fixed()), (Some(100 * MIB), 1.25, (true, true)));
+        // one set, and one that does not parse: only the readable one outranks
+        let g = Governor::from_env_lookup(probe(), &|name| match name {
+            ENV_HEADROOM_MB => Some("lots".into()),
+            ENV_SAFETY => Some("1.25".into()),
+            ENV_GUARD => Some("warn".into()),
+            _ => None,
+        });
+        g.apply_settings(layer);
+        assert_eq!((g.config().headroom_bytes, g.config().safety_factor, g.env_policy()), (Some(512 * MIB), 1.25, Some(Policy::Warn)));
+    }
+
     #[test]
     fn human_sizes() {
         assert_eq!(human(0), "0 B");
         assert_eq!(human(640 * MIB), "640 MiB");
         assert_eq!(human(3 * GIB + GIB / 2), "3.5 GiB");
+    }
+
+    /// A watcher hears of every change of the bytes reserved and of the policy for a call
+    /// without an override, once each, and of nothing else; what the books are when it
+    /// begins to watch is not news.
+    #[test]
+    fn a_watcher_is_told_each_change_of_the_books_once() {
+        let gov = Governor::new(Arc::new(FixedProbe::machine(64 * GIB, 32 * GIB, 8)), GovernorConfig::default(), None);
+        let early = gov.reserve(Kind::Other, "early", 10);
+        let told: Arc<Mutex<Vec<Books>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = told.clone();
+        gov.watch(1, move |b| {
+            seen.lock().unwrap().push(b.clone());
+            true
+        });
+        gov.watch(1, |_| panic!("one watcher per key: the second is not registered"));
+        assert!(gov.watched(1) && !gov.watched(2));
+        let take = || std::mem::take(&mut *told.lock().unwrap());
+        let brief = |b: &Books| (b.reserved_bytes, b.effective_policy, b.effective_scope);
+        assert!(take().is_empty(), "what was on the books before is where it starts");
+        // one reservation, one word; no sample of the machine is taken to say it
+        let a = gov.reserve(Kind::Other, "a", 100);
+        let first = take();
+        assert_eq!(first.iter().map(brief).collect::<Vec<_>>(), [(110, Policy::Enforce, Scope::Default)]);
+        assert_eq!(first[0].available_bytes, None, "telling a watcher never samples the machine");
+        // a plan admitted is one change, however many items it has
+        let adm = gov.admit(&Plan::new("p").item(Kind::Session, "s", 50).item(Kind::Session, "t", 50).threads(1), &Overrides::none());
+        let said = take();
+        assert_eq!(said.iter().map(brief).collect::<Vec<_>>(), [(210 + 4 * MIB, Policy::Enforce, Scope::Default)]);
+        assert_eq!(said[0].available_bytes, Some(32 * GIB), "the admission sampled it; the word carries that sample");
+        // a refusal reserves nothing and says nothing
+        assert!(!gov.admit(&Plan::new("too much").item(Kind::Other, "x", 64 * GIB), &Overrides::none()).admitted());
+        assert!(take().is_empty());
+        // the policy for everybody: said when it changes, not when it is set to what it is
+        gov.set_process_policy(Some(Policy::Warn));
+        gov.set_process_policy(Some(Policy::Warn));
+        assert_eq!(take().iter().map(brief).collect::<Vec<_>>(), [(210 + 4 * MIB, Policy::Warn, Scope::Process)]);
+        // a settings layer below the process policy changes nothing that holds; cleared, it shows
+        gov.apply_settings(SettingsLayer { policy: Some((Policy::Off, Scope::Profile)), ..Default::default() });
+        assert!(take().is_empty());
+        gov.set_process_policy(None);
+        assert_eq!(take().iter().map(brief).collect::<Vec<_>>(), [(210 + 4 * MIB, Policy::Off, Scope::Profile)]);
+        gov.apply_settings(SettingsLayer::default());
+        take();
+        // a session's own policy is that session's: the books say nothing
+        let scope = gov.session("someone");
+        scope.set_policy(Some(Policy::Off));
+        assert!(take().is_empty());
+        // sizes: only a real change; residency moves bytes between two columns, not the sum
+        a.set_bytes(100);
+        a.mark_resident();
+        assert!(take().is_empty());
+        a.set_bytes(40);
+        assert_eq!(take().iter().map(|b| b.reserved_bytes).collect::<Vec<_>>(), [150 + 4 * MIB]);
+        // giving back: one word per entry that leaves the books; a shared entry leaves once
+        let (k1, k2) = (gov.reserve_keyed(Kind::Model, "m", 1000, "key"), gov.reserve_keyed(Kind::Model, "m", 1000, "key"));
+        assert_eq!(take().len(), 1, "the second holder shares the entry");
+        drop(k1);
+        assert!(take().is_empty());
+        drop(k2);
+        drop(a);
+        drop(adm);
+        drop(early);
+        let down: Vec<u64> = take().iter().map(|b| b.reserved_bytes).collect();
+        assert_eq!(down.last(), Some(&0));
+        assert!(down.windows(2).all(|w| w[0] > w[1]), "{down:?}");
+        assert_eq!(gov.books(), Books { reserved_bytes: 0, available_bytes: Some(32 * GIB), effective_policy: Policy::Enforce, effective_scope: Scope::Default });
+        // a watcher that says it is gone is not told again
+        gov.watch(2, |_| false);
+        let _again = gov.reserve(Kind::Other, "again", 1);
+        assert!(gov.watched(1) && !gov.watched(2));
+        assert_eq!(take().len(), 1);
     }
 }

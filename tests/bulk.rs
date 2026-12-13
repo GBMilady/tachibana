@@ -364,6 +364,26 @@ fn lnst_files(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// A soft-target run writes `manifest.json` into its output directory. A directory that
+/// already holds another kind of manifest (a models root has one) is refused before
+/// anything is written, and the file there is left as it was.
+#[test]
+fn soft_dump_refuses_a_directory_that_holds_another_manifest() {
+    let e = env_or_skip!();
+    let ds = soft_dataset(e);
+    for foreign in [r#"{"models": [{"id": "some-model", "path": "models/some-model"}]}"#, r#"{"schema": "lain-eval/bulk/v1", "run_id": "x"}"#, "not json"] {
+        let dir = tmp("soft-foreign");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.json"), foreign).unwrap();
+        let err = run_soft_on(&e.models, &ds, &soft_spec(e, 1, 1.0), &dir, &no_cancel(), &mut |_| {}).expect_err("refused");
+        assert!(format!("{err:#}").contains("not a soft-target run's"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(dir.join("manifest.json")).unwrap(), foreign, "the manifest that was there is untouched");
+        let others: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).filter(|n| n != "manifest.json").collect();
+        assert!(others.is_empty(), "nothing else was written: {others:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn soft_targets_match_the_engine_and_align_across_teachers() {
     let e = env_or_skip!();

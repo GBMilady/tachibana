@@ -1,0 +1,73 @@
+{
+  "chat_sessions": 0,
+  "default_threads": 8,
+  "effective_policy": "enforce",
+  "effective_scope": "default",
+  "env": {
+    "guard": "TACHIBANA_MEM_GUARD",
+    "headroom_mb": "TACHIBANA_MEM_HEADROOM_MB",
+    "safety": "TACHIBANA_MEM_SAFETY"
+  },
+  "jobs_running": 0,
+  "jobs_waiting": 0,
+  "models_loaded": [],
+  "overrides": [
+    "this call only: set `mem_guard` to \"warn\" or \"off\" on the request (CLI: --mem-guard warn|off)",
+    "this batch job: set `mem_guard` in the job spec; it applies to everything the job starts",
+    "this session: set the session's memory-guard policy (MCP connection, chat session or TUI run)",
+    "until the process exits: set the process memory-guard policy",
+    "always: start with TACHIBANA_MEM_GUARD=warn or TACHIBANA_MEM_GUARD=off"
+  ],
+  "schema": "lain-eval/resources/v1",
+  "session": {
+    "id": 2,
+    "label": "<client>",
+    "policy": null
+  },
+  "status": {
+    "by_kind": {},
+    "config": {
+      "headroom_floor_bytes": 2147483648,
+      "headroom_fraction": 0.1,
+      "safety_factor": 1.1,
+      "worker_overhead_bytes": 4194304
+    },
+    "policy": {
+      "default": "enforce",
+      "effective": "enforce",
+      "effective_scope": "default",
+      "environment": null,
+      "process": null,
+      "sessions": [
+        {
+          "id": 1,
+          "label": "context",
+          "policy": null
+        },
+        {
+          "id": 2,
+          "label": "<client>",
+          "policy": null
+        }
+      ]
+    },
+    "reservations": [],
+    "reserved_bytes": 0,
+    "reserved_pending_bytes": 0,
+    "reserved_resident_bytes": 0,
+    "system": {
+      "available_basis": "fixed",
+      "available_bytes": 34359738368,
+      "cores": 8,
+      "efficiency_cores": null,
+      "os": "fixed",
+      "performance_cores": null,
+      "total_bytes": 68719476736
+    },
+    "threads_active": 0
+  },
+  "tool": {
+    "name": "tachibana",
+    "version": "0.2.0"
+  }
+}
