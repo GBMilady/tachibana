@@ -2,7 +2,7 @@
 // Structured Artifact Registry (`tachibana://artifact/<id>` via TanStack Query + DataTable),
 // and Remote MCP Config Snippets.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { openWebTab } from "../actions/effects";
 import { call } from "../bus/client";
@@ -11,8 +11,22 @@ import { QKEY } from "../bus/query";
 import { DataTable } from "../components/ui/DataTable";
 import type { DataTableColumn } from "../components/ui/DataTable";
 import { OP } from "../gen/ids";
-import { models } from "../store/models";
+import { activeModelId, models } from "../store/models";
 import { status, useStore } from "../store/store";
+
+type PlaybookSource = "template" | "workflow" | "notebook";
+
+interface WorkflowRef {
+  id: string;
+  name: string;
+  builtin?: boolean;
+}
+
+interface NotebookRef {
+  id: string;
+  name: string;
+  builtin?: boolean;
+}
 
 interface PendingApproval {
   step_id: string;
@@ -49,15 +63,23 @@ interface ArtifactMeta {
 
 export function HarnessView() {
   const qc = useQueryClient();
-  const modelList = useStore(models, (m) => m.list);
+  const modelState = useStore(models);
+  const resolvedDefaultModel = activeModelId(modelState);
   const [selectedArt, setSelectedArt] = useState<unknown>(null);
 
-  // Launch form
+  // Launch form: Built-in Recipe, Saved Lab DAG Workflow, or Saved TachibanaScript Notebook
+  const [sourceKind, setSourceKind] = useState<PlaybookSource>("template");
   const [template, setTemplate] = useState<"circuit_discovery" | "steering_calibration" | "cluster_eval_matrix">("circuit_discovery");
-  const [model, setModel] = useState(modelList[0]?.id ?? "tiny-dense");
+  const [workflowId, setWorkflowId] = useState("");
+  const [notebookId, setNotebookId] = useState("");
+  const [model, setModel] = useState(resolvedDefaultModel);
   const [prompt, setPrompt] = useState("Map the residual-stream circuit for the attention layers.");
   const [policy, setPolicy] = useState<"auto" | "gate_destructive" | "gate_each">("gate_destructive");
   const [maxCalls, setMaxCalls] = useState("20");
+
+  useEffect(() => {
+    if (!model && resolvedDefaultModel) setModel(resolvedDefaultModel);
+  }, [model, resolvedDefaultModel]);
 
   const runsQ = useQuery({
     queryKey: QKEY.harnessRuns,
@@ -75,25 +97,59 @@ export function HarnessView() {
     },
   });
 
+  const workflowsQ = useQuery({
+    queryKey: QKEY.workflows,
+    queryFn: async () => {
+      const wr = (await call(OP.workflow_list, {})) as { workflows?: WorkflowRef[] };
+      return wr.workflows ?? [];
+    },
+  });
+
+  const notebooksQ = useQuery({
+    queryKey: QKEY.notebooks,
+    queryFn: async () => {
+      const nr = (await call(OP.notebook_list, {})) as { notebooks?: NotebookRef[] };
+      return nr.notebooks ?? [];
+    },
+  });
+
+  const workflows = workflowsQ.data ?? [];
+  const notebooks = notebooksQ.data ?? [];
+  const effectiveWorkflowId = workflowId || workflows[0]?.id || "";
+  const effectiveNotebookId = notebookId || notebooks[0]?.id || "";
+
   const refreshAll = () => {
     void qc.invalidateQueries({ queryKey: QKEY.harnessRuns });
     void qc.invalidateQueries({ queryKey: QKEY.artifacts });
+    void qc.invalidateQueries({ queryKey: QKEY.workflows });
+    void qc.invalidateQueries({ queryKey: QKEY.notebooks });
   };
 
   const launchMut = useMutation({
     mutationFn: async () => {
-      await call(OP.harness_run, {
-        template,
+      const base = {
         model: model || undefined,
         prompt,
         approval_policy: policy,
         budget: { max_calls: Math.max(1, Number(maxCalls) || 20) },
         wait_ms: 1500,
-      });
+      };
+      if (sourceKind === "workflow") {
+        if (!effectiveWorkflowId) throw new Error("Select a saved or built-in DAG workflow first.");
+        await call(OP.harness_run, { ...base, workflow_id: effectiveWorkflowId });
+        return `workflow:${effectiveWorkflowId}`;
+      }
+      if (sourceKind === "notebook") {
+        if (!effectiveNotebookId) throw new Error("Select a saved or built-in notebook first.");
+        await call(OP.harness_run, { ...base, notebook_id: effectiveNotebookId });
+        return `notebook:${effectiveNotebookId}`;
+      }
+      await call(OP.harness_run, { ...base, template });
+      return template;
     },
-    onSuccess: () => {
+    onSuccess: (launched) => {
       refreshAll();
-      status(`Launched playbook: ${template}`);
+      status(`Launched playbook: ${launched}`);
     },
     onError: (e) => status(`Launch failed: ${errorText(e)}`, "error"),
   });
@@ -186,16 +242,52 @@ export function HarnessView() {
         <div className="plat-title">Launch Playbook</div>
         <div className="plat-form-row">
           <label className="login-field">
-            <span>Recipe Template</span>
-            <select className="plat-select" value={template} onChange={(e) => setTemplate(e.target.value as typeof template)}>
-              <option value="circuit_discovery">Circuit Discovery + 3D Flow</option>
-              <option value="steering_calibration">Steering Calibration + 3D Flow</option>
-              <option value="cluster_eval_matrix">Cluster-Wide Eval Matrix</option>
+            <span>Playbook Source</span>
+            <select
+              className="plat-select"
+              value={sourceKind}
+              onChange={(e) => setSourceKind(e.target.value as PlaybookSource)}
+            >
+              <option value="template">Built-in Recipe</option>
+              <option value="workflow">Saved DAG Workflow ({workflows.length})</option>
+              <option value="notebook">Saved Notebook ({notebooks.length})</option>
             </select>
           </label>
+          {sourceKind === "template" ? (
+            <label className="login-field">
+              <span>Recipe Template</span>
+              <select className="plat-select" value={template} onChange={(e) => setTemplate(e.target.value as typeof template)}>
+                <option value="circuit_discovery">Circuit Discovery + 3D Flow</option>
+                <option value="steering_calibration">Steering Calibration + 3D Flow</option>
+                <option value="cluster_eval_matrix">Cluster-Wide Eval Matrix</option>
+              </select>
+            </label>
+          ) : sourceKind === "workflow" ? (
+            <label className="login-field">
+              <span>DAG Workflow</span>
+              <select className="plat-select" value={effectiveWorkflowId} onChange={(e) => setWorkflowId(e.target.value)}>
+                {workflows.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.builtin ? "[template] " : ""}{w.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <label className="login-field">
+              <span>TachibanaScript Notebook</span>
+              <select className="plat-select" value={effectiveNotebookId} onChange={(e) => setNotebookId(e.target.value)}>
+                {notebooks.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.builtin ? "[starter] " : ""}{n.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="login-field">
             <span>Model</span>
-            <input className="plat-input" value={model} onChange={(e) => setModel(e.target.value)} />
+            <input className="plat-input" placeholder={resolvedDefaultModel || "active model"} value={model} onChange={(e) => setModel(e.target.value)} />
           </label>
           <label className="login-field">
             <span>Approval Policy</span>

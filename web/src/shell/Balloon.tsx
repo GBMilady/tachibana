@@ -7,7 +7,7 @@ import { platform, shownKeys } from "../actions/keys";
 import { parseTip } from "../controls/tip";
 import { px, vars } from "../controls/vars";
 import type { ActionId } from "../gen/ids";
-import { models } from "../store/models";
+import { models, targetProfileOf } from "../store/models";
 import { rowOf, shownValue } from "../store/settings";
 import { ui, useStore } from "../store/store";
 import { actionOf, viewDef } from "../store/tables";
@@ -56,7 +56,10 @@ export function tipContent(spec: string, s: Sources, list: Model[]): TipContent 
     const m = list.find((x) => x.id === id);
     if (!m) return null;
     rows.push(["id", m.id]);
-    if (m.n64_tps !== null && m.rdram_mb !== null) rows.push(["on the N64", `${m.n64_tps.toFixed(1)} tok/s, ${m.rdram_mb.toFixed(2)} MB of RDRAM`]);
+    const tp = targetProfileOf(m);
+    if (tp.estTokS !== null && tp.memoryMb !== null) {
+      rows.push([tp.targetLabel, `${tp.estTokS.toFixed(1)} tok/s, ${tp.memoryMb.toFixed(2)} ${tp.memoryUnit}`]);
+    }
     if (m.support.status !== "ok") rows.push(["cannot run", m.support.reason ?? m.support.status]);
     return { title: m.display_name, text: m.notes, rows };
   }

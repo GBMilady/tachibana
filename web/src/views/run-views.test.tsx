@@ -138,7 +138,7 @@ describe("the playground", () => {
     expect(statusText()).toBe("finished: max tokens");
     expect(screen.getByRole("button", { name: /Run$/ })).toBeTruthy();
     const stats = document.querySelector(".statsrow")?.textContent ?? "";
-    expect(stats).toContain("30.0 tok/s N64");
+    expect(stats).toContain("30.0 tok/s Target");
     expect(stats).toContain("6 tokens");
     expect(stats).toContain("max tokens");
     expect(stats).toContain("prompt 6 tok");

@@ -4,6 +4,7 @@
 
 import { call } from "../bus/client";
 import { OP } from "../gen/ids";
+import { activeModelId } from "../store/models";
 import type { Describe } from "../types/common";
 
 export type GraphNodeKind = "input" | "op" | "transform" | "fanout" | "script" | "branch" | "output";
@@ -99,7 +100,7 @@ export function fallbackCatalog(describe: Describe | null): NodeDescriptor[] {
         { name: "model", label: "model", port_type: "model" },
         { name: "prompt", label: "prompt", port_type: "string" },
       ],
-      default_arguments: { model: "tiny-dense", prompt: "Explain residual streams concisely:" },
+      default_arguments: { model: activeModelId(), prompt: "Explain residual streams concisely:" },
     },
     {
       id: "kind:transform",
@@ -388,7 +389,7 @@ export function snippetForDescriptor(desc: NodeDescriptor): string {
   for (const p of desc.inputs) {
     if (p.name.includes(".") || p.name === "mem_guard" || p.name === "wait_ms") continue;
     if (p.required) {
-      if (p.port_type === "model") args[p.name] = "tiny-dense";
+      if (p.port_type === "model") args[p.name] = activeModelId() || "model_id";
       else if (p.port_type === "string") args[p.name] = p.enum_values?.[0] ?? "sample text";
       else if (p.port_type === "number") args[p.name] = p.default ?? 1;
       else if (p.port_type === "boolean") args[p.name] = p.default ?? true;

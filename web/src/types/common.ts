@@ -250,6 +250,15 @@ export interface PrecisionCapabilities {
   note?: string | null;
 }
 
+export interface TargetProfile {
+  target_label: string;
+  host_label: string;
+  memory_unit: string;
+  est_tok_s?: number | null;
+  memory_mb?: number | null;
+  quant_scheme: string;
+}
+
 export interface Model {
   id: string;
   display_name: string;
@@ -264,6 +273,7 @@ export interface Model {
   params: number;
   n64_tps: number | null;
   rdram_mb: number | null;
+  target_profile?: TargetProfile | null;
   val_ce: number | null;
   seq_len: number;
   is_moe: boolean;

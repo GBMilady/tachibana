@@ -24,7 +24,7 @@ import type { OpName } from "../gen/ops";
 import { FlagButtons, PlaygroundInspector } from "../panels/Inspector";
 import { ModelsPanel } from "../panels/ModelsPanel";
 import { useLayoutStore } from "../store/layout";
-import { currentModel, models, modelSupportsFp32 } from "../store/models";
+import { currentModel, models, modelSupportsFp32, targetProfileOf } from "../store/models";
 import { createRunSlice, firstPrompt, isLive, modelName, planDefaults, presets, prompt, samplingOf, setPrompt } from "../store/runs";
 import type { RunMirror } from "../store/runs";
 import { rowOf, settings } from "../store/settings";
@@ -161,7 +161,7 @@ function report(): void {
     running: live,
     inspect: true,
     info: live ? `${side?.generated ?? 0} tokens` : (model?.display_name.split(" ")[0] ?? ""),
-    readout: live && side ? `${speed}${side.generated}${run.maxTokens === null ? "" : ` of ${run.maxTokens}`}${run.pace ? "   paced as the N64" : ""}` : "",
+    readout: live && side ? `${speed}${side.generated}${run.maxTokens === null ? "" : ` of ${run.maxTokens}`}${run.pace ? "   target-paced" : ""}` : "",
   });
   if (run.progress && run.phase === "starting") status(run.progress);
   if (run.phase !== lastPhase) {
@@ -253,18 +253,19 @@ function variantOf(run: RunMirror, planned: Local["planned"], model: string | un
 
 function StatsRow({ run, heatOn, steps }: { run: RunMirror; heatOn: boolean; steps: readonly number[] }) {
   const side = run.sides[0];
+  const tp = targetProfileOf(useStore(models, (ms) => ms.list.find((x) => x.id === side?.modelId) ?? currentModel(ms)));
   if (!side || (run.phase === "idle" && side.count === 0)) return <div className="statsrow" />;
   const live = isLive(run);
   return (
     <div className="statsrow">
       {side.macTps === null ? null : (
         <span>
-          <b>{side.macTps.toFixed(0)}</b> tok/s Mac
+          <b>{side.macTps.toFixed(0)}</b> tok/s {tp.hostLabel}
         </span>
       )}
       {side.n64Tps === null ? null : (
         <span className="n64">
-          <b>{side.n64Tps.toFixed(1)}</b> tok/s N64
+          <b>{side.n64Tps.toFixed(1)}</b> tok/s {tp.targetLabel}
         </span>
       )}
       <span>
