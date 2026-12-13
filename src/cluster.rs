@@ -131,6 +131,33 @@ fn normalize_url(url: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// Joins tag lists into one: trimmed, empty entries dropped, first occurrence kept, order
+/// preserved. Used for repeated `--node-tag` flags and for folding the tags a peer
+/// advertises into the ones configured for it locally.
+pub fn merge_tags<I, S>(tags: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out: Vec<String> = Vec::new();
+    for tag in tags {
+        let tag = tag.as_ref().trim();
+        if !tag.is_empty() && !out.iter().any(|t| t == tag) {
+            out.push(tag.to_string());
+        }
+    }
+    out
+}
+
+/// The `node.tags` a peer advertises in its public `/api/v1/info` document.
+fn advertised_tags(info: &Value) -> Vec<String> {
+    info.get("node")
+        .and_then(|n| n.get("tags"))
+        .and_then(|t| t.as_array())
+        .map(|arr| arr.iter().filter_map(|t| t.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
 fn http_client(insecure_tls: bool, timeout_secs: u64) -> Result<HttpClient> {
     HttpClient::builder()
         .timeout(Duration::from_secs(timeout_secs))
@@ -147,6 +174,7 @@ impl ClusterManager {
         tags: Vec<String>,
         store_path: Option<PathBuf>,
     ) -> Result<()> {
+        let tags = merge_tags(tags);
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(name) = node_name.filter(|s| !s.trim().is_empty()) {
             st.node_name = name;
@@ -170,7 +198,7 @@ impl ClusterManager {
                     }
                 }
                 if st.tags.is_empty() && !parsed.tags.is_empty() {
-                    st.tags = parsed.tags;
+                    st.tags = merge_tags(parsed.tags);
                 }
                 for peer in parsed.peers {
                     if !st.peers.iter().any(|p| p.config.id == peer.id || p.config.name == peer.name) {
@@ -223,6 +251,7 @@ impl ClusterManager {
             return Err(ops::bad("peer name must be 1..=64 characters"));
         }
         let url = normalize_url(url)?;
+        let tags = merge_tags(tags);
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let cfg = if let Some(existing) = st.peers.iter_mut().find(|p| p.config.name == name || p.config.id == name) {
             existing.config.url = url;
@@ -307,7 +336,9 @@ impl ClusterManager {
         }
     }
 
-    /// Probes one remote peer for its info, models, and resource headroom.
+    /// Probes one remote peer for its info, models, and resource headroom. The snapshot's
+    /// tags are the locally configured ones followed by any the peer advertises itself;
+    /// the advertised ones are never written back to the peer's stored configuration.
     pub fn probe_peer(peer: &PeerConfig) -> NodeSnapshot {
         let t0 = Instant::now();
         let mut snap = NodeSnapshot {
@@ -342,6 +373,7 @@ impl ClusterManager {
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(v) = resp.json::<Value>() {
                     snap.version = v.get("version").and_then(|x| x.as_str()).map(str::to_string);
+                    snap.tags = merge_tags(peer.tags.iter().cloned().chain(advertised_tags(&v)));
                 }
             }
             Ok(resp) => {
@@ -682,5 +714,32 @@ impl ClusterManager {
             }
         }
         Ok(results)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_tags_keeps_first_occurrence_in_order() {
+        assert_eq!(merge_tags(["x86_64", "cuda", "l4"]), ["x86_64", "cuda", "l4"]);
+        assert_eq!(merge_tags(["cuda", " l4 ", "cuda", "", "  ", "l4", "x86_64"]), ["cuda", "l4", "x86_64"]);
+        assert!(merge_tags(Vec::<String>::new()).is_empty());
+    }
+
+    #[test]
+    fn advertised_tags_reads_node_tags_and_tolerates_other_shapes() {
+        let info = json!({"version": "1", "node": {"id": "n", "name": "b", "tags": ["cuda", 7, "l4"]}});
+        assert_eq!(advertised_tags(&info), ["cuda", "l4"]);
+        assert!(advertised_tags(&json!({"version": "1"})).is_empty());
+        assert!(advertised_tags(&json!({"node": {"tags": "cuda"}})).is_empty());
+    }
+
+    #[test]
+    fn configure_deduplicates_local_tags() {
+        let mgr = ClusterManager::default();
+        mgr.configure(None, None, vec!["arm64".into(), "metal".into(), "arm64".into()], None).unwrap();
+        assert_eq!(mgr.local_identity().2, ["arm64", "metal"]);
     }
 }

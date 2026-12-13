@@ -13,6 +13,8 @@ Tachibana daemons running across lab workstations or homelab machines can federa
 
 Peer tokens are persisted only inside `cluster.json` (`0600`) and are never echoed back in API responses.
 
+A node's tags come from its repeatable `--node-tag` flag (duplicates dropped, order kept). A peer's tags in `cluster_nodes` are the ones given to `cluster_node_add` followed by the ones the peer advertises in its `/api/v1/info`; the advertised ones are read on each probe and are not written to `cluster.json`.
+
 ## Cluster Operations
 
 | Operation | Kind | Purpose |
