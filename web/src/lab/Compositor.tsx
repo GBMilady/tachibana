@@ -1,34 +1,27 @@
 // Visual DAG Workflow Compositor reconciled with the Lab 128-op registry.
-// Displays typed input/output port sockets on every node, supports drag-and-drop or
-// click-to-click socket wiring, auto-layout, zoom/pan, schema-driven argument editing,
-// live wave telemetry, and 1-click handoff to Lab Form, Lab Result, Notebook, and Schedules.
+// Powered by lazy-loaded React Flow (`@xyflow/react`) with typed port sockets, MiniMap,
+// snap-to-grid, box-select, undo/redo history, Kahn-wave auto-layout, schema-driven
+// argument editing, live execution telemetry, and 1-click handoff to Form/Notebook/Schedules.
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent as ReactMouseEvent, WheelEvent as ReactWheelEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openExplore } from "../actions/effects";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { CodeEditor } from "../components/ui/CodeEditor";
 import { ResizableSplit } from "../components/ui/ResizableSplit";
-import { vars } from "../controls/vars";
 import { OP } from "../gen/ids";
 import { models } from "../store/models";
 import { status, useStore } from "../store/store";
 import { tables } from "../store/tables";
 import { descriptorForNode, loadNodeCatalog, socketsForNode } from "./catalog";
 import type { GraphEdge, GraphNode, GraphNodeKind, NodeDescriptor, PortDescriptor, WorkflowGraph } from "./catalog";
+import type { FlowNodeResult, NodeLayoutInfo } from "./FlowCanvas";
 
 export type { GraphEdge, GraphNode, GraphNodeKind, WorkflowGraph };
 
-interface NodeResult {
-  node_id: string;
-  status: string;
-  duration_ms: number;
-  target_node: string;
-  artifact_uri?: string | null;
-  error?: string | null;
-  output?: unknown;
-}
+const LazyFlowCanvas = lazy(() => import("./FlowCanvas"));
+
+type NodeResult = FlowNodeResult;
 
 interface WorkflowRunResult {
   run_id: string;
@@ -51,16 +44,8 @@ interface WorkflowSummary {
 }
 
 const NODE_W = 246;
-const HEAD_H = 30;
-const META_H = 22;
-const PORT_ROW_H = 22;
-const FOOT_H = 22;
 const MAX_VISIBLE_PORTS = 7;
-
-function bezierPath(x1: number, y1: number, x2: number, y2: number): string {
-  const dx = Math.max(52, Math.abs(x2 - x1) * 0.5);
-  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-}
+const MAX_HISTORY = 40;
 
 function visiblePorts(ports: PortDescriptor[], wiredNames: Set<string>): { shown: PortDescriptor[]; hidden: number } {
   if (ports.length <= MAX_VISIBLE_PORTS) return { shown: ports, hidden: 0 };
@@ -69,15 +54,6 @@ function visiblePorts(ports: PortDescriptor[], wiredNames: Set<string>): { shown
   const combined = [...priority, ...rest];
   const shown = combined.slice(0, MAX_VISIBLE_PORTS);
   return { shown, hidden: combined.length - shown.length };
-}
-
-function socketY(nodeY: number, index: number): number {
-  return nodeY + HEAD_H + META_H + index * PORT_ROW_H + PORT_ROW_H / 2;
-}
-
-function nodeHeight(inCount: number, outCount: number): number {
-  const rows = Math.max(1, inCount, outCount);
-  return HEAD_H + META_H + rows * PORT_ROW_H + FOOT_H;
 }
 
 function computeWaves(nodes: GraphNode[], edges: GraphEdge[]): Map<string, number> {
@@ -186,8 +162,10 @@ export function Compositor({
   const [groupFilter, setGroupFilter] = useState<string>("all");
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(graph.nodes[0]?.id ?? null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [pan, setPan] = useState({ x: 24, y: 24 });
-  const [zoom, setZoom] = useState(0.95);
+  const [snapToGrid, setSnapToGrid] = useState(true);
+  const [fitNonce, setFitNonce] = useState(0);
+  const [past, setPast] = useState<WorkflowGraph[]>([]);
+  const [future, setFuture] = useState<WorkflowGraph[]>([]);
   const [running, setRunning] = useState(false);
   const [runState, setRunState] = useState<WorkflowRunResult | null>(null);
   const [rawJsonMode, setRawJsonMode] = useState(false);
@@ -196,17 +174,52 @@ export function Compositor({
   const [newParamKey, setNewParamKey] = useState("");
   const [bundleModal, setBundleModal] = useState<{ mode: "export" | "import"; text: string } | null>(null);
 
-  const [dragNode, setDragNode] = useState<{ id: string; startX: number; startY: number; origX: number; origY: number } | null>(null);
-  const [panDrag, setPanDrag] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
-  const [wireDraft, setWireDraft] = useState<{
-    fromId: string;
-    fromPath: string;
-    fromY: number;
-    curX: number;
-    curY: number;
-    clickMode?: boolean;
-  } | null>(null);
-  const canvasRef = useRef<HTMLDivElement>(null);
+  const graphRef = useRef(graph);
+  graphRef.current = graph;
+
+  const commitGraph = useCallback(
+    (next: WorkflowGraph) => {
+      setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), graphRef.current]);
+      setFuture([]);
+      onChangeGraph(next);
+    },
+    [onChangeGraph],
+  );
+
+  const undo = useCallback(() => {
+    setPast((p) => {
+      if (p.length === 0) return p;
+      const prev = p[p.length - 1]!;
+      setFuture((f) => [...f.slice(-(MAX_HISTORY - 1)), graphRef.current]);
+      onChangeGraph(prev);
+      return p.slice(0, -1);
+    });
+  }, [onChangeGraph]);
+
+  const redo = useCallback(() => {
+    setFuture((f) => {
+      if (f.length === 0) return f;
+      const next = f[f.length - 1]!;
+      setPast((p) => [...p.slice(-(MAX_HISTORY - 1)), graphRef.current]);
+      onChangeGraph(next);
+      return f.slice(0, -1);
+    });
+  }, [onChangeGraph]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
+      if (e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [undo, redo]);
 
   const selectedNode = graph.nodes.find((n) => n.id === selectedNodeId) ?? null;
   const selectedEdge = graph.edges.find((e) => e.id === selectedEdgeId) ?? null;
@@ -227,20 +240,7 @@ export function Compositor({
   }, [selectedNodeId, rawJsonMode]);
 
   const nodeLayouts = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        allInputs: PortDescriptor[];
-        allOutputs: PortDescriptor[];
-        inShown: PortDescriptor[];
-        inHidden: number;
-        outShown: PortDescriptor[];
-        outHidden: number;
-        wiredIn: Map<string, GraphEdge>;
-        wiredOut: Set<string>;
-        height: number;
-      }
-    >();
+    const map = new Map<string, NodeLayoutInfo>();
     for (const n of graph.nodes) {
       const inc = graph.edges.filter((e) => e.to_node === n.id);
       const outEdges = graph.edges.filter((e) => e.from_node === n.id);
@@ -259,7 +259,6 @@ export function Compositor({
         outHidden,
         wiredIn: wiredInMap,
         wiredOut: wiredOutSet,
-        height: nodeHeight(inShown.length, outShown.length),
       });
     }
     return map;
@@ -278,10 +277,11 @@ export function Compositor({
     if (!id) return;
     try {
       const res = (await call(OP.workflow_load, { id })) as unknown as { workflow: WorkflowGraph };
-      onChangeGraph(res.workflow);
+      commitGraph(res.workflow);
       setSelectedNodeId(res.workflow.nodes[0]?.id ?? null);
       setSelectedEdgeId(null);
       setRunState(null);
+      setFitNonce((n) => n + 1);
       status(`Loaded workflow ${res.workflow.name}`);
     } catch (e) {
       status(`Load failed: ${errorText(e)}`, "error");
@@ -344,27 +344,7 @@ export function Compositor({
   }
 
   function fitView(): void {
-    if (graph.nodes.length === 0 || !canvasRef.current) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const n of graph.nodes) {
-      const h = nodeLayouts.get(n.id)?.height ?? 110;
-      minX = Math.min(minX, n.position.x);
-      minY = Math.min(minY, n.position.y);
-      maxX = Math.max(maxX, n.position.x + NODE_W);
-      maxY = Math.max(maxY, n.position.y + h);
-    }
-    const bw = Math.max(200, maxX - minX + 80);
-    const bh = Math.max(200, maxY - minY + 80);
-    const nextZoom = Math.max(0.45, Math.min(1.25, Math.min(rect.width / bw, rect.height / bh)));
-    setZoom(Number(nextZoom.toFixed(2)));
-    setPan({
-      x: Math.round(32 - minX * nextZoom),
-      y: Math.round(32 - minY * nextZoom),
-    });
+    setFitNonce((n) => n + 1);
   }
 
   function addDescriptorNode(desc: NodeDescriptor): void {
@@ -374,9 +354,10 @@ export function Compositor({
     while (graph.nodes.some((x) => x.id === id)) {
       id = `${baseId}_${n}_${Math.random().toString(36).slice(2, 5)}`;
     }
+    const maxX = graph.nodes.reduce((acc, item) => Math.max(acc, item.position.x), 0);
     const pos = {
-      x: Math.round((110 - pan.x) / zoom + (n % 4) * 42),
-      y: Math.round((70 - pan.y) / zoom + (n % 5) * 38),
+      x: graph.nodes.length === 0 ? 48 : Math.round((maxX + 64) / 16) * 16,
+      y: Math.round((64 + ((n - 1) % 4) * 72) / 16) * 16,
     };
     const initArgs: Record<string, unknown> = { ...(desc.default_arguments ?? {}) };
     if (desc.inputs.some((p) => p.name === "model" && p.required) && !initArgs.model && modelState.current) {
@@ -391,7 +372,7 @@ export function Compositor({
       arguments: initArgs,
       position: pos,
     };
-    onChangeGraph({ ...graph, nodes: [...graph.nodes, node] });
+    commitGraph({ ...graph, nodes: [...graph.nodes, node] });
     setSelectedNodeId(id);
     setSelectedEdgeId(null);
   }
@@ -403,9 +384,9 @@ export function Compositor({
       id,
       label: `${node.label} (copy)`,
       arguments: JSON.parse(JSON.stringify(node.arguments ?? {})) as Record<string, unknown>,
-      position: { x: node.position.x + 36, y: node.position.y + 36 },
+      position: { x: node.position.x + 32, y: node.position.y + 32 },
     };
-    onChangeGraph({ ...graph, nodes: [...graph.nodes, copy] });
+    commitGraph({ ...graph, nodes: [...graph.nodes, copy] });
     setSelectedNodeId(id);
     setSelectedEdgeId(null);
   }
@@ -424,95 +405,80 @@ export function Compositor({
   }
 
   function deleteNode(id: string): void {
-    onChangeGraph({
-      ...graph,
-      nodes: graph.nodes.filter((n) => n.id !== id),
-      edges: graph.edges.filter((e) => e.from_node !== id && e.to_node !== id),
-    });
-    if (selectedNodeId === id) setSelectedNodeId(null);
+    deleteNodes([id]);
   }
 
+  const deleteNodes = useCallback(
+    (ids: string[]) => {
+      const dead = new Set(ids);
+      const cur = graphRef.current;
+      commitGraph({
+        ...cur,
+        nodes: cur.nodes.filter((n) => !dead.has(n.id)),
+        edges: cur.edges.filter((e) => !dead.has(e.from_node) && !dead.has(e.to_node)),
+      });
+      setSelectedNodeId((sel) => (sel && dead.has(sel) ? null : sel));
+    },
+    [commitGraph],
+  );
+
   function updateEdge(id: string, patchEdge: Partial<GraphEdge>): void {
-    onChangeGraph({
+    commitGraph({
       ...graph,
       edges: graph.edges.map((e) => (e.id === id ? { ...e, ...patchEdge } : e)),
     });
   }
 
   function deleteEdge(id: string): void {
-    onChangeGraph({ ...graph, edges: graph.edges.filter((e) => e.id !== id) });
-    if (selectedEdgeId === id) setSelectedEdgeId(null);
+    deleteEdges([id]);
   }
 
-  function clientToWorld(clientX: number, clientY: number): { x: number; y: number } {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return { x: 0, y: 0 };
-    return {
-      x: (clientX - rect.left - pan.x) / zoom,
-      y: (clientY - rect.top - pan.y) / zoom,
-    };
-  }
+  const deleteEdges = useCallback(
+    (ids: string[]) => {
+      const dead = new Set(ids);
+      const cur = graphRef.current;
+      commitGraph({ ...cur, edges: cur.edges.filter((e) => !dead.has(e.id)) });
+      setSelectedEdgeId((sel) => (sel && dead.has(sel) ? null : sel));
+    },
+    [commitGraph],
+  );
 
-  function onCanvasMouseDown(e: ReactMouseEvent<HTMLDivElement>): void {
-    if (e.target !== canvasRef.current && !(e.target as HTMLElement).classList.contains("comp-world")) return;
-    setSelectedNodeId(null);
-    setSelectedEdgeId(null);
-    setWireDraft(null);
-    setPanDrag({ startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y });
-  }
+  const handleMoveNodes = useCallback(
+    (positions: Record<string, { x: number; y: number }>) => {
+      const cur = graphRef.current;
+      let changed = false;
+      const nextNodes = cur.nodes.map((n) => {
+        const nextPos = positions[n.id];
+        if (!nextPos) return n;
+        if (nextPos.x !== n.position.x || nextPos.y !== n.position.y) changed = true;
+        return { ...n, position: nextPos };
+      });
+      if (changed) commitGraph({ ...cur, nodes: nextNodes });
+    },
+    [commitGraph],
+  );
 
-  function onCanvasMouseMove(e: ReactMouseEvent<HTMLDivElement>): void {
-    if (dragNode) {
-      const dx = (e.clientX - dragNode.startX) / zoom;
-      const dy = (e.clientY - dragNode.startY) / zoom;
-      updateNode(dragNode.id, { position: { x: Math.round(dragNode.origX + dx), y: Math.round(dragNode.origY + dy) } });
-      return;
-    }
-    if (panDrag) {
-      setPan({ x: panDrag.origX + (e.clientX - panDrag.startX), y: panDrag.origY + (e.clientY - panDrag.startY) });
-      return;
-    }
-    if (wireDraft) {
-      const w = clientToWorld(e.clientX, e.clientY);
-      setWireDraft({ ...wireDraft, curX: w.x, curY: w.y });
-    }
-  }
-
-  function onCanvasMouseUp(): void {
-    setDragNode(null);
-    setPanDrag(null);
-    if (wireDraft && !wireDraft.clickMode) {
-      setWireDraft(null);
-    }
-  }
-
-  function onCanvasWheel(e: ReactWheelEvent<HTMLDivElement>): void {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.08 : 0.92;
-    setZoom((z) => Math.max(0.4, Math.min(1.85, Number((z * factor).toFixed(2)))));
-  }
-
-  function finishWire(toId: string, toArg: string): void {
-    if (!wireDraft || wireDraft.fromId === toId) {
-      setWireDraft(null);
-      return;
-    }
-    const existing = graph.edges.find((e) => e.to_node === toId && e.to_arg === toArg);
-    const id = `e_${Date.now().toString(36)}_${graph.edges.length + 1}`;
-    const edge: GraphEdge = {
-      id,
-      from_node: wireDraft.fromId,
-      from_path: wireDraft.fromPath,
-      to_node: toId,
-      to_arg: toArg,
-    };
-    const nextEdges = existing ? graph.edges.map((e) => (e.id === existing.id ? edge : e)) : [...graph.edges, edge];
-    onChangeGraph({ ...graph, edges: nextEdges });
-    setSelectedEdgeId(id);
-    setSelectedNodeId(null);
-    setWireDraft(null);
-    status(`Wired ${edge.from_node}.${edge.from_path || "*"} → ${edge.to_node}.${edge.to_arg}`);
-  }
+  const handleWire = useCallback(
+    (fromNode: string, fromPath: string, toNode: string, toArg: string) => {
+      if (fromNode === toNode) return;
+      const cur = graphRef.current;
+      const existing = cur.edges.find((e) => e.to_node === toNode && e.to_arg === toArg);
+      const id = `e_${Date.now().toString(36)}_${cur.edges.length + 1}`;
+      const edge: GraphEdge = {
+        id,
+        from_node: fromNode,
+        from_path: fromPath,
+        to_node: toNode,
+        to_arg: toArg,
+      };
+      const nextEdges = existing ? cur.edges.map((e) => (e.id === existing.id ? edge : e)) : [...cur.edges, edge];
+      commitGraph({ ...cur, edges: nextEdges });
+      setSelectedEdgeId(id);
+      setSelectedNodeId(null);
+      status(`Wired ${edge.from_node}.${edge.from_path || "*"} → ${edge.to_node}.${edge.to_arg}`);
+    },
+    [commitGraph],
+  );
 
   const flowDescriptors = useMemo(() => catalog.filter((d) => d.kind !== "op"), [catalog]);
   const opGroups = useMemo(() => {
@@ -548,7 +514,6 @@ export function Compositor({
     return out;
   }, [filteredOps]);
 
-  const fromDraftNode = wireDraft ? graph.nodes.find((n) => n.id === wireDraft.fromId) : null;
   const selectedDesc = selectedNode ? descriptorForNode(selectedNode, catalog) : undefined;
   const selectedLayout = selectedNode ? nodeLayouts.get(selectedNode.id) : undefined;
 
@@ -646,12 +611,29 @@ export function Compositor({
             {running ? "Running…" : "▸ Run"}
           </button>
           <button type="button" className="plat-btn" onClick={() => void validateNow()}>Validate</button>
-          <button type="button" className="plat-btn" onClick={() => onChangeGraph(autoLayoutGraph(graph))}>Auto-Layout</button>
+          <button
+            type="button"
+            className="plat-btn"
+            onClick={() => {
+              commitGraph(autoLayoutGraph(graph));
+              setFitNonce((n) => n + 1);
+            }}
+          >
+            Auto-Layout
+          </button>
           <button type="button" className="plat-btn" onClick={fitView}>Fit</button>
+          <button
+            type="button"
+            className={`plat-btn${snapToGrid ? " active" : ""}`}
+            aria-pressed={snapToGrid}
+            title="Toggle 16px snap-to-grid"
+            onClick={() => setSnapToGrid((s) => !s)}
+          >
+            Snap
+          </button>
           <div className="comp-zoom-grp">
-            <button type="button" className="plat-btn" onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))))}>−</button>
-            <span className="plat-sub">{Math.round(zoom * 100)}%</span>
-            <button type="button" className="plat-btn" onClick={() => setZoom((z) => Math.min(1.85, Number((z + 0.1).toFixed(2))))}>+</button>
+            <button type="button" className="plat-btn" disabled={past.length === 0} title="Undo (Cmd+Z)" onClick={undo}>↶</button>
+            <button type="button" className="plat-btn" disabled={future.length === 0} title="Redo (Cmd+Shift+Z)" onClick={redo}>↷</button>
           </div>
           <button type="button" className="plat-btn" onClick={() => void saveWorkflow()}>Save</button>
           <button type="button" className="plat-btn" onClick={() => void exportToScript()}>→ Notebook</button>
@@ -661,187 +643,26 @@ export function Compositor({
           </button>
         </div>
 
-        <div
-          ref={canvasRef}
-          className="comp-canvas"
-          onMouseDown={onCanvasMouseDown}
-          onMouseMove={onCanvasMouseMove}
-          onMouseUp={onCanvasMouseUp}
-          onWheel={onCanvasWheel}
-        >
-          <div className="comp-world" style={vars({ "--pan-x": `${pan.x}px`, "--pan-y": `${pan.y}px`, "--zoom": String(zoom) })}>
-            {/* SVG Typed Wire Layer */}
-            <svg className="comp-wires">
-              {graph.edges.map((edge) => {
-                const fromNode = graph.nodes.find((n) => n.id === edge.from_node);
-                const toNode = graph.nodes.find((n) => n.id === edge.to_node);
-                if (!fromNode || !toNode) return null;
-                const fromLay = nodeLayouts.get(fromNode.id);
-                const toLay = nodeLayouts.get(toNode.id);
-                const outIdx = Math.max(0, fromLay?.outShown.findIndex((p) => p.name === (edge.from_path || "")) ?? 0);
-                const inIdx = Math.max(0, toLay?.inShown.findIndex((p) => p.name === (edge.to_arg || "value")) ?? 0);
-                const portType = fromLay?.outShown[outIdx]?.port_type ?? "any";
-                const x1 = fromNode.position.x + NODE_W;
-                const y1 = socketY(fromNode.position.y, outIdx);
-                const x2 = toNode.position.x;
-                const y2 = socketY(toNode.position.y, inIdx);
-                const d = bezierPath(x1, y1, x2, y2);
-                const active = runState?.node_results[edge.from_node]?.status === "done";
-                const mx = (x1 + x2) / 2;
-                const my = (y1 + y2) / 2 - 7;
-                const wireTag = `${edge.from_path || "*"} → ${edge.to_arg || "value"}`;
-                return (
-                  <g key={edge.id}>
-                    <path
-                      className="comp-wire-hit"
-                      d={d}
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        setSelectedEdgeId(edge.id);
-                        setSelectedNodeId(null);
-                      }}
-                    />
-                    <path
-                      className={`comp-wire${selectedEdgeId === edge.id ? " selected" : ""}${active ? " active" : ""}`}
-                      data-ptype={portType}
-                      d={d}
-                    />
-                    <text x={mx} y={my} textAnchor="middle" className="comp-wire-label">
-                      {wireTag}
-                    </text>
-                  </g>
-                );
-              })}
-              {wireDraft && fromDraftNode && (
-                <path
-                  className="comp-wire draft"
-                  d={bezierPath(fromDraftNode.position.x + NODE_W, wireDraft.fromY, wireDraft.curX, wireDraft.curY)}
-                />
-              )}
-            </svg>
-
-            {/* Typed Multi-Socket Nodes */}
-            {graph.nodes.map((node) => {
-              const nr = runState?.node_results[node.id];
-              const lay = nodeLayouts.get(node.id);
-              const inShown = lay?.inShown ?? [];
-              const outShown = lay?.outShown ?? [];
-              const rowCount = Math.max(1, inShown.length, outShown.length);
-              const wave = waveOf.get(node.id);
-              return (
-                <div
-                  key={node.id}
-                  className={`comp-node${selectedNodeId === node.id ? " selected" : ""}`}
-                  data-kind={node.kind}
-                  data-status={nr?.status ?? "idle"}
-                  style={vars({ "--x": `${node.position.x}px`, "--y": `${node.position.y}px` })}
-                  onMouseDown={(ev) => {
-                    ev.stopPropagation();
-                    setSelectedNodeId(node.id);
-                    setSelectedEdgeId(null);
-                    setDragNode({ id: node.id, startX: ev.clientX, startY: ev.clientY, origX: node.position.x, origY: node.position.y });
-                  }}
-                >
-                  <div className="comp-node-head">
-                    <span className="cut">{node.label || node.id}</span>
-                    <span className="comp-node-kind" data-kind={node.kind}>
-                      {node.kind}
-                    </span>
-                  </div>
-                  <div className="comp-node-meta">
-                    <span className="cut">{node.op ? `@${node.op}` : node.kind === "transform" ? `mode:${String(node.arguments?.mode ?? "merge")}` : node.id}</span>
-                    <span>
-                      {wave !== undefined ? `W${wave + 1}` : ""}
-                      {node.node && node.node !== "local" ? ` · ${node.node}` : ""}
-                    </span>
-                  </div>
-
-                  {/* Typed Input / Output Socket Rows */}
-                  <div className="comp-ports">
-                    {Array.from({ length: rowCount }, (_, i) => {
-                      const inp = inShown[i];
-                      const outp = outShown[i];
-                      const inpWired = inp ? lay?.wiredIn.has(inp.name) : false;
-                      const outWired = outp ? lay?.wiredOut.has(outp.name) : false;
-                      return (
-                        <div key={i} className="comp-port-row">
-                          <div className="comp-port-side in">
-                            {inp && (
-                              <>
-                                <button
-                                  type="button"
-                                  className={`comp-socket in${inpWired ? " wired" : ""}${wireDraft ? " target" : ""}`}
-                                  data-ptype={inp.port_type}
-                                  aria-label={`Input ${inp.label} (${inp.port_type})`}
-                                  title={`${inp.name} (${inp.port_type})${inp.required ? " *required" : ""}\n${inp.description ?? ""}`}
-                                  onMouseDown={(ev) => ev.stopPropagation()}
-                                  onMouseUp={(ev) => {
-                                    ev.stopPropagation();
-                                    finishWire(node.id, inp.name);
-                                  }}
-                                  onClick={(ev) => {
-                                    ev.stopPropagation();
-                                    if (wireDraft) finishWire(node.id, inp.name);
-                                  }}
-                                />
-                                <span className={`comp-port-lbl${inp.required ? " req" : ""}`} title={inp.description}>
-                                  {inp.label}
-                                  {inp.required ? "*" : ""}
-                                </span>
-                              </>
-                            )}
-                          </div>
-                          <div className="comp-port-side out">
-                            {outp && (
-                              <>
-                                <span className="comp-port-lbl" title={outp.description}>{outp.label}</span>
-                                <button
-                                  type="button"
-                                  className={`comp-socket out${outWired ? " wired" : ""}`}
-                                  data-ptype={outp.port_type}
-                                  aria-label={`Output ${outp.label} (${outp.port_type})`}
-                                  title={`Drag or click to wire ${outp.name || "result"} (${outp.port_type})\n${outp.description ?? ""}`}
-                                  onMouseDown={(ev) => {
-                                    ev.stopPropagation();
-                                    const w = clientToWorld(ev.clientX, ev.clientY);
-                                    setWireDraft({
-                                      fromId: node.id,
-                                      fromPath: outp.name,
-                                      fromY: socketY(node.position.y, i),
-                                      curX: w.x,
-                                      curY: w.y,
-                                    });
-                                  }}
-                                  onClick={(ev) => {
-                                    ev.stopPropagation();
-                                    setWireDraft({
-                                      fromId: node.id,
-                                      fromPath: outp.name,
-                                      fromY: socketY(node.position.y, i),
-                                      curX: node.position.x + NODE_W + 40,
-                                      curY: socketY(node.position.y, i),
-                                      clickMode: true,
-                                    });
-                                  }}
-                                />
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div className="comp-node-foot">
-                    <span>
-                      {(lay?.inHidden ?? 0) > 0 ? `+${lay?.inHidden} args` : nr ? nr.status : "ready"}
-                    </span>
-                    <span>{nr ? `${nr.duration_ms}ms` : ""}</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+        <div className="comp-canvas comp-canvas-rf">
+          <Suspense fallback={<div className="plat-sub comp-rf-loading">Loading React Flow DAG canvas…</div>}>
+            <LazyFlowCanvas
+              graph={graph}
+              nodeLayouts={nodeLayouts}
+              waveOf={waveOf}
+              nodeResults={runState?.node_results}
+              running={running}
+              snapToGrid={snapToGrid}
+              selectedNodeId={selectedNodeId}
+              selectedEdgeId={selectedEdgeId}
+              fitNonce={fitNonce}
+              onSelectNode={setSelectedNodeId}
+              onSelectEdge={setSelectedEdgeId}
+              onMoveNodes={handleMoveNodes}
+              onWire={handleWire}
+              onDeleteNodes={deleteNodes}
+              onDeleteEdges={deleteEdges}
+            />
+          </Suspense>
         </div>
       </div>
       }
