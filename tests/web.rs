@@ -27,7 +27,7 @@ const WAIT: Duration = Duration::from_secs(30);
 /// What every response must carry (the server's own table is private: these are the
 /// values the design fixes, spelled out again).
 const POLICY: [(&str, &str); 6] = [
-    ("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+    ("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
     ("x-content-type-options", "nosniff"),
     ("referrer-policy", "no-referrer"),
     ("cross-origin-resource-policy", "same-origin"),
@@ -449,12 +449,30 @@ fn every_response_carries_the_policy() {
     for (what, r) in one_of_everything(&w) {
         seen_status.insert(r.status);
         for (name, value) in POLICY {
-            assert_eq!(r.header(name), Some(value), "{what} ({}): {name}", r.status);
+            if what == "index" && name == "content-security-policy" {
+                let body = r.text();
+                let marker = "<meta name=\"tachibana-csp-nonce\" content=\"";
+                let start = body.find(marker).expect("index carries tachibana-csp-nonce meta") + marker.len();
+                let end = body[start..].find('"').expect("closing quote") + start;
+                let nonce = &body[start..end];
+                assert_eq!(nonce.len(), 32, "nonce should be 32 hex chars: {nonce}");
+                assert!(nonce.bytes().all(|b| b.is_ascii_hexdigit()), "nonce must be hex: {nonce}");
+                let expected = format!(
+                    "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-{nonce}'; style-src-elem 'self' 'nonce-{nonce}'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+                );
+                assert_eq!(r.header(name), Some(expected.as_str()), "index CSP mismatch");
+            } else {
+                assert_eq!(r.header(name), Some(value), "{what} ({}): {name}", r.status);
+            }
             assert_eq!(r.headers.iter().filter(|(n, _)| n == name).count(), 1, "{what}: {name} once");
         }
         assert!(r.header("content-type").is_some() && r.header("content-length").is_some(), "{what}");
         assert!(r.header("server").is_none() && r.header("x-powered-by").is_none(), "{what}: the server names itself");
     }
+    // Two GET / responses carry distinct per-request CSP nonces.
+    let idx1 = get_with(&w, "/", &page_headers(&w));
+    let idx2 = get_with(&w, "/", &page_headers(&w));
+    assert_ne!(idx1.header("content-security-policy"), idx2.header("content-security-policy"), "CSP nonces must rotate per request");
     for status in [200, 400, 403, 404, 405, 413, 415, 431] {
         assert!(seen_status.contains(&status), "no response with status {status} was looked at: {seen_status:?}");
     }

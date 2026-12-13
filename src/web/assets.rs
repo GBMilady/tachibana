@@ -11,6 +11,8 @@
 //! at all: it is written from `themes::THEMES`, the table every front end shares.
 
 use crate::themes::{Role, THEMES};
+use rand::rngs::OsRng;
+use rand::RngCore;
 use std::path::{Path, PathBuf};
 
 mod embedded {
@@ -22,6 +24,21 @@ pub const BUILT: bool = embedded::BUILT;
 
 /// The name of the `<meta>` that carries the session's request token.
 pub const TOKEN_META: &str = "tachibana-token";
+
+/// The name of the `<meta>` that carries the per-request CSP style nonce (hex).
+pub const CSP_NONCE_META: &str = "tachibana-csp-nonce";
+
+/// Generate a 128-bit cryptographic per-request CSP nonce (32 lowercase hex chars).
+pub fn new_csp_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
 
 /// File names whose prefix marks the page's self-test chunk: served only with `--selftest`.
 pub const SELFTEST_PREFIX: &str = "selftest";
@@ -102,12 +119,22 @@ impl Assets {
     /// `index.html` for one session: its request token in a `<meta>`, the theme in force
     /// on `<html>`. Both values are checked before they are written into markup: a token
     /// is hex, a theme is one of the table's names.
+    #[allow(dead_code)]
     pub fn index(&self, token: &str, theme: &str) -> Vec<u8> {
+        self.index_with_nonce(token, theme, None)
+    }
+
+    /// `index.html` with an optional per-request CSP style nonce in `<meta name="tachibana-csp-nonce">`.
+    /// Non-hex values are silently dropped so untrusted input can never enter markup.
+    pub fn index_with_nonce(&self, token: &str, theme: &str, csp_nonce: Option<&str>) -> Vec<u8> {
         let page = self.raw("index.html").and_then(|b| String::from_utf8(b).ok()).unwrap_or_else(|| NOTICE.to_string());
         let token = if token.bytes().all(|b| b.is_ascii_hexdigit()) { token } else { "" };
         let theme = crate::themes::theme(theme).map(|t| t.name).unwrap_or(crate::themes::DEFAULT);
         let page = page.replacen("<html", &format!("<html data-theme=\"{theme}\""), 1);
-        let meta = format!("<meta name=\"{TOKEN_META}\" content=\"{token}\">\n");
+        let mut meta = format!("<meta name=\"{TOKEN_META}\" content=\"{token}\">\n");
+        if let Some(nonce) = csp_nonce.filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_hexdigit())) {
+            meta.push_str(&format!("<meta name=\"{CSP_NONCE_META}\" content=\"{nonce}\">\n"));
+        }
         match page.find("</head>") {
             Some(at) => format!("{}{meta}{}", &page[..at], &page[at..]),
             None => format!("{meta}{page}"),
@@ -165,6 +192,14 @@ mod tests {
             assert!(!page.contains("<script") && !page.contains("<style") && !page.contains("style=") && !handler);
         }
         assert!(!MOVE_ON.contains("<script") && MOVE_ON.contains("url=/\""));
+        // CSP nonce is emitted only when valid hex
+        let nonce = new_csp_nonce();
+        assert_eq!(nonce.len(), 32);
+        assert!(nonce.bytes().all(|b| b.is_ascii_hexdigit()));
+        let nonced = String::from_utf8(a.index_with_nonce("0123", "night", Some(&nonce))).unwrap();
+        assert!(nonced.contains(&format!("<meta name=\"{CSP_NONCE_META}\" content=\"{nonce}\">")));
+        let bad_nonce = String::from_utf8(a.index_with_nonce("0123", "night", Some("\"><script>"))).unwrap();
+        assert!(!bad_nonce.contains(CSP_NONCE_META) && !bad_nonce.contains("<script>"));
     }
 
     #[test]
