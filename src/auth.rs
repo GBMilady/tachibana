@@ -215,6 +215,7 @@ pub fn required_role(op_name: &str) -> Option<Role> {
         | "harness_run"
         | "harness_control"
         | "workflow_run"
+        | "workflow_cancel"
         | "workflow_save"
         | "batch_fanout"
         | "script_run"

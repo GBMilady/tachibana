@@ -496,6 +496,7 @@ a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell 
 | `workflow_validate` | sync | **`graph`** | `report` |
 | `workflow_run` | sync | `id?`, `graph?`, `inputs?`, `wait?` | `run` |
 | `workflow_status` | sync | **`run_id`** | `run` |
+| `workflow_cancel` | sync | **`run_id`** | `run` |
 | `workflow_save` | sync | **`graph`** | `workflow` |
 | `workflow_load` | sync | **`id`** | `workflow` |
 | `workflow_list` | sync | — | `count`, `workflows` |
@@ -544,10 +545,10 @@ a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell 
   `finished` on `call:<call_id>`, where the call id over MCP is the request id. `progress`
   is coalesced: one event per label and per half percent of the total.
 
-That is 128 operations: 18 from the first headless pass, 40 wrapped library tools, 6 for
+That is 129 operations: 18 from the first headless pass, 40 wrapped library tools, 6 for
 flag and capture, 5 for the governor, 4 for Cart-LoRA adapters, 4 for settings, 8 for runs,
 6 for a front end, 8 for security and audit, 5 for cluster federation, 6 for the autonomous
-agent harness and artifacts, 10 for Lab DAG workflows and dataflow, and 8 for
+agent harness and artifacts, 11 for Lab DAG workflows and dataflow, and 8 for
 TachibanaScript, notebooks, and scheduled timers. A new op is one `OpDef` line in
 `ops::OPS`, and `tools/list` and the CLI's `--help` follow from it.
 
