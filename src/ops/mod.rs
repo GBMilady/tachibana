@@ -676,6 +676,8 @@ pub struct Ctx {
     pub scripts: Arc<crate::script::ScriptManager>,
     /// Built-in cron, interval, and one-shot timer scheduler for workflows, scripts, playbooks, and ops.
     pub scheduler: Arc<crate::scheduler::SchedulerManager>,
+    /// Native + external inference provider registry (tachibana-core, OpenAI HTTP+SSE, Sidecar, optional FFI).
+    pub providers: Arc<crate::providers::ProviderRegistry>,
     /// Weak self-reference populated in `Ctx::open_with_clock` so ops like `cluster_dispatch`,
     /// `harness_run`, and `workflow_run` can invoke nested `Ctx::call` cleanly.
     self_ref: OnceLock<Weak<Ctx>>,
@@ -803,6 +805,7 @@ impl Ctx {
         let tok = Arc::new(Tokenizer::load(&tok_path)?);
         let tok_hash = hash_file(&tok_path)?;
         let entries = registry::scan(&root, Some(tok.vocab_size()))?;
+        let providers = Arc::new(crate::providers::ProviderRegistry::with_native(&root));
         let ctx = Arc::new(Self {
             root,
             tok,
@@ -837,6 +840,7 @@ impl Ctx {
             workflows: Arc::new(crate::workflow::WorkflowManager::default()),
             scripts: Arc::new(crate::script::ScriptManager::default()),
             scheduler: Arc::new(crate::scheduler::SchedulerManager::default()),
+            providers,
             self_ref: OnceLock::new(),
         });
         let _ = ctx.self_ref.set(Arc::downgrade(&ctx));

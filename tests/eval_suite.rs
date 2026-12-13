@@ -49,6 +49,8 @@ fn tiny(name: &str) -> (Entry, Arc<Model>) {
         notes: String::new(),
         params: None,
         fp_counterpart: None,
+        target_label: None,
+        memory_unit: None,
         cfg: Some(model.cfg.clone()),
         support: Support::Ok,
     };

@@ -96,19 +96,35 @@ pub fn run(sides: &[Side], prompt: &[u32], params: &GenParams, cancel: &AtomicBo
     }
     let mut live: Vec<Live> = Vec::with_capacity(sides.len());
     for (i, side) in sides.iter().enumerate() {
-        let mut session = Session::new(side.model.clone(), side.quant);
-        if let Some(k) = side.top_k {
-            session.set_top_k(k);
-        }
         let cap = side.model.capacity();
         let dropped = prompt.len().saturating_sub(cap - 1);
         let t0 = Instant::now();
-        for &t in &prompt[dropped..] {
-            if cancel.load(Ordering::Relaxed) {
-                break;
+        // Reuse primed KV pages in O(1) via CoW fork when an earlier side shares the exact model/quant/top_k.
+        let reused = (!cancel.load(Ordering::Relaxed))
+            .then(|| {
+                sides[..i]
+                    .iter()
+                    .enumerate()
+                    .find(|(_, prev)| Arc::ptr_eq(&prev.model, &side.model) && prev.quant == side.quant && prev.top_k == side.top_k)
+                    .map(|(j, _)| live[j].session.fork())
+            })
+            .flatten();
+        let session = match reused {
+            Some(s) => s,
+            None => {
+                let mut s = Session::new(side.model.clone(), side.quant);
+                if let Some(k) = side.top_k {
+                    s.set_top_k(k);
+                }
+                for &t in &prompt[dropped..] {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    s.step(t);
+                }
+                s
             }
-            session.step(t);
-        }
+        };
         emit(GenEvent::Primed { side: i, prompt_tokens: prompt.len() - dropped, dropped, seconds: t0.elapsed().as_secs_f64() });
         live.push(Live { session, rng: Rng::new(params.seed), sampler: Sampler::default(), n: 0, seconds: 0.0, done: prompt.is_empty() });
     }

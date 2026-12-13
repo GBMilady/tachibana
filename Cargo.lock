@@ -1774,6 +1774,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "subtle",
+ "tachibana-core",
  "tokio",
  "tokio-rustls",
  "tokio-stream",
@@ -1783,6 +1784,17 @@ dependencies = [
  "tracing-subscriber",
  "unicode-width 0.2.0",
  "uuid",
+]
+
+[[package]]
+name = "tachibana-core"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "safetensors",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

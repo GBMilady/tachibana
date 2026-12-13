@@ -1,47 +1,42 @@
 //! tachibana: a native evaluation engine for the Lain64 N64 language models.
 //!
-//! `reference/lain_model.py` in the models root is the ground truth; `model` ports its
-//! forward pass, `quant` its fake-quantization, `tok` the LNKT v1 tokenizer.
+//! The portable pure-Rust inference core lives in `crates/tachibana-core` and is
+//! re-exported here (`blas`, `config`, `gen`, `lora`, `model`, `quant`, `sample`,
+//! `tok`, `variant`) so every consumer keeps a single stable module hierarchy.
+
+pub use tachibana_core::{arch, backend, batch, blas, capabilities, chat_template, config, gen, gguf, gpu, lora, model, peft, quant, quant_kernels, sample, state, tensor, tok, tokenizer, transformer, variant, workspace};
 
 pub mod agent;
 pub mod auth;
-pub mod blas;
 pub mod bulk;
 pub mod bus;
 pub mod chat;
 pub mod client;
 pub mod cluster;
-pub mod config;
 pub mod corpus;
 pub mod eval;
 pub mod flag;
-pub mod gen;
 pub mod golden;
 pub mod harness;
 pub mod hash;
 pub mod latent;
-pub mod lora;
 pub mod mcp;
-pub mod model;
 pub mod modeldiff;
 pub mod ops;
 pub mod precision;
-pub mod quant;
+pub mod providers;
 pub mod registry;
 pub mod resources;
 pub mod rl;
 pub mod runs;
-pub mod sample;
 pub mod scheduler;
 pub mod script;
 pub mod server;
 pub mod settings;
 pub mod steer;
 pub mod themes;
-pub mod tok;
 pub mod trace;
 pub mod ui;
-pub mod variant;
 pub mod watch;
 pub mod web;
 pub mod workflow;
