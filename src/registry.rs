@@ -105,6 +105,10 @@ struct ManifestEntry {
     val_ce: Option<f64>,
     #[serde(default)]
     fp_counterpart: Option<String>,
+    #[serde(default)]
+    target_label: Option<String>,
+    #[serde(default)]
+    memory_unit: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -136,6 +140,8 @@ pub struct Entry {
     pub notes: String,
     pub params: Option<u64>,
     pub fp_counterpart: Option<String>,
+    pub target_label: Option<String>,
+    pub memory_unit: Option<String>,
     pub cfg: Option<ModelConfig>,
     pub support: Support,
 }
@@ -231,6 +237,8 @@ pub fn inspect_dir(dir: &Path, tok_vocab: Option<usize>) -> Entry {
         notes: m.and_then(|m| m.notes.clone()).unwrap_or_default(),
         params: m.and_then(|m| m.param_count),
         fp_counterpart: non_empty(m.and_then(|m| m.fp_counterpart.clone())),
+        target_label: None,
+        memory_unit: None,
         cfg,
         support,
         id,
@@ -275,6 +283,8 @@ pub fn scan(root: &Path, tok_vocab: Option<usize>) -> Result<Vec<Entry>> {
                 .and_then(|m| m.fp_counterpart.clone())
                 .or_else(|| me.and_then(|e| e.fp_counterpart.clone()))
                 .filter(|s| !s.is_empty()),
+            target_label: me.and_then(|e| e.target_label.clone()).filter(|s| !s.is_empty()),
+            memory_unit: me.and_then(|e| e.memory_unit.clone()).filter(|s| !s.is_empty()),
             cfg,
             support,
             id,

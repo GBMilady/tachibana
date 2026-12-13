@@ -2373,11 +2373,13 @@ export interface OpArgs {
     model?: string;
     name?: string;
     negative_prompts?: Array<string>;
+    notebook_id?: string;
     positive_prompts?: Array<string>;
     prompt?: string;
     steps?: Array<Record<string, unknown>>;
     template?: "circuit_discovery" | "steering_calibration" | "cluster_eval_matrix";
     wait_ms?: number;
+    workflow_id?: string;
   };
   harness_status: {
     include_results?: boolean;

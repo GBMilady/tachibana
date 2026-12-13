@@ -28,7 +28,9 @@ pub fn harness_run_schema() -> Value {
         "properties": {
             "name": {"type": "string", "description": "Optional name for this autonomous research run."},
             "goal": {"type": "string", "description": "Research objective recorded in the run metadata and summary artifact."},
-            "template": {"type": "string", "enum": ["circuit_discovery", "steering_calibration", "cluster_eval_matrix"], "description": "Built-in autonomous playbook recipe. Omit to supply custom `steps`."},
+            "template": {"type": "string", "enum": ["circuit_discovery", "steering_calibration", "cluster_eval_matrix"], "description": "Built-in autonomous playbook recipe. Omit to supply `workflow_id`, `notebook_id`, or custom `steps`."},
+            "workflow_id": {"type": "string", "description": "Launch any saved or built-in Lab DAG workflow by ID under harness approval gates and budgets."},
+            "notebook_id": {"type": "string", "description": "Launch any saved or built-in TachibanaScript notebook cell-by-cell under harness approval gates and budgets."},
             "model": {"type": "string", "description": "Model ID used by built-in templates."},
             "prompt": {"type": "string", "description": "Prompt text used by built-in templates."},
             "positive_prompts": {"type": "array", "items": {"type": "string"}, "description": "Contrastive positive prompts for steering templates."},

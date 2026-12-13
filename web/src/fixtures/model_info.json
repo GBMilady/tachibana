@@ -85,6 +85,13 @@
     "status": "ok"
   },
   "tag": "Dense",
+  "target_profile": {
+    "host_label": "Host",
+    "memory_mb": 0.5,
+    "memory_unit": "MB",
+    "quant_scheme": "sliding KV",
+    "target_label": "Target"
+  },
   "tool": {
     "name": "tachibana",
     "version": "0.2.0"

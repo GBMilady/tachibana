@@ -783,3 +783,52 @@ fn red_team_security_hardening_all_seven_findings() {
     srv_b.stop();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn phase_d_target_profiles_and_dynamic_dag_notebook_playbooks() {
+    let ctx = Ctx::open(tiny_root()).unwrap();
+    let admin = Caller::cli();
+
+    // 1. `models` emits hardware-agnostic `target_profile` metadata for every entry
+    let listed = ctx.call(&admin, "d-models", "models", json!({"rescan": false})).unwrap();
+    let first = listed["models"].as_array().unwrap().first().unwrap();
+    let tp = &first["target_profile"];
+    assert!(tp["target_label"].is_string(), "target_profile.target_label must be emitted");
+    assert_eq!(tp["host_label"], "Host");
+    assert_eq!(tp["memory_unit"], "MB");
+    assert!(tp["quant_scheme"].is_string(), "target_profile.quant_scheme must be emitted");
+
+    // 2. Launch a saved/built-in DAG Workflow as a gated Harness Playbook (`workflow_id`)
+    let wf_run = ctx
+        .call(
+            &admin,
+            "d-wf",
+            "harness_run",
+            json!({
+                "workflow_id": "tpl-circuit-observatory",
+                "approval_policy": "auto",
+                "budget": {"max_calls": 15},
+                "wait_ms": 15000
+            }),
+        )
+        .unwrap();
+    assert_eq!(wf_run["run"]["state"], "done", "workflow_id playbook should complete cleanly: {wf_run}");
+    assert!(wf_run["run"]["steps_done"].as_u64().unwrap() >= 1);
+
+    // 3. Launch a saved/built-in TachibanaScript Notebook as a gated Harness Playbook (`notebook_id`)
+    let nb_run = ctx
+        .call(
+            &admin,
+            "d-nb",
+            "harness_run",
+            json!({
+                "notebook_id": "nb-circuit-interp",
+                "approval_policy": "auto",
+                "budget": {"max_calls": 15},
+                "wait_ms": 15000
+            }),
+        )
+        .unwrap();
+    assert_eq!(nb_run["run"]["state"], "done", "notebook_id playbook should complete cleanly: {nb_run}");
+    assert!(nb_run["run"]["steps_done"].as_u64().unwrap() >= 1);
+}
