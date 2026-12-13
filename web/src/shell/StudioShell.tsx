@@ -29,6 +29,8 @@ import {
 } from "lucide-react";
 import { openExplore, openWebTab, perform, setView } from "../actions/effects";
 import { authState, signOut } from "../bus/auth";
+import { ActivityCenter } from "../components/ui/ActivityCenter";
+import { ClusterPill } from "../components/ui/ClusterPill";
 import { StudioTip, ThemeDropdown } from "../components/ui/ThemeDropdown";
 import { tip } from "../controls/tip";
 import { vars } from "../controls/vars";
@@ -42,6 +44,7 @@ import { actionOf } from "../store/tables";
 import { openMenuList } from "./menus";
 import type { Sources } from "./readout";
 import { buildShareableUrl, parseDeepLink } from "./router";
+import { activeWebTabOf } from "./viewRegistry";
 import { RunButton } from "./RunButton";
 import { StatusLine } from "./StatusLine";
 import { Strip } from "./Strip";
@@ -73,7 +76,7 @@ export function StudioShell({
   children: ReactNode;
 }) {
   const shells = useStore(viewShells);
-  const webTab = useStore(ui, (u) => u.webTab ?? (u.exploreOpen ? "explore" : null));
+  const webTab = useStore(ui, activeWebTabOf);
   const auth = useStore(authState);
   const modelState = useStore(models);
 
@@ -322,6 +325,7 @@ export function StudioShell({
                 ) : null}
               </button>
             ) : null}
+            <ClusterPill />
             {sources.shell.readout ? <span className="readout studio-readout">{sources.shell.readout}</span> : null}
           </div>
 
@@ -359,6 +363,8 @@ export function StudioShell({
                 <span>Classic</span>
               </button>
             </div>
+
+            <ActivityCenter />
 
             <ThemeDropdown />
 
