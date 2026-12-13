@@ -318,9 +318,11 @@ The page is a client of the bus with no model logic of its own.
   - `ResizableSplit.tsx` — pointer-drag and keyboard resizable 2/3-pane docks using
     CSS custom properties via `vars(...)`.
   - `MetricChart.tsx` — interactive pure-SVG `LineChart` and `HorizontalBarChart`.
-- **Architecture record:** See
-  [docs/webui-overhaul-pass2-notes.md](webui-overhaul-pass2-notes.md) for the full
-  Pass-1 and Pass-2 CSP, chunking, and library design record.
+- **Architecture record & roadmap:** See
+  [docs/webui-overhaul-pass2-notes.md](webui-overhaul-pass2-notes.md) for the Pass-1
+  and Pass-2 CSP, chunking, and library design record, and
+  [docs/superlab-roadmap.md](superlab-roadmap.md) for the locked four-phase Superlab
+  Platform UI/UX roadmap.
 
 ### 4.3 Adding a View
 
