@@ -398,6 +398,18 @@ leftmost client-supplied one, so a client cannot spoof past the login rate limit
 (10 failures per IP per 5 minutes). HTTPS from the proxy also makes session cookies
 `Secure`.
 
+### 7.9 Browser Content-Security-Policy (Split Nonce Model)
+
+Both `tachibana serve` and `tachibana web` enforce a strict script-isolation CSP with
+zero inline script execution (`script-src 'self'`, `object-src` / `default-src 'none'`,
+`base-uri 'none'`, `frame-ancestors 'none'`). On every `GET /` document response, the
+server mints a fresh 128-bit cryptographic hex nonce via `OsRng`, injects it into
+`<meta name="tachibana-csp-nonce" content="...">`, and sends a matching
+`style-src-elem 'self' 'nonce-<nonce>'` directive so dynamic style-sheet engines
+(CodeMirror 6 `style-mod`) inject only nonced stylesheets while `style-src-attr 'unsafe-inline'`
+permits canvas/overlay transform attributes (React Flow, Radix UI, TanStack Virtual).
+All API, asset, and error responses retain the non-nonced baseline policy.
+
 ### 7.9 Cluster Dispatch Under RBAC
 
 Remote routing (`"node"` on a call, `cluster_dispatch`, `cluster_broadcast`)
