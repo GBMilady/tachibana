@@ -579,12 +579,16 @@ impl ComputeBackend for CpuBackend {
         }
     }
 
-    fn dot(&self, x: &[f32], y: &[f32], _policy: ExecutionPolicy) -> f32 {
+    fn dot(&self, x: &[f32], y: &[f32], policy: ExecutionPolicy) -> f32 {
         #[cfg(all(target_os = "macos", feature = "accelerate"))]
         if self.use_accelerate {
             return accel::dot(x, y);
         }
-        simd::dot(x, y)
+        if policy == ExecutionPolicy::ParityStrict {
+            simd::dot_scalar(x, y)
+        } else {
+            simd::dot(x, y)
+        }
     }
 
     fn gemv(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], policy: ExecutionPolicy) {
@@ -599,8 +603,15 @@ impl ComputeBackend for CpuBackend {
             return;
         }
 
+        if policy == ExecutionPolicy::ParityStrict {
+            for r in 0..rows {
+                y[r] = simd::dot_scalar(&a[r * cols..(r + 1) * cols], &x[..cols]);
+            }
+            return;
+        }
+
         #[cfg(all(not(target_arch = "wasm32"), feature = "threads"))]
-        if policy == ExecutionPolicy::Fast && self.max_threads > 1 && rows >= 64 && rows.saturating_mul(cols) >= PARALLEL_MAC_THRESHOLD {
+        if self.max_threads > 1 && rows >= 64 && rows.saturating_mul(cols) >= PARALLEL_MAC_THRESHOLD {
             let n_threads = self.max_threads.min(rows / 16).max(1);
             let chunk_rows = rows.div_ceil(n_threads);
             std::thread::scope(|s| {
@@ -616,7 +627,6 @@ impl ComputeBackend for CpuBackend {
             return;
         }
 
-        let _ = policy;
         simd::gemv_slice(a, cols, x, &mut y[..rows]);
     }
 
