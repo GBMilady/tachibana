@@ -243,6 +243,132 @@ fn cluster_mesh_two_nodes_dispatch_and_broadcast() {
     srv_b.stop();
 }
 
+/// The tags of the node called `name` in a `cluster_nodes` result.
+fn node_tags(nodes: &Value, name: &str) -> Vec<String> {
+    let node = nodes["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["name"] == name)
+        .unwrap_or_else(|| panic!("no node {name:?} in {nodes}"));
+    node["tags"].as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn cluster_nodes_reports_the_tags_a_peer_advertises() {
+    let ctx_a = Ctx::open(tiny_root()).unwrap();
+    let ctx_b = Ctx::open(tiny_root()).unwrap();
+    ctx_a.cluster.configure(Some("node-alpha".into()), None, vec!["arm64".into()], None).unwrap();
+    ctx_b
+        .cluster
+        .configure(Some("node-beta".into()), None, vec!["x86_64".into(), "cuda".into(), "l4".into()], None)
+        .unwrap();
+    let (_kb, tok_b) = ctx_b
+        .auth
+        .create_key("mesh-peer", Role::Researcher, None, vec![], None, None, Some("admin".into()))
+        .unwrap();
+    let mut srv_b = server::spawn_background(
+        ctx_b.clone(),
+        ServeOptions { bind: SocketAddr::from(([127, 0, 0, 1], 0)), ..Default::default() },
+    )
+    .unwrap();
+    let caller = Caller::cli();
+
+    // Registered with no local tags: the snapshot carries what the peer says about itself.
+    let add = ctx_a
+        .call(&caller, "t1", "cluster_node_add", json!({"name": "node-beta", "url": srv_b.base_url(), "token": tok_b, "probe": true}))
+        .unwrap();
+    assert_eq!(add["peer"]["tags"], json!([]));
+    assert_eq!(add["snapshot"]["tags"], json!(["x86_64", "cuda", "l4"]));
+    let nodes = ctx_a.call(&caller, "t2", "cluster_nodes", json!({"refresh": true})).unwrap();
+    assert_eq!(node_tags(&nodes, "node-alpha"), ["arm64"]);
+    assert_eq!(node_tags(&nodes, "node-beta"), ["x86_64", "cuda", "l4"]);
+    // The cached snapshot keeps them too.
+    let cached = ctx_a.call(&caller, "t3", "cluster_nodes", json!({"refresh": false})).unwrap();
+    assert_eq!(node_tags(&cached, "node-beta"), ["x86_64", "cuda", "l4"]);
+
+    // Local tags come first; an advertised tag already present is not repeated.
+    ctx_a
+        .call(
+            &caller,
+            "t4",
+            "cluster_node_add",
+            json!({"name": "node-beta", "url": srv_b.base_url(), "tags": ["colab", "cuda", "colab"], "probe": false}),
+        )
+        .unwrap();
+    let nodes = ctx_a.call(&caller, "t5", "cluster_nodes", json!({"refresh": true})).unwrap();
+    assert_eq!(node_tags(&nodes, "node-beta"), ["colab", "cuda", "x86_64", "l4"]);
+    // Advertised tags stay out of the stored peer configuration.
+    assert_eq!(ctx_a.cluster.find_peer("node-beta").unwrap().tags, ["colab", "cuda"]);
+
+    srv_b.stop();
+
+    // An unreachable peer falls back to its configured tags.
+    let nodes = ctx_a.call(&caller, "t6", "cluster_nodes", json!({"refresh": true})).unwrap();
+    assert_eq!(node_tags(&nodes, "node-beta"), ["colab", "cuda"]);
+}
+
+/// Kills the `tachibana serve` child when the test leaves, pass or fail.
+struct ServeChild(std::process::Child);
+
+impl Drop for ServeChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn serve_accumulates_repeated_node_tag_flags() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let tmp = std::env::temp_dir().join(format!("tachibana-node-tag-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("data")).unwrap();
+    let file = |name: &str| tmp.join(name).to_str().unwrap().to_string();
+    let mut child = ServeChild(
+        Command::new(env!("CARGO_BIN_EXE_tachibana"))
+            .args(["--root", tiny_root().to_str().unwrap(), "serve", "--bind", "127.0.0.1:0"])
+            .args(["--auth-file", &file("auth.json"), "--audit-file", &file("audit.jsonl")])
+            .args(["--cluster-file", &file("cluster.json"), "--schedules-file", &file("schedules.json")])
+            .args(["--data-dir", &file("data"), "--admin-password", "node-tag-test-password"])
+            .args(["--node-name", "node-gamma"])
+            .args(["--node-tag", "x86_64", "--node-tag", "cuda", "--node-tag", "l4", "--node-tag", "cuda"])
+            .env("TACHIBANA_MEM_GUARD", "off")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    // The reader stays alive to the end of the test: `serve` prints more lines after the
+    // banner, and they must not land on a closed pipe.
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    let base = line
+        .strip_prefix("tachibana serve: ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or_else(|| panic!("unexpected serve banner {line:?}"))
+        .to_string();
+
+    let info: Value = HttpClient::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap()
+        .get(format!("{base}/api/v1/info"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(info["node"]["name"], "node-gamma");
+    assert_eq!(info["node"]["tags"], json!(["x86_64", "cuda", "l4"]));
+
+    drop(child);
+    drop(stdout);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn harness_approval_gate_and_workflow_dag_execution() {
     let gov = tachibana::resources::Governor::from_env_lookup(

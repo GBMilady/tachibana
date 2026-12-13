@@ -993,26 +993,17 @@ fn serve_cmd(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, ses
     if let Some(v) = a.value("--assets")? {
         opts.assets = Some(registry::expand_home(&v));
     }
-    while let Some(o) = a.value("--allow-origin")? {
-        opts.allow_origins.push(o);
-    }
+    // Repeatable flags go through `values`: `value` consumes every occurrence and keeps
+    // only the last, so looping on it silently drops all but one.
+    opts.allow_origins.extend(a.values("--allow-origin")?);
     let auth_file = a.value("--auth-file")?.map(|v| registry::expand_home(&v)).or_else(auth::default_auth_path);
     let audit_file = a.value("--audit-file")?.map(|v| registry::expand_home(&v)).or_else(auth::default_audit_path);
     let cluster_file = a.value("--cluster-file")?.map(|v| registry::expand_home(&v)).or_else(auth::default_cluster_path);
     let schedules_file = a.value("--schedules-file")?.map(|v| registry::expand_home(&v)).or_else(tachibana::scheduler::default_schedules_path);
-    let mut data_dirs = Vec::new();
-    while let Some(d) = a.value("--data-dir")? {
-        data_dirs.push(registry::expand_home(&d));
-    }
+    let mut data_dirs: Vec<_> = a.values("--data-dir")?.iter().map(|d| registry::expand_home(d)).collect();
     let node_name = a.value("--node-name")?;
-    let mut node_tags = Vec::new();
-    while let Some(t) = a.value("--node-tag")? {
-        node_tags.push(t);
-    }
-    let mut peers = Vec::new();
-    while let Some(p) = a.value("--peer")? {
-        peers.push(p);
-    }
+    let node_tags = tachibana::cluster::merge_tags(a.values("--node-tag")?);
+    let peers = a.values("--peer")?;
     let peer_token = a.value("--peer-token")?;
     let admin_user = a.value("--admin-user")?.unwrap_or_else(|| "admin".into());
     let admin_password = a.value("--admin-password")?.or_else(|| std::env::var("TACHIBANA_ADMIN_PASSWORD").ok());
