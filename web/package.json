@@ -2,6 +2,7 @@
   "name": "tachibana-web",
   "private": true,
   "version": "0.1.0",
+  "license": "MPL-2.0",
   "description": "The page of `tachibana web`: the terminal app's layout in a browser. Built into web/dist and embedded in the binary.",
   "type": "module",
   "scripts": {

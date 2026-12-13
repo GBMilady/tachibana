@@ -274,3 +274,7 @@ remote daemon. Deployment, TLS, reverse proxies and cluster setup are in the
 | `tools/themes.json`, `tools/gen_themes.py` | The themes' colour values and the script that writes the theme table |
 | `tools/gen_docs.py`, `tools/check_docs.py` | The generated doc blocks, and the check of the docs against the code |
 | `tools/gen_fixtures.py` | Regenerates test fixtures from a reference implementation |
+
+## License
+
+Tachibana is licensed under the [Mozilla Public License 2.0](LICENSE) (`MPL-2.0`). Modifications to Tachibana's source files must be shared under `MPL-2.0` when distributed, while allowing private/internal lab use and integration with larger projects.
