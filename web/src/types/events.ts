@@ -21,6 +21,7 @@ export const TOPIC = {
   run: "run:",
   chat: "chat:",
   job: "job:",
+  workflow: "workflow:",
   resources: "resources",
   settings: "settings",
   models: "models",

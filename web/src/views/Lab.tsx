@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { isControl } from "../actions/focus";
 import { errorText } from "../bus/errors";
+import { DocTabBar } from "../components/ui/DocTabBar";
 import { ScrollCue } from "../components/ui/ScrollCue";
 import { GroupName, Item, List } from "../controls/List";
 import { Meter } from "../controls/Meter";
@@ -18,19 +19,35 @@ import { tip } from "../controls/tip";
 import { Title } from "../controls/Title";
 import { ask } from "../dialogs/Ask";
 import { askMemoryGuard, refusalItems, refusalOf } from "../dialogs/MemoryGuard";
-import { ACTION, GUARD_DIALOG, LOCAL, OP, PANE, VIEW } from "../gen/ids";
+import { ACTION, GUARD_DIALOG, LOCAL, PANE, VIEW } from "../gen/ids";
 import type { OpName } from "../gen/ops";
 import { Compositor } from "../lab/Compositor";
-import type { WorkflowGraph } from "../lab/Compositor";
 import { formatScriptOpCall } from "../lab/catalog";
 import { browseField, formKey, FormView, RawForm, toggleRawField } from "../lab/Form";
 import { Notebook } from "../lab/Notebook";
-import type { NotebookDoc } from "../lab/Notebook";
 import { SchedulesPanel } from "../lab/SchedulesPanel";
 import type { ScheduleDraft } from "../lab/SchedulesPanel";
 import { FormError, load } from "../lab/draft";
 import { addSite, nextOfGroup, ResultBody, resultKey } from "../lab/Result";
 import { isLive, jobs } from "../store/jobs";
+import {
+  activeDagTab,
+  activeNotebookTab,
+  closeDagTab,
+  closeNotebookTab,
+  createNewDagTab,
+  createNewNotebookTab,
+  drafts,
+  markActiveDagSaved,
+  markActiveNotebookSaved,
+  openDagInTab,
+  openNotebookInTab,
+  selectDagTab,
+  selectNotebookTab,
+  updateActiveDag,
+  updateActiveNotebook,
+} from "../store/drafts";
+import { models } from "../store/models";
 import { argumentsOf, cancelCall, cancelJob, closeResult, fillForm, followLab, formOf, lab, loadForm, loadFormFile, openJob, openResultFile, opKind, runCall, saveForm, selectOp, showResult, toggleRawAll, touch } from "../store/lab";
 import type { LabState } from "../store/lab";
 import { registerView, setViewShell, status, ui, useStore } from "../store/store";
@@ -337,53 +354,14 @@ function Jobs({ l, list }: { l: LabState; list: JobStatus[] }) {
   );
 }
 
-const INITIAL_GRAPH: WorkflowGraph = {
-  id: "custom-lab-dag",
-  name: "Interpretability Pipeline",
-  description: "Wire typed node sockets to pass model parameters, telemetry and artifacts between parallel waves.",
-  nodes: [
-    { id: "in_1", label: "Model & Prompt", kind: "input", arguments: { model: "tiny-dense", prompt: "Explain residual streams concisely:" }, position: { x: 40, y: 110 } },
-    { id: "tok_1", label: "tokenize", kind: "op", op: OP.tokenize, node: "local", arguments: { bos: true }, position: { x: 350, y: 30 } },
-    { id: "gen_1", label: "generate", kind: "op", op: OP.generate, node: "local", arguments: { max_tokens: 16, seed: 42 }, position: { x: 350, y: 220 } },
-    { id: "out_1", label: "Lab Artifact", kind: "output", arguments: { name: "lab_bundle" }, position: { x: 680, y: 120 } },
-  ],
-  edges: [
-    { id: "e1", from_node: "in_1", from_path: "prompt", to_node: "tok_1", to_arg: "text" },
-    { id: "e2", from_node: "in_1", from_path: "model", to_node: "gen_1", to_arg: "model" },
-    { id: "e3", from_node: "in_1", from_path: "prompt", to_node: "gen_1", to_arg: "prompt" },
-    { id: "e4", from_node: "gen_1", from_path: "text", to_node: "out_1", to_arg: "text" },
-    { id: "e5", from_node: "tok_1", from_path: "ids", to_node: "out_1", to_arg: "ids" },
-  ],
-};
-
-const INITIAL_NOTEBOOK: NotebookDoc = {
-  id: "lab-notebook",
-  name: "Interpretability Notebook",
-  cells: [
-    {
-      id: "c0",
-      kind: "markdown",
-      source: "# Tachibana Lab Notebook\nRun TachibanaScript cells with Ctrl/Cmd+Enter, inspect kernel variables, or compile to a DAG.",
-    },
-    {
-      id: "c1",
-      kind: "code",
-      source: "let model = \"tiny-dense\"\nlet prompt = \"Explain residual streams concisely:\"\nlet tok = @tokenize(text: prompt, bos: true)\nemit(\"Tokens: ${len(tok.ids)}\")",
-    },
-    {
-      id: "c2",
-      kind: "code",
-      source: "let gen = @generate(model: model, prompt: prompt, max_tokens: 16, seed: 42)\nemit(gen.text)\nartifact(\"notebook_gen\", {model: model, text: gen.text})",
-    },
-  ],
-};
-
 type LabMode = "form" | "compositor" | "notebook" | "schedules";
 
 export function Lab() {
   const d = useStore(tables);
   const l = useStore(lab);
   const list = useStore(jobs);
+  const draftState = useStore(drafts);
+  const activeModelId = useStore(models, (m) => m.current);
   const [mode, setModeState] = useState<LabMode>(() => {
     if (typeof location === "undefined") return "form";
     const tab = parseDeepLink(location.hash).params.tab;
@@ -396,9 +374,25 @@ export function Lab() {
       replaceDeepLink(VIEW.lab, { tab: next === "form" ? undefined : next, op: lab.get().op || undefined });
     }
   };
-  const [graph, setGraph] = useState<WorkflowGraph>(INITIAL_GRAPH);
-  const [notebook, setNotebook] = useState<NotebookDoc>(INITIAL_NOTEBOOK);
+  const graph = activeDagTab(draftState).doc;
+  const notebook = activeNotebookTab(draftState).doc;
+  const setGraph = updateActiveDag;
+  const setNotebook = updateActiveNotebook;
   const [schedDraft, setSchedDraft] = useState<ScheduleDraft | null>(null);
+  // Sync Lab sub-tab when deep-link hash updates externally (e.g. "Fork in DAG" from Artifact Hub)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onHash = () => {
+      const parsed = parseDeepLink(location.hash);
+      if (parsed.route !== VIEW.lab) return;
+      const tab = parsed.params.tab;
+      if (tab === "compositor" || tab === "notebook" || tab === "schedules" || tab === "form") {
+        setModeState(tab);
+      }
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   // the Lab opens on its deep-linked op (if valid), else its first operation, and reads that form
   useEffect(() => {
     const deepOp = typeof location !== "undefined" ? parseDeepLink(location.hash).params.op : undefined;
@@ -547,12 +541,28 @@ export function Lab() {
         <Compositor
           graph={graph}
           onChangeGraph={setGraph}
+          onMarkSaved={markActiveDagSaved}
+          onOpenInTab={openDagInTab}
+          tabBar={
+            <DocTabBar
+              label="Open DAG workflows"
+              tabs={draftState.dags.map((t) => ({ tabId: t.tabId, title: t.doc.name, dirty: t.dirty }))}
+              activeTabId={draftState.activeDagTabId}
+              lastSavedAt={draftState.lastSavedAt}
+              onSelect={selectDagTab}
+              onClose={closeDagTab}
+              onNew={() => createNewDagTab(activeModelId)}
+            />
+          }
           onOpenScript={(source) => {
-            setNotebook({
-              id: `${graph.id}-nb`,
-              name: `${graph.name} (Script)`,
-              cells: [{ id: "c1", kind: "code", source }],
-            });
+            openNotebookInTab(
+              {
+                id: `${graph.id}-nb`,
+                name: `${graph.name} (Script)`,
+                cells: [{ id: "c1", kind: "code", source }],
+              },
+              false,
+            );
             setMode("notebook");
           }}
           onScheduleWorkflow={(wf) => {
@@ -568,8 +578,21 @@ export function Lab() {
         <Notebook
           doc={notebook}
           onChangeDoc={setNotebook}
+          onMarkSaved={markActiveNotebookSaved}
+          onOpenInTab={openNotebookInTab}
+          tabBar={
+            <DocTabBar
+              label="Open TachibanaScript notebooks"
+              tabs={draftState.notebooks.map((t) => ({ tabId: t.tabId, title: t.doc.name, dirty: t.dirty }))}
+              activeTabId={draftState.activeNotebookTabId}
+              lastSavedAt={draftState.lastSavedAt}
+              onSelect={selectNotebookTab}
+              onClose={closeNotebookTab}
+              onNew={createNewNotebookTab}
+            />
+          }
           onOpenGraph={(wf) => {
-            setGraph(wf);
+            openDagInTab(wf, false);
             setMode("compositor");
           }}
           onScheduleScript={(source, name) => {

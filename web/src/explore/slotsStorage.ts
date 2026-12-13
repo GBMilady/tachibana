@@ -1,13 +1,39 @@
-// Persistence, summary statistics, and JSON bundle/recipe serialization helpers for the
-// 3D Observatory 12-slot experiment bank.
+// Persistence, IndexedDB FlowReport caching, summary statistics, and JSON bundle/recipe
+// serialization helpers for the 3D Observatory 12-slot experiment bank.
 
+import { idbDelete, idbGet, idbPut } from "../store/idb";
 import type { DoseDraft, FlowReport, InterventionDraft, SaveSlot } from "./types";
 
 export const SLOT_COUNT = 12;
 const SLOTS_STORAGE_KEY = "tachibana.explore.slots.v1";
+const slotIdbKey = (slot: number) => `explore:slot-report:${slot}`;
 
-/** In-memory cache of full FlowReports for saved slots (too large for localStorage quota). */
+/** In-memory cache of full FlowReports for saved slots, backed by IndexedDB across reloads. */
 export const slotReportCache = new Map<number, FlowReport>();
+
+export function cacheSlotReport(slot: number, report: FlowReport | null | undefined): void {
+  if (report) {
+    slotReportCache.set(slot, report);
+    void idbPut(slotIdbKey(slot), report);
+  } else {
+    slotReportCache.delete(slot);
+    void idbDelete(slotIdbKey(slot));
+  }
+}
+
+export async function hydrateSlotReports(): Promise<Map<number, FlowReport>> {
+  const hydrated = new Map<number, FlowReport>();
+  await Promise.all(
+    Array.from({ length: SLOT_COUNT }, async (_, i) => {
+      const rep = await idbGet<FlowReport>(slotIdbKey(i));
+      if (rep && typeof rep === "object" && Array.isArray(rep.steps)) {
+        slotReportCache.set(i, rep);
+        hydrated.set(i, rep);
+      }
+    }),
+  );
+  return hydrated;
+}
 
 export function loadPersistedSlots(): (SaveSlot | null)[] {
   const empty: (SaveSlot | null)[] = Array.from({ length: SLOT_COUNT }, () => null);

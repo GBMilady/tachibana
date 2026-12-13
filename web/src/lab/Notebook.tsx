@@ -3,9 +3,10 @@
 // artifact output rendering, Run Cell / Run Above / Run Below / Run All, 128-op snippet drawer,
 // bi-directional DAG compilation, and 1-click handoff to Lab Result, 3D Observatory, & Schedules.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { openExplore } from "../actions/effects";
-import { call } from "../bus/client";
+import { call, cancel } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { CodeEditor } from "../components/ui/CodeEditor";
 import { OP } from "../gen/ids";
@@ -141,15 +142,21 @@ function MarkdownPreview({ text }: { text: string }) {
 export function Notebook({
   doc,
   onChangeDoc,
+  onMarkSaved,
+  onOpenInTab,
   onOpenGraph,
   onScheduleScript,
   onInspectResult,
+  tabBar,
 }: {
   doc: NotebookDoc;
   onChangeDoc: (next: NotebookDoc) => void;
+  onMarkSaved?: (saved: NotebookDoc) => void;
+  onOpenInTab?: (doc: NotebookDoc, markClean?: boolean) => void;
   onOpenGraph: (wf: WorkflowGraph) => void;
   onScheduleScript: (source: string, name: string) => void;
   onInspectResult?: (op: string, raw: unknown) => void;
+  tabBar?: ReactNode;
 }) {
   const describe = useStore(tables);
   const [library, setLibrary] = useState<NotebookSummary[]>([]);
@@ -159,10 +166,13 @@ export function Notebook({
   const [cellOut, setCellOut] = useState<Record<string, CellRunOut>>({});
   const [execCounter, setExecCounter] = useState(0);
   const [runningCell, setRunningCell] = useState<string | null>(null);
+  const [sliceProgress, setSliceProgress] = useState<{ done: number; total: number } | null>(null);
   const [activeCellId, setActiveCellId] = useState<string | null>(doc.cells[0]?.id ?? null);
   const [editingMd, setEditingMd] = useState<Record<string, boolean>>({});
   const [sideTab, setSideTab] = useState<SideTab>("scope");
   const [opQuery, setOpQuery] = useState("");
+  const stopSliceRef = useRef(false);
+  const activeCallIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     void refreshLibrary();
@@ -191,7 +201,8 @@ export function Notebook({
     if (!id) return;
     try {
       const res = (await call(OP.notebook_load, { id })) as unknown as { notebook: NotebookDoc };
-      onChangeDoc(res.notebook);
+      if (onOpenInTab) onOpenInTab(res.notebook, true);
+      else onChangeDoc(res.notebook);
       setActiveCellId(res.notebook.cells[0]?.id ?? null);
       setCellOut({});
       status(`Loaded notebook ${res.notebook.name}`);
@@ -203,6 +214,7 @@ export function Notebook({
   async function saveNotebook(): Promise<void> {
     try {
       await call(OP.notebook_save, { notebook: doc as unknown as Record<string, unknown> });
+      if (onMarkSaved) onMarkSaved(doc);
       await refreshLibrary();
       status(`Saved notebook ${doc.id}`);
     } catch (e) {
@@ -210,13 +222,28 @@ export function Notebook({
     }
   }
 
+  function stopNotebookRun(): void {
+    stopSliceRef.current = true;
+    const cid = activeCallIdRef.current;
+    if (cid) {
+      void cancel(cid);
+    }
+    status("Stopping notebook execution…", "warn");
+  }
+
   async function runCell(cell: NotebookCell, reset = false, nextSeq?: number): Promise<boolean> {
     if (cell.kind !== "code") return true;
     const seq = nextSeq ?? execCounter + 1;
     setExecCounter(seq);
     setRunningCell(cell.id);
+    const cid = `nb-${Date.now().toString(36)}-${seq}`;
+    activeCallIdRef.current = cid;
     try {
-      const res = (await call(OP.script_run, { source: cell.source, kernel_id: kernelId, reset })) as unknown as {
+      const res = (await call(
+        OP.script_run,
+        { source: cell.source, kernel_id: kernelId, reset },
+        { callId: cid },
+      )) as unknown as {
         duration_ms: number;
         value: unknown;
         outputs: unknown[];
@@ -244,20 +271,28 @@ export function Notebook({
       status(`Cell [${seq}] error: ${errorText(e)}`, "error");
       return false;
     } finally {
+      activeCallIdRef.current = null;
       setRunningCell(null);
     }
   }
 
   async function runSlice(cells: NotebookCell[], resetFirst: boolean): Promise<void> {
+    const codeCells = cells.filter((c) => c.kind === "code");
+    stopSliceRef.current = false;
+    setSliceProgress({ done: 0, total: codeCells.length });
     let seq = execCounter;
     let first = resetFirst;
-    for (const cell of cells) {
-      if (cell.kind !== "code") continue;
+    let done = 0;
+    for (const cell of codeCells) {
+      if (stopSliceRef.current) break;
       seq += 1;
       const ok = await runCell(cell, first, seq);
       first = false;
-      if (!ok) break;
+      done += 1;
+      setSliceProgress({ done, total: codeCells.length });
+      if (!ok || stopSliceRef.current) break;
     }
+    setSliceProgress(null);
   }
 
   async function resetKernel(): Promise<void> {
@@ -353,6 +388,7 @@ export function Notebook({
   return (
     <div className="nb-shell">
       <div className="nb-main">
+        {tabBar}
         <div className="comp-toolbar">
           <select className="plat-select" value="" onChange={(e) => void loadNotebook(e.target.value)} aria-label="Load notebook">
             <option value="">Load notebook…</option>
@@ -369,9 +405,15 @@ export function Notebook({
             onChange={(e) => onChangeDoc({ ...doc, name: e.target.value })}
             aria-label="Notebook name"
           />
-          <button type="button" className="plat-btn primary" disabled={runningCell !== null} onClick={() => void runSlice(doc.cells, true)}>
-            ▸ Run All
-          </button>
+          {runningCell !== null ? (
+            <button type="button" className="plat-btn danger" onClick={stopNotebookRun}>
+              ■ Stop{sliceProgress ? ` (${sliceProgress.done}/${sliceProgress.total})` : ""}
+            </button>
+          ) : (
+            <button type="button" className="plat-btn primary" onClick={() => void runSlice(doc.cells, true)}>
+              ▸ Run All
+            </button>
+          )}
           <button type="button" className="plat-btn" onClick={() => addCell("code")}>+ Code</button>
           <button type="button" className="plat-btn" onClick={() => addCell("markdown")}>+ Markdown</button>
           <button type="button" className="plat-btn" onClick={() => setCellOut({})}>Clear Out</button>
