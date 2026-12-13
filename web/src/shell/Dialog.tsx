@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
+import * as RadixDialog from "@radix-ui/react-dialog";
 import { perform } from "../actions/effects";
 import { quit } from "../bus/client";
 import { errorText } from "../bus/errors";
@@ -65,9 +66,14 @@ function DialogBox({ spec }: { spec: DialogSpec }) {
   const [active, setActive] = useState(0);
   const choices: DialogChoice[] = [...(spec.choices ?? []), { key: "Esc", label: spec.cancel ?? "Close", run: () => spec.onCancel?.() }];
 
+  const focusInitial = () => {
+    const target = box.current?.querySelector<HTMLElement>("[data-autofocus], input, textarea") ?? box.current;
+    target?.focus();
+  };
+
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    (box.current?.querySelector<HTMLElement>("[data-autofocus], input, textarea") ?? box.current)?.focus();
+    focusInitial();
     return () => {
       // back to where the keyboard was, unless what closed the dialog moved it on purpose
       const now = document.activeElement;
@@ -101,9 +107,33 @@ function DialogBox({ spec }: { spec: DialogSpec }) {
   };
 
   return (
-    <>
+    <RadixDialog.Root
+      open
+      modal={false}
+      onOpenChange={(next) => {
+        if (!next) pick(choices.length - 1);
+      }}
+    >
       <div className="scrim" onClick={() => pick(choices.length - 1)} />
-      <div ref={box} className={spec.wide ? "dialog float wide" : "dialog float"} role="dialog" aria-modal="true" aria-label={spec.title} tabIndex={-1} onKeyDown={key}>
+      <RadixDialog.Content
+        ref={box}
+        className={spec.wide ? "dialog float wide" : "dialog float"}
+        aria-modal="true"
+        aria-label={spec.title}
+        tabIndex={-1}
+        onKeyDown={key}
+        onEscapeKeyDown={(e) => e.preventDefault()}
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          focusInitial();
+        }}
+        onCloseAutoFocus={(e) => e.preventDefault()}
+        onPointerDownOutside={(e) => e.preventDefault()}
+      >
+        <RadixDialog.Title className="sr-only">{spec.title}</RadixDialog.Title>
+        <RadixDialog.Description className="sr-only">
+          {spec.lead ?? spec.text ?? spec.title}
+        </RadixDialog.Description>
         <header>
           {spec.title}
           {spec.meta ? <span className="meta">{spec.meta}</span> : null}
@@ -121,7 +151,7 @@ function DialogBox({ spec }: { spec: DialogSpec }) {
             </button>
           ))}
         </div>
-      </div>
-    </>
+      </RadixDialog.Content>
+    </RadixDialog.Root>
   );
 }
