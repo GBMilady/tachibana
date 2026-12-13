@@ -20,6 +20,7 @@ import { readPalette, watchTheme } from "./palette";
 import type { ScenePalette } from "./palette";
 import { buildObservatoryScene, cameraForPreset } from "./scenes";
 import type { BuiltScene, PickMeta } from "./scenes";
+import { useCustomObservatoryScenes } from "./sceneRegistry";
 import { explore, patchExplore, queryTokenNeighbors, resolveCompareRef, triggerCameraPreset } from "./store";
 import type { CameraPreset, ExploreMode } from "./types";
 
@@ -49,6 +50,8 @@ function createWebGL(canvas: HTMLCanvasElement): THREE.WebGLRenderer | null {
 
 export function Viewport3D() {
   const s = useStore(explore);
+  const customScenes = useCustomObservatoryScenes();
+  const allModes = [...MODES, ...customScenes.map((cs) => ({ id: cs.id as ExploreMode, key: cs.key, label: cs.label }))];
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [noWebGL, setNoWebGL] = useState(false);
@@ -560,7 +563,7 @@ export function Viewport3D() {
       {/* Top HUD Bar: 6 Visualization Modes + 3rd-Person Chase + Camera Presets + Bloom */}
       <div className="x3d-hud-top">
         <div className="x3d-modes" role="tablist" aria-label="3D visualization mode">
-          {MODES.map((m) => (
+          {allModes.map((m) => (
             <TextButton
               key={m.id}
               className="x3d-mode-btn"

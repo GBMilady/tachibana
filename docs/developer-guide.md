@@ -307,6 +307,17 @@ The page is a client of the bus with no model logic of its own.
   - **Radix UI (`CommandPalette.tsx`, `ThemeDropdown.tsx`):** Accessible Dialog,
     DropdownMenu, and Tooltip primitives styled purely with Tachibana's 18-theme CSS
     variables.
+- **Superlab Extension SDK (`web/src/sdk/index.ts`):**
+  - `registerWorkbenchView(entry)`: registers a runtime workspace view (with optional
+    React `component`) that automatically joins the Studio App Rail, Classic tabs,
+    `⌘K` Command Palette, and `#/<id>` deep-link router under pane `ErrorBoundary`.
+  - `registerResultRenderer(entry)`: registers custom Lab result or section renderers
+    matched by `sectionKind`, `schema` prefix, or `op` name.
+  - `registerObservatoryScene(entry)`: registers custom Three.js 3D Observatory scene
+    builders that automatically appear in the Observatory HUD mode selector.
+  - `targetProfileOf(model)` / `activeModelId()`: hardware-agnostic helpers backed by
+    each model's `target_profile` (`target_label`, `host_label`, `memory_unit`,
+    `est_tok_s`, `memory_mb`, `quant_scheme`) emitted by `models` and `model_info`.
 - **Lazy workbench engines:**
   - `CodeEditor.tsx` / `CodeMirrorEditor.tsx` — lazy-loaded CodeMirror 6 IDE editor
     (`codemirror` chunk) using per-request CSP style nonces (`web/src/bus/csp.ts`),

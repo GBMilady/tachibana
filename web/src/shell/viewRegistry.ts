@@ -2,6 +2,8 @@
 // core and platform workspaces, plus runtime `registerWorkbenchView(...)` extensibility
 // for future Superlab plugins without editing shell switch chains.
 
+import { useSyncExternalStore } from "react";
+import type { ComponentType } from "react";
 import { VIEW } from "../gen/ids";
 import type { Ui, WebTab } from "../store/store";
 
@@ -18,6 +20,8 @@ export interface WorkbenchViewEntry {
   tipBody: string;
   defaultInfo: string;
   hints?: [string, string][];
+  /** Optional React view component for runtime-registered plugin workspaces. */
+  component?: ComponentType;
 }
 
 const BUILTIN_VIEWS: WorkbenchViewEntry[] = [
@@ -181,13 +185,23 @@ const BUILTIN_VIEWS: WorkbenchViewEntry[] = [
   },
 ];
 
+const BUILTIN_IDS = new Set(BUILTIN_VIEWS.map((v) => v.id));
 const registry = new Map<string, WorkbenchViewEntry>(BUILTIN_VIEWS.map((v) => [v.id, v]));
+const viewListeners = new Set<() => void>();
+let viewSnapshot: WorkbenchViewEntry[] = [...registry.values()];
+
+function emitViews(): void {
+  viewSnapshot = [...registry.values()];
+  for (const fn of viewListeners) fn();
+}
 
 /** Register a custom workbench view at runtime; returns an unregister callback. */
 export function registerWorkbenchView(entry: WorkbenchViewEntry): () => void {
   registry.set(entry.id, entry);
+  emitViews();
   return () => {
     registry.delete(entry.id);
+    emitViews();
   };
 }
 
@@ -195,9 +209,26 @@ export function getWorkbenchView(id: string): WorkbenchViewEntry | undefined {
   return registry.get(id);
 }
 
+export function listWorkbenchViews(): WorkbenchViewEntry[] {
+  return viewSnapshot;
+}
+
 export function listWebViews(group?: WorkbenchGroup): WorkbenchViewEntry[] {
-  const all = [...registry.values()].filter((v) => v.kind === "web");
+  const all = viewSnapshot.filter((v) => v.kind === "web");
   return group ? all.filter((v) => v.group === group) : all;
+}
+
+export function listCustomWebViews(): WorkbenchViewEntry[] {
+  return viewSnapshot.filter((v) => v.kind === "web" && !BUILTIN_IDS.has(v.id));
+}
+
+function subscribeViews(listener: () => void): () => void {
+  viewListeners.add(listener);
+  return () => void viewListeners.delete(listener);
+}
+
+export function useWorkbenchViews(): WorkbenchViewEntry[] {
+  return useSyncExternalStore(subscribeViews, listWorkbenchViews, listWorkbenchViews);
 }
 
 export function isWebRoute(route: string): route is WebTab {

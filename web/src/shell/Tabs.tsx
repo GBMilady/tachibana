@@ -13,11 +13,12 @@ import { ui, useStore, viewShells } from "../store/store";
 import type { WebTab } from "../store/store";
 import { actionOf } from "../store/tables";
 import type { Sources } from "./readout";
-import { activeWebTabOf, listWebViews } from "./viewRegistry";
+import { activeWebTabOf, listWebViews, useWorkbenchViews } from "./viewRegistry";
 
 export function Tabs({ sources }: { sources: Sources }) {
   const shells = useStore(viewShells);
   const webTab = useStore(ui, activeWebTabOf);
+  useWorkbenchViews();
   const auth = useStore(authState);
   const { describe, view } = sources;
   const guard = actionOf(describe, ACTION.tools_memory_guard, view);
