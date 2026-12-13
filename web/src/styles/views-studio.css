@@ -790,3 +790,195 @@
     display: none;
   }
 }
+
+
+/* ---- Radix UI Dialog / DropdownMenu / Tooltip & TanStack DataTable ---- */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.cmdk-portal-card {
+  position: fixed;
+  top: 11vh;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 61;
+  width: min(620px, calc(100vw - 32px));
+}
+
+.cmdk-portal-card:focus {
+  outline: none;
+}
+
+.rx-menu {
+  z-index: 70;
+  min-width: 196px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: var(--card-r, 6px);
+  border: 1px solid var(--rule);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: 0 12px 32px var(--float-shadow);
+}
+
+.rx-menu-label {
+  padding: 5px 8px 3px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.rx-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: var(--ctl-r, 4px);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+}
+
+.rx-menu-item[data-highlighted],
+.rx-menu-item:hover {
+  background: var(--sel);
+  color: var(--text);
+}
+
+.rx-menu-item.active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.rx-menu-check {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+}
+
+.rx-menu-sep {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--rule);
+}
+
+.rx-tooltip {
+  z-index: 80;
+  padding: 4px 8px;
+  border-radius: var(--ctl-r, 4px);
+  border: 1px solid var(--rule);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.3;
+  box-shadow: 0 6px 18px var(--float-shadow);
+  pointer-events: none;
+}
+
+.rx-tooltip-arrow {
+  fill: var(--raised);
+}
+
+/* ---- TanStack Table + Virtualized DataTable ---- */
+
+.dt-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dt-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dt-search {
+  flex: 1 1 220px;
+  max-width: 380px;
+}
+
+.dt-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r, 4px);
+}
+
+.dt-scroll.dt-virtual {
+  max-height: var(--dt-max-h, 360px);
+  overflow-y: auto;
+}
+
+.dt-table {
+  margin: 0;
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.dt-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--raised);
+  border-bottom: 1px solid var(--rule);
+  user-select: none;
+}
+
+.dt-sortable {
+  cursor: pointer;
+}
+
+.dt-sortable:hover {
+  color: var(--text);
+}
+
+.dt-th-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dt-sort-ind {
+  font-size: 10px;
+  color: var(--faint);
+  opacity: 0.55;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.dt-sortable:hover .dt-sort-ind,
+.dt-sort-ind.active {
+  opacity: 1;
+  color: var(--accent);
+}
+
+.dt-spacer td {
+  height: var(--dt-pad-h, 0px);
+  padding: 0;
+  border: 0;
+}
+
+.dt-empty {
+  text-align: center;
+  color: var(--muted);
+  padding: 16px 8px;
+}

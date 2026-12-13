@@ -1,8 +1,10 @@
 // Cron, Interval, and One-Shot Timer Scheduler panel for Lab Workflows & TachibanaScripts.
 
 import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
+import { QKEY } from "../bus/query";
 import { CodeEditor } from "../components/ui/CodeEditor";
 import { OP } from "../gen/ids";
 import { status } from "../store/store";
@@ -36,7 +38,7 @@ export function SchedulesPanel({
   draft: ScheduleDraft | null;
   onClearDraft: () => void;
 }) {
-  const [items, setItems] = useState<ScheduleItem[]>([]);
+  const qc = useQueryClient();
   const [name, setName] = useState(draft?.name ?? "Scheduled Lab Run");
   const [triggerMode, setTriggerMode] = useState<"every_s" | "delay_s" | "cron">("every_s");
   const [everyS, setEveryS] = useState("300");
@@ -55,21 +57,22 @@ export function SchedulesPanel({
     }
   }, [draft]);
 
-  useEffect(() => {
-    void refresh();
-  }, []);
+  const schedulesQ = useQuery({
+    queryKey: QKEY.schedules,
+    queryFn: async () => {
+      const res = (await call(OP.schedule_list, {})) as { schedules?: ScheduleItem[] };
+      return res.schedules ?? [];
+    },
+  });
+
+  const items = schedulesQ.data ?? [];
 
   async function refresh(): Promise<void> {
-    try {
-      const res = (await call(OP.schedule_list, {})) as { schedules?: ScheduleItem[] };
-      setItems(res.schedules ?? []);
-    } catch (e) {
-      status(`Schedules load failed: ${errorText(e)}`, "error");
-    }
+    await qc.invalidateQueries({ queryKey: QKEY.schedules });
   }
 
-  async function createSchedule(): Promise<void> {
-    try {
+  const createMut = useMutation({
+    mutationFn: async () => {
       const target =
         kind === "workflow"
           ? draft?.workflow
@@ -81,22 +84,33 @@ export function SchedulesPanel({
       else if (triggerMode === "delay_s") args.delay_s = Math.max(1, Number(delayS) || 30);
       else args.cron = cronExpr.trim();
       await call(OP.schedule_create, args as never);
+    },
+    onSuccess: () => {
       onClearDraft();
-      await refresh();
+      void qc.invalidateQueries({ queryKey: QKEY.schedules });
       status(`Created schedule "${name}"`);
-    } catch (e) {
-      status(`Create schedule failed: ${errorText(e)}`, "error");
-    }
+    },
+    onError: (e) => status(`Create schedule failed: ${errorText(e)}`, "error"),
+  });
+
+  const actMut = useMutation({
+    mutationFn: async ({ id, action }: { id: string; action: "enable" | "disable" | "run_now" | "delete" }) => {
+      await call(OP.schedule_control, { id, action });
+      return { id, action };
+    },
+    onSuccess: ({ id, action }) => {
+      void qc.invalidateQueries({ queryKey: QKEY.schedules });
+      status(`Schedule ${id}: ${action}`);
+    },
+    onError: (e, varsIn) => status(`Schedule ${varsIn.action} failed: ${errorText(e)}`, "error"),
+  });
+
+  async function createSchedule(): Promise<void> {
+    createMut.mutate();
   }
 
   async function act(id: string, action: "enable" | "disable" | "run_now" | "delete"): Promise<void> {
-    try {
-      await call(OP.schedule_control, { id, action });
-      await refresh();
-      status(`Schedule ${id}: ${action}`);
-    } catch (e) {
-      status(`Schedule ${action} failed: ${errorText(e)}`, "error");
-    }
+    actMut.mutate({ id, action });
   }
 
   return (

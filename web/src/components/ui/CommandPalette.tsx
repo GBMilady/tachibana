@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { Box, Cpu, FlaskConical, LayoutDashboard, Palette, Search, Terminal, Compass } from "lucide-react";
 import { openExplore, openWebTab, setView } from "../../actions/effects";
 import { call } from "../../bus/client";
@@ -273,75 +274,86 @@ export function CommandPalette() {
   };
 
   return (
-    <div
-      className="cmdk-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Command palette"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) closeCommand();
+    <Dialog.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) closeCommand();
       }}
     >
-      <div className="cmdk-card">
-        <div className="cmdk-search">
-          <Search size={15} className="cmdk-search-icon" aria-hidden="true" />
-          <input
-            ref={inputRef}
-            type="text"
-            className="cmdk-input"
-            placeholder="Jump to view, model, 128 Lab ops, 3D mode, layout, or theme…"
-            aria-label="Command search"
-            value={query}
-            onChange={(e) => {
-              setCommandQuery(e.target.value);
-              setCursor(0);
-            }}
-            onKeyDown={onKeyDown}
-          />
-          <kbd className="cmdk-esc">Esc</kbd>
-        </div>
+      <Dialog.Portal>
+        <Dialog.Overlay className="cmdk-backdrop" />
+        <Dialog.Content
+          className="cmdk-card cmdk-portal-card"
+          aria-label="Command palette"
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            inputRef.current?.focus();
+          }}
+        >
+          <Dialog.Title className="sr-only">Command Palette</Dialog.Title>
+          <Dialog.Description className="sr-only">
+            Search views, models, 128 Lab operations, 3D Observatory modes, layouts, and themes.
+          </Dialog.Description>
+          <div className="cmdk-search">
+            <Search size={15} className="cmdk-search-icon" aria-hidden="true" />
+            <input
+              ref={inputRef}
+              type="text"
+              className="cmdk-input"
+              placeholder="Jump to view, model, 128 Lab ops, 3D mode, layout, or theme…"
+              aria-label="Command search"
+              value={query}
+              onChange={(e) => {
+                setCommandQuery(e.target.value);
+                setCursor(0);
+              }}
+              onKeyDown={onKeyDown}
+            />
+            <kbd className="cmdk-esc">Esc</kbd>
+          </div>
 
-        <div className="cmdk-list" role="listbox" aria-label="Commands">
-          {filtered.length === 0 ? (
-            <div className="cmdk-empty">No matching views, models, ops, or themes.</div>
-          ) : (
-            filtered.map((item, idx) => (
-              <button
-                key={item.id}
-                type="button"
-                role="option"
-                aria-selected={idx === safeCursor}
-                className={`cmdk-item ${idx === safeCursor ? "active" : ""}`}
-                onMouseEnter={() => setCursor(idx)}
-                onClick={() => execute(item)}
-              >
-                <span className="cmdk-item-icon" aria-hidden="true">
-                  {item.id.startsWith("theme:") ? <Palette size={14} /> : iconFor(item.group)}
-                </span>
-                <span className="cmdk-item-text">
-                  <span className="cmdk-item-title">{item.title}</span>
-                  <span className="cmdk-item-sub">{item.subtitle}</span>
-                </span>
-                {item.badge ? <span className="cmdk-item-badge mono">{item.badge}</span> : null}
-              </button>
-            ))
-          )}
-        </div>
+          <div className="cmdk-list" role="listbox" aria-label="Commands">
+            {filtered.length === 0 ? (
+              <div className="cmdk-empty">No matching views, models, ops, or themes.</div>
+            ) : (
+              filtered.map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === safeCursor}
+                  className={`cmdk-item ${idx === safeCursor ? "active" : ""}`}
+                  onMouseEnter={() => setCursor(idx)}
+                  onClick={() => execute(item)}
+                >
+                  <span className="cmdk-item-icon" aria-hidden="true">
+                    {item.id.startsWith("theme:") ? <Palette size={14} /> : iconFor(item.group)}
+                  </span>
+                  <span className="cmdk-item-text">
+                    <span className="cmdk-item-title">{item.title}</span>
+                    <span className="cmdk-item-sub">{item.subtitle}</span>
+                  </span>
+                  {item.badge ? <span className="cmdk-item-badge mono">{item.badge}</span> : null}
+                </button>
+              ))
+            )}
+          </div>
 
-        <div className="cmdk-foot">
-          <span>
-            <kbd>↑↓</kbd> navigate
-          </span>
-          <span>
-            <kbd>Enter</kbd> run
-          </span>
-          <span>
-            <kbd>⌘K</kbd> toggle
-          </span>
-          <span className="spacer" />
-          <span className="muted mono">{filtered.length} shown · {allItems.length} total</span>
-        </div>
-      </div>
-    </div>
+          <div className="cmdk-foot">
+            <span>
+              <kbd>↑↓</kbd> navigate
+            </span>
+            <span>
+              <kbd>Enter</kbd> run
+            </span>
+            <span>
+              <kbd>⌘K</kbd> toggle
+            </span>
+            <span className="spacer" />
+            <span className="muted mono">{filtered.length} shown · {allItems.length} total</span>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

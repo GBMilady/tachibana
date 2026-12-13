@@ -4,10 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CompletionContext } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
 import describeJson from "../../fixtures/describe.json";
+import { OP } from "../../gen/ids";
+import { buildShareableUrl, formatDeepLink, parseDeepLink } from "../../shell/router";
 import { tables } from "../../store/tables";
 import type { Describe } from "../../types/common";
 import { CodeEditor, FallbackCodeEditor } from "./CodeEditor";
 import CodeMirrorEditor, { tachibanaCompletions } from "./CodeMirrorEditor";
+import { DataTable } from "./DataTable";
+import type { DataTableColumn } from "./DataTable";
 import { HorizontalBarChart, LineChart } from "./MetricChart";
 import { ScrollCue } from "./ScrollCue";
 
@@ -117,5 +121,57 @@ describe("CodeEditor & MetricChart workbench primitives", () => {
     expect(wrap?.getAttribute("data-can-left")).toBe("false");
     expect(wrap?.getAttribute("data-can-right")).toBe("false");
     expect(screen.getByRole("toolbar", { name: "Sample strip" })).toBeTruthy();
+  });
+
+  it("DataTable sorts and filters rows using TanStack Table", async () => {
+    const user = userEvent.setup();
+    interface Row { id: string; op: string; ms: number }
+    const rows: Row[] = [
+      { id: "1", op: OP.tokenize, ms: 42 },
+      { id: "2", op: OP.score, ms: 12 },
+      { id: "3", op: OP.trace_flow, ms: 99 },
+    ];
+    const cols: DataTableColumn<Row>[] = [
+      { accessorKey: "op", header: "Op" },
+      { accessorKey: "ms", header: "Latency" },
+    ];
+    render(
+      <DataTable
+        data={rows}
+        columns={cols}
+        searchPlaceholder="Filter ops…"
+        ariaLabel="Ops table"
+        getRowId={(r) => r.id}
+      />,
+    );
+
+    expect(screen.getByText("3 rows")).toBeTruthy();
+    // Numeric columns default to descending on first click, ascending on second click
+    await user.click(screen.getByText("Latency"));
+    expect(Array.from(document.querySelectorAll("tbody tr td:first-child")).map((td) => td.textContent)).toEqual([
+      OP.trace_flow,
+      OP.tokenize,
+      OP.score,
+    ]);
+    await user.click(screen.getByText("Latency"));
+    expect(Array.from(document.querySelectorAll("tbody tr td:first-child")).map((td) => td.textContent)).toEqual([
+      OP.score,
+      OP.tokenize,
+      OP.trace_flow,
+    ]);
+
+    const search = screen.getByRole("searchbox", { name: "Filter ops…" });
+    await user.type(search, "trace");
+    expect(screen.getByText("1 / 3 rows")).toBeTruthy();
+  });
+
+  it("parses and formats TanStack Router hash deep-links cleanly", () => {
+    const parsed = parseDeepLink(`#/lab?tab=compositor&op=${OP.trace_flow}`);
+    expect(parsed.route).toBe("lab");
+    expect(parsed.params).toEqual({ tab: "compositor", op: OP.trace_flow });
+
+    expect(formatDeepLink("explore", { model: "tiny-dense", mode: "neurons" })).toBe("#/explore?model=tiny-dense&mode=neurons");
+    expect(formatDeepLink("playground", { tab: undefined })).toBe("#/playground");
+    expect(buildShareableUrl("security", { denied: "1" })).toContain("#/security?denied=1");
   });
 });
