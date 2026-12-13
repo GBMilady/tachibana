@@ -100,7 +100,7 @@ export interface LabRequest {
   n: number;
 }
 
-export type WebTab = "explore" | "cluster" | "harness" | "security";
+export type WebTab = "explore" | "artifacts" | "cluster" | "harness" | "security";
 
 export interface WebTabRunner {
   running: boolean;

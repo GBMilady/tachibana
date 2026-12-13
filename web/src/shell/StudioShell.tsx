@@ -7,6 +7,7 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import {
+  Archive,
   BarChart3,
   Bot,
   Box,
@@ -203,6 +204,27 @@ export function StudioShell({
                   <span className="digit">7</span>
                 </span>
                 <span className="info">3D latent &amp; surgery</span>
+              </span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            className={`rail-item ${webTab === "artifacts" ? "active" : ""}`}
+            aria-pressed={webTab === "artifacts"}
+            data-tip={tip.text("Artifacts & Lineage", "Unified hub across tachibana://artifact/*, workflows, playbooks, and Observatory save slots.")}
+            title={railCollapsed ? "Artifacts & Lineage" : undefined}
+            onClick={() => openWebTab("artifacts")}
+          >
+            <span className="rail-icon" aria-hidden="true">
+              <Archive size={15} />
+            </span>
+            {!railCollapsed ? (
+              <span className="rail-copy">
+                <span className="rail-row">
+                  <span className="name">Artifacts</span>
+                  <span className="digit">A</span>
+                </span>
+                <span className="info">lineage &amp; diff</span>
               </span>
             ) : null}
           </button>

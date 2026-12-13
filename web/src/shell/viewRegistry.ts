@@ -73,7 +73,7 @@ const BUILTIN_VIEWS: WorkbenchViewEntry[] = [
     group: "research",
     kind: "core",
     tipTitle: "Lab",
-    tipBody: "128 typed operations, React Flow DAG compositor, CodeMirror 6 notebook and timers (5).",
+    tipBody: "129 typed operations, React Flow DAG compositor, CodeMirror 6 notebook and timers (5).",
     defaultInfo: "",
   },
   {
@@ -96,6 +96,24 @@ const BUILTIN_VIEWS: WorkbenchViewEntry[] = [
       ["G", "ghost"],
       ["O", "orbit"],
       ["0", "reset cam"],
+    ],
+  },
+  {
+    id: "artifacts",
+    title: "Artifacts & Lineage",
+    shortName: "Artifacts",
+    key: "A",
+    group: "research",
+    kind: "web",
+    tipTitle: "Artifacts & Lineage",
+    tipBody: "Unified experiment lineage hub over tachibana://artifact/*, Harness playbooks, workflows, and Observatory save slots.",
+    defaultInfo: "lineage & diff",
+    hints: [
+      ["⌘K", "jump"],
+      ["5", "lab"],
+      ["7", "observatory"],
+      ["9", "harness"],
+      ["F1", "menus"],
     ],
   },
   {
