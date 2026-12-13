@@ -7,7 +7,7 @@
 // conversation owns its own: a change of one is sent to the conversation too.
 
 import { useEffect, useRef, useState } from "react";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent } from "react";
 import { ledgerOf, perform, runStop } from "../actions/effects";
 import { focusPane } from "../actions/focus";
 import { bindingOf, keyOf, platform } from "../actions/keys";
@@ -25,10 +25,11 @@ import { openFlagDialog } from "../dialogs/Flag";
 import { askMemoryGuard, refusalItems, refusalOf } from "../dialogs/MemoryGuard";
 import { openTokenPalette } from "../dialogs/TokenPalette";
 import { ACTION, GUARD_DIALOG, LOCAL, OP, PANE, SETTING, VALUE, VIEW } from "../gen/ids";
+import { TranscriptPane } from "./chat/TranscriptPane";
 import type { ActionId, SettingKey } from "../gen/ids";
 import type { OpArgs, OpName } from "../gen/ops";
-import { FlagButtons, RunSettings } from "../panels/Inspector";
-import { chat, edit, followChat, includeLog, message, openChat, reload, resetChat, send, setMessage, shownTurns, stopReply } from "../store/chat";
+import { RunSettings } from "../panels/Inspector";
+import { chat, edit, followChat, includeLog, message, openChat, reload, resetChat, send, setMessage, stopReply } from "../store/chat";
 import type { ChatMirror } from "../store/chat";
 import { currentModel, highlight, models, runnable } from "../store/models";
 import { bytes } from "../store/resources";
@@ -828,122 +829,6 @@ registerView(VIEW.chat, {
 
 // ---- the panes ---------------------------------------------------------------------------------------
 
-function Reply({ text, mood, raw, streaming }: { text: string; mood: string; raw: boolean; streaming: boolean }) {
-  return (
-    <span className="said">
-      {!raw && mood ? <span className="special">[{mood}] </span> : null}
-      {text}
-      {streaming ? <span className="cursor" /> : null}
-    </span>
-  );
-}
-
-function Transcript({ m, raw }: { m: ChatMirror; raw: boolean }) {
-  const box = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
-  const turns = shownTurns(m);
-  const flags = m.state?.panel?.flags ?? [];
-  const replaced = m.state?.panel?.replaced;
-  const reply = m.reply;
-  const size = turns.length + (reply ? reply.raw.length : 0);
-  useEffect(() => {
-    const el = box.current;
-    if (el && follow.current) el.scrollTop = el.scrollHeight;
-  }, [size, m.running]);
-  return (
-    <div
-      ref={box}
-      className="scroll"
-      onScroll={() => {
-        const el = box.current;
-        if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-      }}
-    >
-      <div className="transcript" aria-live="off">
-        {turns.length === 0 ? <p className="placeholder muted">{m.phase === "opening" ? "Opening the conversation." : m.phase === "failed" ? `No conversation is open: ${m.error}` : "Type a message and press Send."}</p> : null}
-        {turns.map((t) => {
-          const mark = flags.find((f) => f.turn === t.place)?.label ?? "";
-          const stats = t.turn?.stats;
-          let under: ReactNode;
-          if (t.open) {
-            const prime = reply?.prime;
-            under = prime ? (
-              <span>
-                priming <b>{prime.done}</b> of <b>{prime.total}</b>, <b>{prime.reused}</b> reused
-              </span>
-            ) : (
-              <>
-                <span>
-                  <b>{reply?.tokens ?? 0}</b> tokens
-                </span>
-                {reply && reply.macTps !== null ? (
-                  <span>
-                    <b>{reply.macTps.toFixed(0)}</b> tok/s
-                  </span>
-                ) : null}
-                {m.state?.panel?.reply && m.state.panel.reply.queued > 0 ? (
-                  <span>
-                    <b>{m.state.panel.reply.queued}</b> queued
-                  </span>
-                ) : null}
-              </>
-            );
-          } else if (t.turn?.notice) under = <span className="warn">{t.turn.notice}</span>;
-          else {
-            under = (
-              <>
-                <FlagButtons small flagged={mark === "pair" ? "bad" : mark} onFlag={(label) => flagTurn(t.place, label)} />
-                {mark === "pair" ? <span>pair recorded</span> : null}
-                {t.turn?.scripted ? (
-                  <span>scripted reply</span>
-                ) : (
-                  <>
-                    <span>
-                      <b>{stats?.generated ?? 0}</b> tokens
-                    </span>
-                    {typeof stats?.gen_tps === "number" && stats.gen_tps > 0 ? (
-                      <span>
-                        <b>{stats.gen_tps.toFixed(0)}</b> tok/s
-                      </span>
-                    ) : null}
-                    {typeof stats?.seed === "number" ? (
-                      <span>
-                        seed <b>{stats.seed}</b>
-                      </span>
-                    ) : null}
-                    <span>{t.turn?.stop ?? ""}</span>
-                  </>
-                )}
-              </>
-            );
-          }
-          return (
-            <div key={t.place} className="turn">
-              <div className="said-row">
-                <span className="muted">you ▸</span>
-                <span className="said">{t.user}</span>
-              </div>
-              <div className="said-row">
-                <span className="muted">model ▸</span>
-                <Reply text={raw ? t.raw : t.visible} mood={t.mood} raw={raw} streaming={t.open} />
-              </div>
-              <div className="under">{under}</div>
-            </div>
-          );
-        })}
-        {replaced && !m.running ? (
-          <div className="under offer">
-            <TextButton className="small" tip={tip.action(ACTION.flags_pair)} onPress={recordPair}>
-              record the pair
-            </TextButton>
-            <span>the reply that was replaced and yours, as a correction</span>
-          </div>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
 function RowEditor({ row }: { row: StateRow }) {
   const [text, setText] = useState(row.edit?.value ?? "");
   const key = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -1161,7 +1046,7 @@ export function Chat() {
               </>
             }
           />
-          <Transcript m={m} raw={raw} />
+          <TranscriptPane m={m} raw={raw} onFlagTurn={flagTurn} onRecordPair={recordPair} />
         </Pane>
         <section
           className="pane"
