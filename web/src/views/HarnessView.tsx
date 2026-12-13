@@ -1,9 +1,14 @@
 // 9 Harness: Autonomous Agent Research Playbooks, Human-in-the-Loop Approval Gates,
-// Structured Artifact Registry (`tachibana://artifact/<id>`), and Remote MCP Config Snippets.
+// Structured Artifact Registry (`tachibana://artifact/<id>` via TanStack Query + DataTable),
+// and Remote MCP Config Snippets.
 
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
+import { QKEY } from "../bus/query";
+import { DataTable } from "../components/ui/DataTable";
+import type { DataTableColumn } from "../components/ui/DataTable";
 import { OP } from "../gen/ids";
 import { models } from "../store/models";
 import { status, useStore } from "../store/store";
@@ -42,9 +47,8 @@ interface ArtifactMeta {
 }
 
 export function HarnessView() {
+  const qc = useQueryClient();
   const modelList = useStore(models, (m) => m.list);
-  const [runs, setRuns] = useState<HarnessRun[]>([]);
-  const [artifacts, setArtifacts] = useState<ArtifactMeta[]>([]);
   const [selectedArt, setSelectedArt] = useState<unknown>(null);
 
   // Launch form
@@ -53,28 +57,30 @@ export function HarnessView() {
   const [prompt, setPrompt] = useState("Map the residual-stream circuit for the attention layers.");
   const [policy, setPolicy] = useState<"auto" | "gate_destructive" | "gate_each">("gate_destructive");
   const [maxCalls, setMaxCalls] = useState("20");
-  const [launching, setLaunching] = useState(false);
 
-  useEffect(() => {
-    void refresh();
-  }, []);
+  const runsQ = useQuery({
+    queryKey: QKEY.harnessRuns,
+    queryFn: async () => {
+      const hr = (await call(OP.harness_list, {})) as { runs?: HarnessRun[] };
+      return hr.runs ?? [];
+    },
+  });
 
-  async function refresh(): Promise<void> {
-    try {
-      const [hr, ar] = await Promise.all([
-        call(OP.harness_list, {}) as Promise<{ runs?: HarnessRun[] }>,
-        call(OP.artifacts_list, { limit: 40 }) as Promise<{ artifacts?: ArtifactMeta[] }>,
-      ]);
-      setRuns(hr.runs ?? []);
-      setArtifacts(ar.artifacts ?? []);
-    } catch (e) {
-      status(`Harness load failed: ${errorText(e)}`, "error");
-    }
-  }
+  const artifactsQ = useQuery({
+    queryKey: QKEY.artifacts,
+    queryFn: async () => {
+      const ar = (await call(OP.artifacts_list, { limit: 100 })) as { artifacts?: ArtifactMeta[] };
+      return ar.artifacts ?? [];
+    },
+  });
 
-  async function launch(): Promise<void> {
-    setLaunching(true);
-    try {
+  const refreshAll = () => {
+    void qc.invalidateQueries({ queryKey: QKEY.harnessRuns });
+    void qc.invalidateQueries({ queryKey: QKEY.artifacts });
+  };
+
+  const launchMut = useMutation({
+    mutationFn: async () => {
       await call(OP.harness_run, {
         template,
         model: model || undefined,
@@ -83,33 +89,56 @@ export function HarnessView() {
         budget: { max_calls: Math.max(1, Number(maxCalls) || 20) },
         wait_ms: 1500,
       });
-      await refresh();
+    },
+    onSuccess: () => {
+      refreshAll();
       status(`Launched playbook: ${template}`);
-    } catch (e) {
-      status(`Launch failed: ${errorText(e)}`, "error");
-    } finally {
-      setLaunching(false);
-    }
-  }
+    },
+    onError: (e) => status(`Launch failed: ${errorText(e)}`, "error"),
+  });
 
-  async function control(runId: string, action: "approve" | "reject" | "pause" | "resume" | "cancel"): Promise<void> {
-    try {
+  const controlMut = useMutation({
+    mutationFn: async ({ runId, action }: { runId: string; action: "approve" | "reject" | "pause" | "resume" | "cancel" }) => {
       await call(OP.harness_control, { run_id: runId, action });
-      await refresh();
+      return { runId, action };
+    },
+    onSuccess: ({ runId, action }) => {
+      refreshAll();
       status(`Harness ${runId}: ${action}`);
-    } catch (e) {
-      status(`Control failed: ${errorText(e)}`, "error");
-    }
-  }
+    },
+    onError: (e) => status(`Control failed: ${errorText(e)}`, "error"),
+  });
 
-  async function inspectArtifact(uri: string): Promise<void> {
-    try {
+  const inspectMut = useMutation({
+    mutationFn: async (uri: string) => {
       const res = (await call(OP.artifact_read, { id: uri })) as unknown as { artifact: unknown };
-      setSelectedArt(res.artifact);
-    } catch (e) {
-      status(`Artifact read failed: ${errorText(e)}`, "error");
-    }
-  }
+      return res.artifact;
+    },
+    onSuccess: (art) => setSelectedArt(art),
+    onError: (e) => status(`Artifact read failed: ${errorText(e)}`, "error"),
+  });
+
+  const runs = runsQ.data ?? [];
+  const artifacts = artifactsQ.data ?? [];
+
+  const artifactColumns = useMemo<DataTableColumn<ArtifactMeta>[]>(
+    () => [
+      { accessorKey: "uri", header: "URI" },
+      { accessorKey: "op", header: "Op" },
+      { accessorKey: "kind", header: "Kind" },
+      {
+        id: "action",
+        header: "Action",
+        enableSorting: false,
+        cell: ({ row }) => (
+          <button type="button" className="plat-btn" onClick={() => inspectMut.mutate(row.original.uri)}>
+            Inspect
+          </button>
+        ),
+      },
+    ],
+    [inspectMut],
+  );
 
   const origin = typeof location !== "undefined" ? location.origin : "https://your-tachibana-host:7164";
   const mcpHttpSnippet = JSON.stringify(
@@ -147,7 +176,9 @@ export function HarnessView() {
             Run research playbooks with budgets and approval gates, inspect their artifacts, and connect external agents over <code>/mcp</code>.
           </div>
         </div>
-        <button type="button" className="plat-btn" onClick={() => void refresh()}>Refresh</button>
+        <button type="button" className="plat-btn" onClick={refreshAll}>
+          {runsQ.isFetching || artifactsQ.isFetching ? "Refreshing…" : "Refresh"}
+        </button>
       </div>
 
       <div className="plat-card">
@@ -177,8 +208,8 @@ export function HarnessView() {
             <span>Call Budget</span>
             <input className="plat-input" type="number" min={1} value={maxCalls} onChange={(e) => setMaxCalls(e.target.value)} />
           </label>
-          <button type="button" className="plat-btn primary" disabled={launching} onClick={() => void launch()}>
-            {launching ? "Starting…" : "▸ Launch Playbook"}
+          <button type="button" className="plat-btn primary" disabled={launchMut.isPending} onClick={() => launchMut.mutate()}>
+            {launchMut.isPending ? "Starting…" : "▸ Launch Playbook"}
           </button>
         </div>
         <label className="login-field">
@@ -208,17 +239,17 @@ export function HarnessView() {
                       <strong>Approval Gate:</strong> step <code>{r.pending_approval.step_id}</code> (<code>{r.pending_approval.op}</code> on {r.pending_approval.node}) — {r.pending_approval.reason}
                     </div>
                     <div className="plat-actions">
-                      <button type="button" className="plat-btn good" onClick={() => void control(r.run_id, "approve")}>Approve Step</button>
-                      <button type="button" className="plat-btn danger" onClick={() => void control(r.run_id, "reject")}>Reject &amp; Stop</button>
+                      <button type="button" className="plat-btn good" onClick={() => controlMut.mutate({ runId: r.run_id, action: "approve" })}>Approve Step</button>
+                      <button type="button" className="plat-btn danger" onClick={() => controlMut.mutate({ runId: r.run_id, action: "reject" })}>Reject &amp; Stop</button>
                     </div>
                   </div>
                 )}
                 {r.error && <div className="login-error">{r.error}</div>}
                 <div className="plat-actions">
-                  {r.state === "running" && <button type="button" className="plat-btn" onClick={() => void control(r.run_id, "pause")}>Pause</button>}
-                  {r.state === "paused" && <button type="button" className="plat-btn" onClick={() => void control(r.run_id, "resume")}>Resume</button>}
+                  {r.state === "running" && <button type="button" className="plat-btn" onClick={() => controlMut.mutate({ runId: r.run_id, action: "pause" })}>Pause</button>}
+                  {r.state === "paused" && <button type="button" className="plat-btn" onClick={() => controlMut.mutate({ runId: r.run_id, action: "resume" })}>Resume</button>}
                   {(r.state === "running" || r.state === "paused" || r.state === "waiting_approval") && (
-                    <button type="button" className="plat-btn danger" onClick={() => void control(r.run_id, "cancel")}>Cancel</button>
+                    <button type="button" className="plat-btn danger" onClick={() => controlMut.mutate({ runId: r.run_id, action: "cancel" })}>Cancel</button>
                   )}
                 </div>
               </div>
@@ -228,26 +259,16 @@ export function HarnessView() {
 
         <div className="plat-card">
           <div className="plat-title">Structured Artifacts ({artifacts.length})</div>
-          <table className="plat-table">
-            <thead>
-              <tr>
-                <th>URI</th>
-                <th>Op</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {artifacts.map((a) => (
-                <tr key={a.id}>
-                  <td>{a.uri}</td>
-                  <td>{a.op}</td>
-                  <td>
-                    <button type="button" className="plat-btn" onClick={() => void inspectArtifact(a.uri)}>Inspect</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <DataTable
+            data={artifacts}
+            columns={artifactColumns}
+            searchPlaceholder="Filter artifacts by URI, op, kind…"
+            ariaLabel="Structured artifacts table"
+            emptyText="No artifacts captured yet."
+            virtualized
+            maxHeight={280}
+            getRowId={(a) => a.id}
+          />
           {selectedArt !== null && <pre className="plat-pre">{JSON.stringify(selectedArt, null, 2)}</pre>}
         </div>
       </div>

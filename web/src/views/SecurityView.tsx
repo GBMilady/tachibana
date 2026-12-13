@@ -1,10 +1,16 @@
 // 0 Security: Authenticated principal card, Argon2id User management, Scoped Bearer API
-// Key minting/revocation (with op allow-lists & execution budgets), and live Audit Log viewer.
+// Key minting/revocation (with op allow-lists & execution budgets), and virtualized,
+// sortable, searchable Audit Log powered by TanStack Query + TanStack Table + TanStack Virtual.
 
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
+import { QKEY } from "../bus/query";
+import { DataTable } from "../components/ui/DataTable";
+import type { DataTableColumn } from "../components/ui/DataTable";
 import { OP } from "../gen/ids";
+import { parseDeepLink } from "../shell/router";
 import { status } from "../store/store";
 
 interface UserRow {
@@ -39,11 +45,10 @@ interface AuditRow {
 }
 
 export function SecurityView() {
-  const [whoami, setWhoami] = useState<Record<string, unknown> | null>(null);
-  const [users, setUsers] = useState<UserRow[]>([]);
-  const [keys, setKeys] = useState<KeyRow[]>([]);
-  const [audit, setAudit] = useState<AuditRow[]>([]);
-  const [deniedOnly, setDeniedOnly] = useState(false);
+  const qc = useQueryClient();
+  const [deniedOnly, setDeniedOnly] = useState(() =>
+    typeof location !== "undefined" ? parseDeepLink(location.hash).params.denied === "1" : false,
+  );
 
   // User create form
   const [newUser, setNewUser] = useState("");
@@ -57,93 +62,203 @@ export function SecurityView() {
   const [keyAllowOps, setKeyAllowOps] = useState("");
   const [mintedSecret, setMintedSecret] = useState<string | null>(null);
 
-  useEffect(() => {
-    void refresh(false);
-  }, []);
+  const whoamiQ = useQuery({
+    queryKey: QKEY.authWhoami,
+    queryFn: async () => (await call(OP.auth_whoami, {})) as Record<string, unknown>,
+  });
 
-  async function refresh(onlyDenied: boolean): Promise<void> {
-    try {
-      const w = (await call(OP.auth_whoami, {})) as Record<string, unknown>;
-      setWhoami(w);
-    } catch {
-      // ignore
-    }
-    try {
+  const usersQ = useQuery({
+    queryKey: QKEY.authUsers,
+    queryFn: async () => {
       const u = (await call(OP.auth_users, {})) as { users?: UserRow[] };
-      setUsers(u.users ?? []);
-    } catch {
-      setUsers([]);
-    }
-    try {
-      const k = (await call(OP.auth_keys, {})) as { keys?: KeyRow[] };
-      setKeys(k.keys ?? []);
-    } catch {
-      setKeys([]);
-    }
-    try {
-      const a = (await call(OP.audit_log, { limit: 80, denied_only: onlyDenied })) as { entries?: AuditRow[] };
-      setAudit(a.entries ?? []);
-    } catch {
-      setAudit([]);
-    }
-  }
+      return u.users ?? [];
+    },
+  });
 
-  async function upsertUser(): Promise<void> {
-    try {
+  const keysQ = useQuery({
+    queryKey: QKEY.authKeys,
+    queryFn: async () => {
+      const k = (await call(OP.auth_keys, {})) as { keys?: KeyRow[] };
+      return k.keys ?? [];
+    },
+  });
+
+  const auditQ = useQuery({
+    queryKey: QKEY.auditLog(deniedOnly),
+    queryFn: async () => {
+      const a = (await call(OP.audit_log, { limit: 250, denied_only: deniedOnly })) as { entries?: AuditRow[] };
+      return a.entries ?? [];
+    },
+  });
+
+  const refreshAll = () => {
+    void qc.invalidateQueries({ queryKey: ["security"] });
+  };
+
+  const upsertUserMut = useMutation({
+    mutationFn: async () => {
       await call(OP.auth_user_upsert, {
         username: newUser.trim(),
         password: newPass || undefined,
         role: newUserRole,
         active: true,
       });
+    },
+    onSuccess: () => {
       setNewUser("");
       setNewPass("");
-      await refresh(deniedOnly);
+      refreshAll();
       status("Saved user account.");
-    } catch (e) {
-      status(`User save failed: ${errorText(e)}`, "error");
-    }
-  }
+    },
+    onError: (e) => status(`User save failed: ${errorText(e)}`, "error"),
+  });
 
-  async function deleteUser(username: string): Promise<void> {
-    try {
+  const deleteUserMut = useMutation({
+    mutationFn: async (username: string) => {
       await call(OP.auth_user_delete, { username });
-      await refresh(deniedOnly);
+      return username;
+    },
+    onSuccess: (username) => {
+      refreshAll();
       status(`Deleted user ${username}`);
-    } catch (e) {
-      status(`Delete failed: ${errorText(e)}`, "error");
-    }
-  }
+    },
+    onError: (e) => status(`Delete failed: ${errorText(e)}`, "error"),
+  });
 
-  async function createKey(): Promise<void> {
-    try {
+  const createKeyMut = useMutation({
+    mutationFn: async () => {
       const allowOps = keyAllowOps.split(",").map((s) => s.trim()).filter(Boolean);
-      const res = (await call(OP.auth_key_create, {
+      return (await call(OP.auth_key_create, {
         label: keyLabel.trim(),
         role: keyRole,
         allow_ops: allowOps.length > 0 ? allowOps : undefined,
         max_calls: keyMaxCalls ? Number(keyMaxCalls) : undefined,
       })) as { token?: string };
+    },
+    onSuccess: (res) => {
       setMintedSecret(res.token ?? null);
       setKeyLabel("");
       setKeyAllowOps("");
       setKeyMaxCalls("");
-      await refresh(deniedOnly);
+      refreshAll();
       status("Minted scoped Bearer API key (copy it now — shown once).");
-    } catch (e) {
-      status(`Create key failed: ${errorText(e)}`, "error");
-    }
-  }
+    },
+    onError: (e) => status(`Create key failed: ${errorText(e)}`, "error"),
+  });
 
-  async function revokeKey(id: string): Promise<void> {
-    try {
+  const revokeKeyMut = useMutation({
+    mutationFn: async (id: string) => {
       await call(OP.auth_key_revoke, { id });
-      await refresh(deniedOnly);
+      return id;
+    },
+    onSuccess: (id) => {
+      refreshAll();
       status(`Revoked API key ${id}`);
-    } catch (e) {
-      status(`Revoke failed: ${errorText(e)}`, "error");
-    }
-  }
+    },
+    onError: (e) => status(`Revoke failed: ${errorText(e)}`, "error"),
+  });
+
+  const users = usersQ.data ?? [];
+  const keys = keysQ.data ?? [];
+  const audit = auditQ.data ?? [];
+  const whoami = whoamiQ.data ?? null;
+
+  const userColumns = useMemo<DataTableColumn<UserRow>[]>(
+    () => [
+      { accessorKey: "username", header: "User" },
+      { accessorKey: "role", header: "Role" },
+      {
+        accessorKey: "active",
+        header: "Active",
+        cell: (info) => String(info.getValue()),
+      },
+      {
+        accessorKey: "last_login_utc",
+        header: "Last Login",
+        cell: (info) => String(info.getValue() ?? "never"),
+      },
+      {
+        id: "action",
+        header: "Action",
+        enableSorting: false,
+        cell: ({ row }) => (
+          <button
+            type="button"
+            className="plat-btn danger"
+            onClick={() => deleteUserMut.mutate(row.original.username)}
+          >
+            Delete
+          </button>
+        ),
+      },
+    ],
+    [deleteUserMut],
+  );
+
+  const keyColumns = useMemo<DataTableColumn<KeyRow>[]>(
+    () => [
+      {
+        accessorKey: "prefix",
+        header: "Prefix",
+        cell: (info) => `${String(info.getValue())}…`,
+      },
+      { accessorKey: "label", header: "Label" },
+      { accessorKey: "role", header: "Role" },
+      {
+        id: "budget",
+        header: "Budget",
+        accessorFn: (r) => r.budget?.max_calls ?? Number.POSITIVE_INFINITY,
+        cell: ({ row }) => (row.original.budget?.max_calls ? `${row.original.budget.max_calls} calls` : "∞"),
+      },
+      {
+        accessorKey: "revoked",
+        header: "Status",
+        cell: ({ row }) => (
+          <span className={`plat-badge ${row.original.revoked ? "denied" : "ok"}`}>
+            {row.original.revoked ? "revoked" : "active"}
+          </span>
+        ),
+      },
+      {
+        id: "action",
+        header: "Action",
+        enableSorting: false,
+        cell: ({ row }) =>
+          !row.original.revoked ? (
+            <button type="button" className="plat-btn danger" onClick={() => revokeKeyMut.mutate(row.original.id)}>
+              Revoke
+            </button>
+          ) : null,
+      },
+    ],
+    [revokeKeyMut],
+  );
+
+  const auditColumns = useMemo<DataTableColumn<AuditRow>[]>(
+    () => [
+      { accessorKey: "ts_utc", header: "Time (UTC)" },
+      { accessorKey: "principal", header: "Principal" },
+      { accessorKey: "role", header: "Role" },
+      { accessorKey: "origin", header: "Origin" },
+      { accessorKey: "op", header: "Op" },
+      {
+        id: "verdict",
+        header: "Verdict",
+        accessorFn: (r) => (r.allowed ? "allow" : `deny: ${r.reason ?? ""}`),
+        cell: ({ row }) => (
+          <span className={`plat-badge ${row.original.allowed ? "ok" : "denied"}`}>
+            {row.original.allowed ? "allow" : `deny: ${row.original.reason ?? ""}`}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "duration_ms",
+        header: "ms",
+        cell: (info) => (info.getValue() === null || info.getValue() === undefined ? "—" : String(info.getValue())),
+      },
+    ],
+    [],
+  );
 
   return (
     <div className="plat-view">
@@ -154,7 +269,9 @@ export function SecurityView() {
             Manage accounts, mint scoped API keys for clients and cluster peers, and read the audit trail.
           </div>
         </div>
-        <button type="button" className="plat-btn" onClick={() => void refresh(deniedOnly)}>Refresh</button>
+        <button type="button" className="plat-btn" onClick={refreshAll}>
+          {auditQ.isFetching || usersQ.isFetching ? "Refreshing…" : "Refresh"}
+        </button>
       </div>
 
       {whoami && (
@@ -199,24 +316,17 @@ export function SecurityView() {
                 <option value="admin">admin</option>
               </select>
             </label>
-            <button type="button" className="plat-btn primary" onClick={() => void upsertUser()}>Add / Update</button>
+            <button type="button" className="plat-btn primary" disabled={upsertUserMut.isPending} onClick={() => upsertUserMut.mutate()}>
+              Add / Update
+            </button>
           </div>
-          <table className="plat-table">
-            <thead>
-              <tr><th>User</th><th>Role</th><th>Active</th><th>Last Login</th><th>Action</th></tr>
-            </thead>
-            <tbody>
-              {users.map((u) => (
-                <tr key={u.username}>
-                  <td>{u.username}</td>
-                  <td>{u.role}</td>
-                  <td>{String(u.active)}</td>
-                  <td>{u.last_login_utc ?? "never"}</td>
-                  <td><button type="button" className="plat-btn danger" onClick={() => void deleteUser(u.username)}>Delete</button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <DataTable
+            data={users}
+            columns={userColumns}
+            ariaLabel="Users table"
+            emptyText="No users found."
+            getRowId={(u) => u.username}
+          />
         </div>
 
         {/* Scoped API Keys */}
@@ -244,31 +354,21 @@ export function SecurityView() {
               <span>Allow Ops (csv, optional)</span>
               <input className="plat-input" placeholder="models,trace_flow" value={keyAllowOps} onChange={(e) => setKeyAllowOps(e.target.value)} />
             </label>
-            <button type="button" className="plat-btn primary" onClick={() => void createKey()}>Mint Key</button>
+            <button type="button" className="plat-btn primary" disabled={createKeyMut.isPending} onClick={() => createKeyMut.mutate()}>
+              Mint Key
+            </button>
           </div>
-          <table className="plat-table">
-            <thead>
-              <tr><th>Prefix</th><th>Label</th><th>Role</th><th>Budget</th><th>Status</th><th>Action</th></tr>
-            </thead>
-            <tbody>
-              {keys.map((k) => (
-                <tr key={k.id}>
-                  <td>{k.prefix}…</td>
-                  <td>{k.label}</td>
-                  <td>{k.role}</td>
-                  <td>{k.budget?.max_calls ? `${k.budget.max_calls} calls` : "∞"}</td>
-                  <td><span className={`plat-badge ${k.revoked ? "denied" : "ok"}`}>{k.revoked ? "revoked" : "active"}</span></td>
-                  <td>
-                    {!k.revoked && <button type="button" className="plat-btn danger" onClick={() => void revokeKey(k.id)}>Revoke</button>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <DataTable
+            data={keys}
+            columns={keyColumns}
+            ariaLabel="Scoped API keys table"
+            emptyText="No API keys minted."
+            getRowId={(k) => k.id}
+          />
         </div>
       </div>
 
-      {/* Audit Log */}
+      {/* Virtualized, Sortable, Filterable Audit Log */}
       <div className="plat-card">
         <div className="plat-card-head">
           <span className="plat-title">Structured Audit Log ({audit.length})</span>
@@ -276,32 +376,21 @@ export function SecurityView() {
             <input
               type="checkbox"
               checked={deniedOnly}
-              onChange={(e) => {
-                setDeniedOnly(e.target.checked);
-                void refresh(e.target.checked);
-              }}
+              onChange={(e) => setDeniedOnly(e.target.checked)}
             />
             <span>Denied / Forbidden only</span>
           </label>
         </div>
-        <table className="plat-table">
-          <thead>
-            <tr><th>Time (UTC)</th><th>Principal</th><th>Role</th><th>Origin</th><th>Op</th><th>Verdict</th><th>ms</th></tr>
-          </thead>
-          <tbody>
-            {audit.map((a) => (
-              <tr key={a.seq}>
-                <td>{a.ts_utc}</td>
-                <td>{a.principal}</td>
-                <td>{a.role}</td>
-                <td>{a.origin}</td>
-                <td>{a.op}</td>
-                <td><span className={`plat-badge ${a.allowed ? "ok" : "denied"}`}>{a.allowed ? "allow" : `deny: ${a.reason ?? ""}`}</span></td>
-                <td>{a.duration_ms ?? "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <DataTable
+          data={audit}
+          columns={auditColumns}
+          searchPlaceholder="Filter audit log by principal, op, origin, verdict…"
+          ariaLabel="Structured audit log"
+          emptyText="No audit entries."
+          virtualized
+          maxHeight={340}
+          getRowId={(a) => String(a.seq)}
+        />
       </div>
     </div>
   );

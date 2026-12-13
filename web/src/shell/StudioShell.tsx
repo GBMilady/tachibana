@@ -13,6 +13,7 @@ import {
   Cpu,
   FlaskConical,
   LayoutDashboard,
+  Link2,
   LogOut,
   Menu as MenuIcon,
   MessageSquare,
@@ -28,6 +29,7 @@ import {
 } from "lucide-react";
 import { openExplore, openWebTab, perform, setView } from "../actions/effects";
 import { authState, signOut } from "../bus/auth";
+import { StudioTip, ThemeDropdown } from "../components/ui/ThemeDropdown";
 import { tip } from "../controls/tip";
 import { vars } from "../controls/vars";
 import { ACTION, VIEW } from "../gen/ids";
@@ -35,10 +37,11 @@ import type { ViewId } from "../gen/ids";
 import { useLayoutStore } from "../store/layout";
 import { models } from "../store/models";
 import { memoryReadout } from "../store/resources";
-import { ui, useStore, viewShells } from "../store/store";
+import { status, ui, useStore, viewShells } from "../store/store";
 import { actionOf } from "../store/tables";
 import { openMenuList } from "./menus";
 import type { Sources } from "./readout";
+import { buildShareableUrl, parseDeepLink } from "./router";
 import { RunButton } from "./RunButton";
 import { StatusLine } from "./StatusLine";
 import { Strip } from "./Strip";
@@ -357,16 +360,38 @@ export function StudioShell({
               </button>
             </div>
 
-            <button
-              type="button"
-              className="studio-icon-btn"
-              title="Open classic menus (F1)"
-              aria-label="Menus"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => openMenuList()}
-            >
-              <MenuIcon size={14} />
-            </button>
+            <ThemeDropdown />
+
+            <StudioTip label="Copy shareable deep-link URL">
+              <button
+                type="button"
+                className="studio-icon-btn"
+                aria-label="Copy deep link"
+                onClick={() => {
+                  const cur = typeof location !== "undefined" ? parseDeepLink(location.hash) : { route: webTab ?? view, params: {} };
+                  const route = webTab ?? view;
+                  const params: Record<string, string | undefined> = { ...cur.params };
+                  if (route === "explore" && activeModel?.id) params.model = activeModel.id;
+                  const url = buildShareableUrl(route, params);
+                  void navigator.clipboard?.writeText(url).catch(() => undefined);
+                  status(`Copied link: ${url}`);
+                }}
+              >
+                <Link2 size={14} aria-hidden="true" />
+              </button>
+            </StudioTip>
+
+            <StudioTip label="Open classic menus (F1)">
+              <button
+                type="button"
+                className="studio-icon-btn"
+                aria-label="Menus"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => openMenuList()}
+              >
+                <MenuIcon size={14} />
+              </button>
+            </StudioTip>
 
             <RunButton sources={sources} />
           </div>

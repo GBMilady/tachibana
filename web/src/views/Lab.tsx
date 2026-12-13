@@ -35,6 +35,7 @@ import { argumentsOf, cancelCall, cancelJob, closeResult, fillForm, followLab, f
 import type { LabState } from "../store/lab";
 import { registerView, setViewShell, status, ui, useStore } from "../store/store";
 import { tables } from "../store/tables";
+import { parseDeepLink, replaceDeepLink } from "../shell/router";
 import type { Describe, JobStatus, OpInfo } from "../types/common";
 import "../styles/views-table.css";
 import "../styles/views-compositor.css";
@@ -383,13 +384,26 @@ export function Lab() {
   const d = useStore(tables);
   const l = useStore(lab);
   const list = useStore(jobs);
-  const [mode, setMode] = useState<LabMode>("form");
+  const [mode, setModeState] = useState<LabMode>(() => {
+    if (typeof location === "undefined") return "form";
+    const tab = parseDeepLink(location.hash).params.tab;
+    if (tab === "compositor" || tab === "notebook" || tab === "schedules" || tab === "form") return tab;
+    return "form";
+  });
+  const setMode = (next: LabMode) => {
+    setModeState(next);
+    if (typeof location !== "undefined" && parseDeepLink(location.hash).route === VIEW.lab) {
+      replaceDeepLink(VIEW.lab, { tab: next === "form" ? undefined : next, op: lab.get().op || undefined });
+    }
+  };
   const [graph, setGraph] = useState<WorkflowGraph>(INITIAL_GRAPH);
   const [notebook, setNotebook] = useState<NotebookDoc>(INITIAL_NOTEBOOK);
   const [schedDraft, setSchedDraft] = useState<ScheduleDraft | null>(null);
-  // the Lab opens on its first operation, and reads that form
+  // the Lab opens on its deep-linked op (if valid), else its first operation, and reads that form
   useEffect(() => {
-    const first = d?.ops[0]?.name;
+    const deepOp = typeof location !== "undefined" ? parseDeepLink(location.hash).params.op : undefined;
+    const matchedDeep = deepOp ? d?.ops.find((o) => o.name === deepOp)?.name : undefined;
+    const first = matchedDeep ?? d?.ops[0]?.name;
     if (!lab.get().op && first) void selectOp(first);
     watchRequests();
   }, [d]);

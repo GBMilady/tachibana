@@ -5,6 +5,8 @@
 
 import { lazy, Suspense, useEffect } from "react";
 import type { ComponentType } from "react";
+import * as Tooltip from "@radix-ui/react-tooltip";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { closeFloats, explain, openExplore, openWebTab, perform, setView } from "../actions/effects";
 import { focusFirstPane, isControl, isShown, isTextBox, paneId, paneOf } from "../actions/focus";
 import { bindingOf, isClaimed, isTextEditing, isTyped, keyOf, platform } from "../actions/keys";
@@ -12,6 +14,8 @@ import { authState, checkAuth } from "../bus/auth";
 import { clientId } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { startStream } from "../bus/events";
+import { followQueryCache, queryClient } from "../bus/query";
+import { parseDeepLink } from "./router";
 import { SETTING, VIEW } from "../gen/ids";
 import type { ViewId } from "../gen/ids";
 import { followJobs, loadJobs } from "../store/jobs";
@@ -69,10 +73,10 @@ export function topics(): string[] {
   return [`${TOPIC.call}${clientId}#`, TOPIC.run, TOPIC.chat, TOPIC.job, TOPIC.resources, TOPIC.settings, TOPIC.models];
 }
 
-/** The view an address names (`#/arena`), if it names one. */
+/** The view an address names (`#/arena`, `#/lab?tab=compositor`), if it names one. */
 export function viewOfAddress(hash: string, d: Describe): ViewId | undefined {
-  const id = hash.replace(/^#\/?/, "");
-  return d.views.find((v) => v.id === id)?.id;
+  const { route } = parseDeepLink(hash);
+  return d.views.find((v) => v.id === route)?.id;
 }
 
 /** The view the page opens on: the address's, else the last one used when the setting
@@ -89,8 +93,8 @@ export function startView(hash: string, d: Describe, got: SettingsGet): ViewId {
 }
 
 function webTabOfAddress(hash: string): WebTab | null {
-  const id = hash.replace(/^#\/?/, "").toLowerCase();
-  if (id === "explore" || id === "cluster" || id === "harness" || id === "security") return id;
+  const { route } = parseDeepLink(hash);
+  if (route === "explore" || route === "cluster" || route === "harness" || route === "security") return route;
   return null;
 }
 
@@ -269,7 +273,7 @@ export function App() {
     if (!auth.checked || !auth.authenticated) return;
     // the stream first, so that nothing that happens while the state is read is missed
     const stream = startStream(topics());
-    const stops = [followSettings(), followModels(), followResources(), followJobs()];
+    const stops = [followSettings(), followModels(), followResources(), followJobs(), followQueryCache()];
     boot().catch((e: unknown) => patch(ui, { failed: errorText(e) }));
     return () => {
       stream.close();
@@ -360,28 +364,30 @@ export function App() {
     );
 
   return (
-    <>
-      {layoutMode === "studio" ? (
-        <StudioShell sources={sources} activeAreaLabel={activeAreaLabel}>
-          {viewContent}
-        </StudioShell>
-      ) : (
-        <div className="app">
-          <MenuBar sources={sources} />
-          <Tabs sources={sources} />
-          <main className="body" role="tabpanel" aria-label={activeAreaLabel} data-view={webTab ?? view} data-inspect={String(!webTab && sources.shell.inspect)}>
+    <QueryClientProvider client={queryClient}>
+      <Tooltip.Provider delayDuration={260}>
+        {layoutMode === "studio" ? (
+          <StudioShell sources={sources} activeAreaLabel={activeAreaLabel}>
             {viewContent}
-          </main>
-          {!webTab ? <Strip sources={sources} /> : null}
-          <StatusLine sources={sources} />
+          </StudioShell>
+        ) : (
+          <div className="app">
+            <MenuBar sources={sources} />
+            <Tabs sources={sources} />
+            <main className="body" role="tabpanel" aria-label={activeAreaLabel} data-view={webTab ?? view} data-inspect={String(!webTab && sources.shell.inspect)}>
+              {viewContent}
+            </main>
+            {!webTab ? <Strip sources={sources} /> : null}
+            <StatusLine sources={sources} />
+          </div>
+        )}
+        <div className="layer">
+          <Menu sources={sources} />
+          <Balloon sources={sources} />
+          <Dialog sources={sources} />
+          <CommandPalette />
         </div>
-      )}
-      <div className="layer">
-        <Menu sources={sources} />
-        <Balloon sources={sources} />
-        <Dialog sources={sources} />
-        <CommandPalette />
-      </div>
-    </>
+      </Tooltip.Provider>
+    </QueryClientProvider>
   );
 }

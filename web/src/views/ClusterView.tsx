@@ -1,10 +1,12 @@
 // 8 Cluster: Multi-node lab & homelab mesh topology, resource aggregation, peer
 // registration, UI call routing selector, and parallel multi-node broadcast sweeps.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { authState, setTargetNode } from "../bus/auth";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
+import { QKEY } from "../bus/query";
 import { CodeEditor } from "../components/ui/CodeEditor";
 import { OP } from "../gen/ids";
 import { status, useStore } from "../store/store";
@@ -39,9 +41,8 @@ function fmtGiB(bytes?: number | null): string {
 }
 
 export function ClusterView() {
+  const qc = useQueryClient();
   const auth = useStore(authState);
-  const [data, setData] = useState<ClusterReply | null>(null);
-  const [busy, setBusy] = useState(false);
 
   // Add peer form
   const [peerName, setPeerName] = useState("");
@@ -55,48 +56,59 @@ export function ClusterView() {
   const [bcastArgs, setBcastArgs] = useState("{}");
   const [bcastOut, setBcastOut] = useState<unknown>(null);
 
-  useEffect(() => {
-    void refresh(true);
-  }, []);
+  const clusterQ = useQuery({
+    queryKey: QKEY.clusterNodes,
+    queryFn: async () => (await call(OP.cluster_nodes, { refresh: true }, { node: "local" })) as unknown as ClusterReply,
+  });
 
-  async function refresh(probe: boolean): Promise<void> {
-    setBusy(true);
+  const data = clusterQ.data ?? null;
+  const busy = clusterQ.isFetching;
+
+  const refresh = async () => {
     try {
-      const res = (await call(OP.cluster_nodes, { refresh: probe }, { node: "local" })) as unknown as ClusterReply;
-      setData(res);
+      await qc.invalidateQueries({ queryKey: QKEY.clusterNodes });
     } catch (e) {
       status(`Cluster probe failed: ${errorText(e)}`, "error");
-    } finally {
-      setBusy(false);
     }
-  }
+  };
 
-  async function addPeer(): Promise<void> {
-    try {
+  const addPeerMut = useMutation({
+    mutationFn: async () => {
       const tags = peerTags.split(",").map((s) => s.trim()).filter(Boolean);
       await call(
         OP.cluster_node_add,
         { name: peerName.trim(), url: peerUrl.trim(), token: peerToken.trim() || undefined, tags, insecure_tls: insecureTls, probe: true },
         { node: "local" },
       );
+    },
+    onSuccess: () => {
       setPeerName("");
       setPeerToken("");
-      await refresh(true);
+      void qc.invalidateQueries({ queryKey: QKEY.clusterNodes });
       status("Registered cluster peer.");
-    } catch (e) {
-      status(`Add peer failed: ${errorText(e)}`, "error");
-    }
+    },
+    onError: (e) => status(`Add peer failed: ${errorText(e)}`, "error"),
+  });
+
+  const removePeerMut = useMutation({
+    mutationFn: async (name: string) => {
+      await call(OP.cluster_node_remove, { node: name }, { node: "local" });
+      return name;
+    },
+    onSuccess: (name) => {
+      if (auth.targetNode === name) setTargetNode("");
+      void qc.invalidateQueries({ queryKey: QKEY.clusterNodes });
+      status(`Removed peer ${name}`);
+    },
+    onError: (e) => status(`Remove peer failed: ${errorText(e)}`, "error"),
+  });
+
+  async function addPeer(): Promise<void> {
+    addPeerMut.mutate();
   }
 
   async function removePeer(name: string): Promise<void> {
-    try {
-      await call(OP.cluster_node_remove, { node: name }, { node: "local" });
-      if (auth.targetNode === name) setTargetNode("");
-      await refresh(false);
-      status(`Removed peer ${name}`);
-    } catch (e) {
-      status(`Remove peer failed: ${errorText(e)}`, "error");
-    }
+    removePeerMut.mutate(name);
   }
 
   async function runBroadcast(): Promise<void> {
@@ -134,7 +146,7 @@ export function ClusterView() {
           >
             Route: Auto
           </button>
-          <button type="button" className="plat-btn" disabled={busy} onClick={() => void refresh(true)}>
+          <button type="button" className="plat-btn" disabled={busy} onClick={() => void refresh()}>
             {busy ? "Probing…" : "Probe All Peers"}
           </button>
         </div>
