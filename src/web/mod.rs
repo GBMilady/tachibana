@@ -593,7 +593,9 @@ impl Inner {
         match r.path.as_str() {
             "/" => {
                 let theme = self.ctx.read_settings(|s| s.text(crate::settings::key::THEME)).unwrap_or_default();
-                Out::Answer(Response::new(200, http::HTML, self.assets.index(token, &theme)))
+                let nonce = assets::new_csp_nonce();
+                let body = self.assets.index_with_nonce(token, &theme, Some(&nonce));
+                Out::Answer(Response::new(200, http::HTML, body).with("Content-Security-Policy", http::page_csp(&nonce)))
             }
             "/themes.css" => Out::Answer(Response::new(200, http::CSS, self.themes_css.clone())),
             path => match path.strip_prefix("/assets/").and_then(|name| self.assets.file(name)) {

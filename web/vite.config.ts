@@ -23,6 +23,10 @@ export default defineConfig({
         assetFileNames: "assets/app-[hash][extname]",
         manualChunks(id) {
           if (id.includes("node_modules/three")) return "three";
+          if (id.includes("node_modules/@codemirror") || id.includes("node_modules/@lezer") || id.includes("node_modules/style-mod") || id.includes("node_modules/w3c-keyname") || id.includes("node_modules/crelt")) return "codemirror";
+          if (id.includes("node_modules/@xyflow") || id.includes("node_modules/d3-")) return "xyflow";
+          if (id.includes("node_modules/@tanstack")) return "tanstack";
+          if (id.includes("node_modules/@radix-ui") || id.includes("node_modules/@floating-ui")) return "radix";
           return undefined;
         },
       },

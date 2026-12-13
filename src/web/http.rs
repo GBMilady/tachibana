@@ -31,14 +31,27 @@ pub const LINGER_TIME: Duration = Duration::from_secs(2);
 
 /// The headers every response carries, whatever it is: a page, a file, an answer of the
 /// API or a refusal. No `Access-Control-*` header is ever among them.
+///
+/// Scripts remain strictly `'self'` with zero inline execution. Style elements allow only
+/// `'self'` (or a per-request cryptographic nonce on the HTML document via `page_csp`),
+/// while inline `style` attributes are allowed for third-party canvas/UI layout transforms
+/// (React Flow, Radix Popper/Tooltip, TanStack Virtual).
 pub const POLICY: [(&str, &str); 6] = [
-    ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+    ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
     ("X-Content-Type-Options", "nosniff"),
     ("Referrer-Policy", "no-referrer"),
     ("Cross-Origin-Resource-Policy", "same-origin"),
     ("Cross-Origin-Opener-Policy", "same-origin"),
     ("Cache-Control", "no-store"),
 ];
+
+/// Content-Security-Policy for the HTML document response, adding a per-request style nonce
+/// for dynamic style-sheet engines (CodeMirror 6 `style-mod`). `script-src` stays strictly `'self'`.
+pub fn page_csp(nonce: &str) -> String {
+    format!(
+        "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-{nonce}'; style-src-elem 'self' 'nonce-{nonce}'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+}
 
 /// A request as it arrived: nothing decoded, header names in lower case.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,6 +353,9 @@ pub fn reason(status: u16) -> &'static str {
 pub fn head(status: u16, content_type: &str, length: Option<usize>, extra: &[(&'static str, String)], close: bool) -> String {
     let mut out = format!("HTTP/1.1 {status} {}\r\n", reason(status));
     for (name, value) in POLICY {
+        if extra.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            continue;
+        }
         out.push_str(&format!("{name}: {value}\r\n"));
     }
     out.push_str(&format!("Content-Type: {content_type}\r\n"));
