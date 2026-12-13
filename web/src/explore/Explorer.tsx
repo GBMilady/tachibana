@@ -4,7 +4,9 @@
 
 import { useEffect } from "react";
 import { isTextBox } from "../actions/focus";
+import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { ResizableSplit } from "../components/ui/ResizableSplit";
+import { parseDeepLink, replaceDeepLink } from "../shell/router";
 import { loadPresets } from "../store/runs";
 import { useStore, webTabRunner } from "../store/store";
 import "../styles/views-explore.css";
@@ -24,6 +26,8 @@ const MODE_KEYS: Record<string, ExploreMode> = {
   "6": "galaxy",
 };
 
+const VALID_MODES = new Set<ExploreMode>(["lattice", "cathedral", "stream", "neurons", "cascade", "galaxy"]);
+
 export default function Explorer() {
   const s = useStore(explore);
 
@@ -31,7 +35,34 @@ export default function Explorer() {
     followExplore();
     ensureExploreModel();
     void loadPresets();
+    if (typeof location !== "undefined") {
+      const { route, params } = parseDeepLink(location.hash);
+      if (route === "explore") {
+        const next: Partial<typeof s> = {};
+        if (params.mode && VALID_MODES.has(params.mode as ExploreMode)) {
+          next.mode = params.mode as ExploreMode;
+        }
+        if (params.model) {
+          next.model = params.model;
+        }
+        if (params.step) {
+          const parsedStep = Number.parseInt(params.step, 10);
+          if (Number.isFinite(parsedStep) && parsedStep >= 0) next.step = parsedStep;
+        }
+        if (Object.keys(next).length > 0) patchExplore(next);
+      }
+    }
   }, []);
+
+  // Keep Observatory deep-link hash params synced so copied URLs restore model + 3D mode
+  useEffect(() => {
+    if (typeof location === "undefined") return;
+    if (parseDeepLink(location.hash).route !== "explore") return;
+    replaceDeepLink("explore", {
+      model: s.model || undefined,
+      mode: s.mode === "lattice" ? undefined : s.mode,
+    });
+  }, [s.model, s.mode]);
 
   const hasReport = !!s.report;
 
@@ -151,7 +182,9 @@ export default function Explorer() {
       left={<SurgeryDock />}
       center={
         <div className="col x3d-center">
-          <Viewport3D />
+          <ErrorBoundary label="3D Observatory Viewport" resetKey={s.mode}>
+            <Viewport3D />
+          </ErrorBoundary>
           <TimelineBar />
         </div>
       }
