@@ -99,18 +99,43 @@ pub fn f32_to_bf16(v: f32) -> u16 {
 /// Converts an OCP FP8 E4M3FN byte (1 sign, 4 exponent bias 7, 3 mantissa, no Inf) to `f32`.
 #[inline]
 pub fn fp8_e4m3_to_f32(bits: u8) -> f32 {
-    let sign = if (bits & 0x80) != 0 { -1.0f32 } else { 1.0f32 };
-    let exp = (bits >> 3) & 0x0F;
-    let mant = bits & 0x07;
-    if exp == 0x0F && mant == 0x07 {
-        return f32::NAN;
+    FP8_E4M3_LUT[bits as usize]
+}
+
+/// Precomputed 256-entry L1-resident LUT for OCP FP8 E4M3FN -> `f32`.
+pub static FP8_E4M3_LUT: [f32; 256] = {
+    let mut lut = [0.0f32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let bits = i as u8;
+        let sign = if (bits & 0x80) != 0 { -1.0f32 } else { 1.0f32 };
+        let exp = (bits >> 3) & 0x0F;
+        let mant = bits & 0x07;
+        lut[i] = if exp == 0x0F && mant == 0x07 {
+            f32::NAN
+        } else if exp == 0 {
+            sign * (mant as f32) * (1.0f32 / 512.0)
+        } else {
+            let scale = f32::from_bits(((exp as u32 + 120) << 23) | ((mant as u32) << 20));
+            sign * scale
+        };
+        i += 1;
     }
-    if exp == 0 {
-        // Subnormal: (-1)^s * 2^(-6) * (mant / 8) = mant * 2^(-9)
-        return sign * (mant as f32) * (1.0f32 / 512.0);
-    }
-    let scale = f32::from_bits(((exp as u32 + 120) << 23) | ((mant as u32) << 20));
-    sign * scale
+    lut
+};
+
+/// Converts an OCP E8M0 shared exponent byte to `0.5 * 2^(e - 127)` for GGML `MXFP4` blocks.
+///
+/// Matches GGML's `ggml_e8m0_to_fp32_half` bit-for-bit so paired integer E2M1 table entries
+/// (`2 * E2M1` in `[-12..=12]`) decode directly to exact FP32 values.
+#[inline]
+pub fn e8m0_to_f32_half(e: u8) -> f32 {
+    let bits = if e < 2 {
+        0x0020_0000u32 << (e as u32)
+    } else {
+        ((e as u32) - 1) << 23
+    };
+    f32::from_bits(bits)
 }
 
 // ---- Zero-copy MmapRegion (Unix POSIX mmap + portable fallback) --------------------------
@@ -222,8 +247,14 @@ pub enum WeightDtype {
     Q4_0,
     /// GGML Q4_K: 256-element super-block = 144 bytes/block.
     Q4K,
+    /// GGML Q5_K: 256-element super-block = 176 bytes/block.
+    Q5K,
     /// GGML Q6_K: 256-element super-block = 210 bytes/block.
     Q6K,
+    /// GGML IQ4_NL: 32-element non-linear 4-bit LUT block = 18 bytes/block.
+    Iq4Nl,
+    /// GGML MXFP4 (OCP E2M1 + E8M0): 32-element block = 17 bytes/block.
+    Mxfp4,
     /// GGML TQ1_0: 256-element base-3 ternary (48 + 4 bytes + f16 scale) = 54 bytes/block.
     TQ1_0,
     /// GGML TQ2_0: 256-element 2-bit ternary (64 bytes + f16 scale) = 66 bytes/block.
@@ -238,8 +269,8 @@ impl WeightDtype {
     pub const fn block_elems(self) -> usize {
         match self {
             WeightDtype::F32 | WeightDtype::F16 | WeightDtype::BF16 | WeightDtype::Fp8E4M3 => 1,
-            WeightDtype::Q8_0 | WeightDtype::Q4_0 => 32,
-            WeightDtype::Q4K | WeightDtype::Q6K | WeightDtype::TQ1_0 | WeightDtype::TQ2_0 => 256,
+            WeightDtype::Q8_0 | WeightDtype::Q4_0 | WeightDtype::Iq4Nl | WeightDtype::Mxfp4 => 32,
+            WeightDtype::Q4K | WeightDtype::Q5K | WeightDtype::Q6K | WeightDtype::TQ1_0 | WeightDtype::TQ2_0 => 256,
         }
     }
 
@@ -252,7 +283,10 @@ impl WeightDtype {
             WeightDtype::Fp8E4M3 => 1,
             WeightDtype::Q8_0 => 34,
             WeightDtype::Q4_0 => 18,
+            WeightDtype::Iq4Nl => 18,
+            WeightDtype::Mxfp4 => 17,
             WeightDtype::Q4K => 144,
+            WeightDtype::Q5K => 176,
             WeightDtype::Q6K => 210,
             WeightDtype::TQ1_0 => 54,
             WeightDtype::TQ2_0 => 66,
@@ -277,7 +311,10 @@ impl WeightDtype {
             WeightDtype::Q8_0 => "q8_0",
             WeightDtype::Q4_0 => "q4_0",
             WeightDtype::Q4K => "q4_k",
+            WeightDtype::Q5K => "q5_k",
             WeightDtype::Q6K => "q6_k",
+            WeightDtype::Iq4Nl => "iq4_nl",
+            WeightDtype::Mxfp4 => "mxfp4",
             WeightDtype::TQ1_0 => "tq1_0",
             WeightDtype::TQ2_0 => "tq2_0",
             WeightDtype::Fp8E4M3 => "fp8_e4m3",

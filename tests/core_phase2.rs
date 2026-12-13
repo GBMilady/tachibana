@@ -41,8 +41,8 @@ fn cow_session_fork_shares_prefix_pages_and_matches_fresh_sessions_across_all_ar
     for (name, path) in tiny_dirs() {
         let model = Arc::new(Model::load(&path).unwrap_or_else(|e| panic!("{name}: {e:#}")));
         let cap = model.capacity().min(64);
-        // > 16 tokens so multiple KV pages exist (page 0 stays shared after fork divergence).
-        let prefix_len = 20.min(cap - 4);
+        // > KV_PAGE_TOKENS (32) tokens so multiple KV pages exist (page 0 stays shared after fork divergence).
+        let prefix_len = (tachibana::state::KV_PAGE_TOKENS + 4).min(cap - 4);
         let prefix = prompt_for(&model, prefix_len);
         let v = model.cfg.vocab_size as u32;
         let branch_a = [1 % v, 2 % v];

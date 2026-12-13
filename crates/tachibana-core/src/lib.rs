@@ -15,6 +15,7 @@ pub mod gpu;
 pub mod lora;
 pub mod model;
 pub mod peft;
+pub mod pool;
 pub mod quant;
 pub mod quant_kernels;
 pub mod sample;

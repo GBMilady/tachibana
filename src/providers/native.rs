@@ -2,9 +2,9 @@
 //! `StandardTransformerArch` over SafeTensors & GGUF) as the primary white-box provider.
 
 use crate::arch::{load_architecture, Architecture};
-use crate::backend::default_backend;
 use crate::capabilities::{EngineCapabilities, ExecutionPolicy};
 use crate::chat_template::ChatTemplate;
+use crate::gpu::env_backend;
 use crate::model::{LoadOptions, Probe, QuantMode, Trace};
 use crate::providers::ffi::compiled_ffi_backends;
 use crate::providers::{
@@ -156,7 +156,7 @@ impl InferenceProvider for NativeProvider {
             provider_id: self.id.clone(),
             kind: self.kind().into(),
             healthy: true,
-            detail: format!("tachibana-core ({})", default_backend().name()),
+            detail: format!("tachibana-core ({})", env_backend().name()),
             compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
         }
     }
@@ -261,7 +261,7 @@ impl ProviderModel for NativeProviderModel {
         let mut session = self
             .arch
             .clone()
-            .open_session(QuantMode::FP32, cap, default_backend(), ExecutionPolicy::Fast);
+            .open_session(QuantMode::FP32, cap, env_backend(), ExecutionPolicy::Fast);
 
         let dropped = prompt_ids.len().saturating_sub(cap.saturating_sub(1));
         let fed = &prompt_ids[dropped..];
@@ -367,7 +367,7 @@ impl ProviderModel for NativeProviderModel {
         let mut session = self
             .arch
             .clone()
-            .open_session(QuantMode::FP32, cap, default_backend(), ExecutionPolicy::Fast);
+            .open_session(QuantMode::FP32, cap, env_backend(), ExecutionPolicy::Fast);
         Ok(session.prefill(tokens).to_vec())
     }
 
@@ -376,7 +376,7 @@ impl ProviderModel for NativeProviderModel {
         let mut session = self
             .arch
             .clone()
-            .open_session(QuantMode::FP32, cap, default_backend(), ExecutionPolicy::ParityStrict);
+            .open_session(QuantMode::FP32, cap, env_backend(), ExecutionPolicy::ParityStrict);
         session.set_probe(Some(probe.clone()));
         let mut traces = Vec::with_capacity(tokens.len());
         for &t in tokens {
