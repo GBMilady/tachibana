@@ -251,7 +251,7 @@ pub struct WeightTensor {
     pub cols: usize,
     pub dtype: WeightDtype,
     pub storage: TensorStorage,
-    /// Optional Eq. (11) NanoQuant/B4v2 boundary scales (scale_in [cols], scale_out [rows]).
+    /// Optional per-tensor boundary scales (scale_in [cols], scale_out [rows]).
     pub scale_in: Option<Arc<[f32]>>,
     pub scale_out: Option<Arc<[f32]>>,
     /// Lazily materialized fake-quantized shadow view when QuantPlan / Requant is active.

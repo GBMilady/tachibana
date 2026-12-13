@@ -20,8 +20,10 @@ echo "  TACHIBANA ALT-PLATFORM (LINUX x86_64 + NVIDIA CUDA) & CLUSTER SUITE"
 echo "========================================================================="
 uname -a
 echo "CPU flags: $(grep -m1 -oE 'avx512f|avx2|fma|neon' /proc/cpuinfo 2>/dev/null | sort -u | tr '\n' ' ' || echo 'unknown')"
+HAS_GPU=0
 if command -v nvidia-smi >/dev/null 2>&1; then
   nvidia-smi --query-gpu=name,memory.total,driver_version,compute_cap --format=csv
+  HAS_GPU=1
 else
   echo "WARNING: nvidia-smi not found (running CPU-only x86_64 verification)"
 fi
@@ -50,6 +52,9 @@ cargo test -p tachibana-core --no-default-features
 
 echo ""
 echo ">>> [3/5] Phase 1-5 integration tests WITH live zero-SDK dlopen CUDA cuBLAS"
+if [ "$HAS_GPU" -eq 1 ]; then
+  export TACHIBANA_REQUIRE_CUDA=1
+fi
 cargo test --features gpu-cuda \
   --test core_phase1 --test core_phase2 --test core_phase3 --test core_phase4 --test core_phase5 \
   -- --nocapture
@@ -71,19 +76,26 @@ if [ "$SERVE_CLUSTER" -eq 1 ]; then
   echo "  LAUNCHING TACHIBANA CLUSTER PEER (colab-l4) + CLOUDFLARE HTTPS TUNNEL"
   echo "========================================================================="
   cargo build --release --features gpu-cuda --bin tachibana
-  DATA_DIR="${TMPDIR:-/tmp}/tachibana-colab-l4"
-  rm -rf "$DATA_DIR" && mkdir -p "$DATA_DIR"
+  if ! command -v openssl >/dev/null 2>&1; then
+    echo "ERROR: openssl is required to generate a strong random admin password before opening a public tunnel." >&2
+    exit 1
+  fi
+  WORK_DIR="${TMPDIR:-/tmp}/tachibana-colab-l4"
+  DATA_DIR="$WORK_DIR/data"
+  AUTH_FILE="$WORK_DIR/auth.json"
+  rm -rf "$WORK_DIR" && mkdir -p "$DATA_DIR"
+  chmod 700 "$WORK_DIR"
 
-  ADMIN_PASS="colab-l4-$(openssl rand -hex 6 2>/dev/null || echo 'demo123456')"
+  ADMIN_PASS="colab-l4-$(openssl rand -hex 16)"
   ./target/release/tachibana auth init \
-    --auth-file "$DATA_DIR/auth.json" \
+    --auth-file "$AUTH_FILE" \
     --admin-user admin \
     --admin-password "$ADMIN_PASS"
 
   PEER_KEY_JSON=$(./target/release/tachibana auth key create \
-    --auth-file "$DATA_DIR/auth.json" \
+    --auth-file "$AUTH_FILE" \
     --label colab-l4-peer \
-    --role operator --json 2>/dev/null || ./target/release/tachibana auth key create --auth-file "$DATA_DIR/auth.json" --label colab-l4-peer --role operator)
+    --role operator --json 2>/dev/null || ./target/release/tachibana auth key create --auth-file "$AUTH_FILE" --label colab-l4-peer --role operator)
   echo "Minted peer key output:"
   echo "$PEER_KEY_JSON"
 
@@ -95,8 +107,8 @@ if [ "$SERVE_CLUSTER" -eq 1 ]; then
     --node-tag cuda \
     --node-tag l4 \
     --data-dir "$DATA_DIR" \
-    --auth-file "$DATA_DIR/auth.json" \
-    >"$DATA_DIR/serve.log" 2>&1 &
+    --auth-file "$AUTH_FILE" \
+    >"$WORK_DIR/serve.log" 2>&1 &
   SERVE_PID=$!
   trap 'kill $SERVE_PID 2>/dev/null || true' EXIT
 

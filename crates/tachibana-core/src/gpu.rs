@@ -446,14 +446,26 @@ kernel void tachibana_gemm(
             f(self.device, sel("newBufferWithLength:options:"), len_floats * 4, MTL_RESOURCE_STORAGE_MODE_SHARED)
         }
 
-        unsafe fn dispatch_2d(&self, pso: ObjcId, a: &[f32], x: &[f32], y: &mut [f32], init_y: bool, dims: KernelDims, grid: MtlSize, tg: MtlSize) {
+        unsafe fn dispatch_2d(&self, pso: ObjcId, a: &[f32], x: &[f32], y: &mut [f32], init_y: bool, dims: KernelDims, grid: MtlSize, tg: MtlSize) -> bool {
             let _pool = AutoreleasePool::new();
             let buf_a = self.new_buf_from_slice(a);
             let buf_x = self.new_buf_from_slice(x);
             let buf_y = if init_y { self.new_buf_from_slice(y) } else { self.new_buf_empty(y.len()) };
+            if buf_a.is_null() || buf_x.is_null() || buf_y.is_null() {
+                if !buf_a.is_null() { objc_release(buf_a); }
+                if !buf_x.is_null() { objc_release(buf_x); }
+                if !buf_y.is_null() { objc_release(buf_y); }
+                return false;
+            }
 
             let cmd = objc_msg0(self.queue, "commandBuffer");
-            let enc = objc_msg0(cmd, "computeCommandEncoder");
+            let enc = if cmd.is_null() { std::ptr::null_mut() } else { objc_msg0(cmd, "computeCommandEncoder") };
+            if cmd.is_null() || enc.is_null() {
+                objc_release(buf_a);
+                objc_release(buf_x);
+                objc_release(buf_y);
+                return false;
+            }
 
             let set_pso: extern "C" fn(ObjcId, ObjcSel, ObjcId) = std::mem::transmute(objc_msgSend as *const ());
             set_pso(enc, sel("setComputePipelineState:"), pso);
@@ -473,13 +485,24 @@ kernel void tachibana_gemm(
             objc_msg0_void(cmd, "commit");
             objc_msg0_void(cmd, "waitUntilCompleted");
 
-            let contents: extern "C" fn(ObjcId, ObjcSel) -> *const f32 = std::mem::transmute(objc_msgSend as *const ());
-            let ptr = contents(buf_y, sel("contents"));
-            std::ptr::copy_nonoverlapping(ptr, y.as_mut_ptr(), y.len());
+            // MTLCommandBufferStatusCompleted == 4
+            let get_status: extern "C" fn(ObjcId, ObjcSel) -> usize = std::mem::transmute(objc_msgSend as *const ());
+            let status = get_status(cmd, sel("status"));
+            let mut ok = status == 4;
+            if ok {
+                let contents: extern "C" fn(ObjcId, ObjcSel) -> *const f32 = std::mem::transmute(objc_msgSend as *const ());
+                let ptr = contents(buf_y, sel("contents"));
+                if !ptr.is_null() {
+                    std::ptr::copy_nonoverlapping(ptr, y.as_mut_ptr(), y.len());
+                } else {
+                    ok = false;
+                }
+            }
 
             objc_release(buf_a);
             objc_release(buf_x);
             objc_release(buf_y);
+            ok
         }
     }
 
@@ -502,15 +525,15 @@ kernel void tachibana_gemm(
                 y[..rows].fill(0.0);
                 return;
             }
-            if rows.saturating_mul(cols) < self.min_gpu_macs {
+            if policy == ExecutionPolicy::ParityStrict || rows.saturating_mul(cols) < self.min_gpu_macs {
                 self.cpu_fallback.gemv(a, rows, cols, x, y, policy);
                 return;
             }
             let dims = KernelDims { rows: rows as u32, cols: cols as u32, batch: 1 };
             let grid = MtlSize { width: rows, height: 1, depth: 1 };
             let tg = MtlSize { width: rows.min(64).max(1), height: 1, depth: 1 };
-            unsafe {
-                self.dispatch_2d(self.pso_gemv, &a[..rows * cols], &x[..cols], &mut y[..rows], false, dims, grid, tg);
+            if !unsafe { self.dispatch_2d(self.pso_gemv, &a[..rows * cols], &x[..cols], &mut y[..rows], false, dims, grid, tg) } {
+                self.cpu_fallback.gemv(a, rows, cols, x, y, policy);
             }
         }
 
@@ -520,15 +543,15 @@ kernel void tachibana_gemm(
                 y[..cols].fill(0.0);
                 return;
             }
-            if rows.saturating_mul(cols) < self.min_gpu_macs {
+            if policy == ExecutionPolicy::ParityStrict || rows.saturating_mul(cols) < self.min_gpu_macs {
                 self.cpu_fallback.gemv_t(a, rows, cols, x, y, policy);
                 return;
             }
             let dims = KernelDims { rows: rows as u32, cols: cols as u32, batch: 1 };
             let grid = MtlSize { width: cols, height: 1, depth: 1 };
             let tg = MtlSize { width: cols.min(64).max(1), height: 1, depth: 1 };
-            unsafe {
-                self.dispatch_2d(self.pso_gemv_t, &a[..rows * cols], &x[..rows], &mut y[..cols], false, dims, grid, tg);
+            if !unsafe { self.dispatch_2d(self.pso_gemv_t, &a[..rows * cols], &x[..rows], &mut y[..cols], false, dims, grid, tg) } {
+                self.cpu_fallback.gemv_t(a, rows, cols, x, y, policy);
             }
         }
 
@@ -537,15 +560,15 @@ kernel void tachibana_gemm(
             if rows == 0 || cols == 0 {
                 return;
             }
-            if rows.saturating_mul(cols) < self.min_gpu_macs {
+            if policy == ExecutionPolicy::ParityStrict || rows.saturating_mul(cols) < self.min_gpu_macs {
                 self.cpu_fallback.gemv_t_accum(a, rows, cols, x, y, policy);
                 return;
             }
             let dims = KernelDims { rows: rows as u32, cols: cols as u32, batch: 1 };
             let grid = MtlSize { width: cols, height: 1, depth: 1 };
             let tg = MtlSize { width: cols.min(64).max(1), height: 1, depth: 1 };
-            unsafe {
-                self.dispatch_2d(self.pso_gemv_t_accum, &a[..rows * cols], &x[..rows], &mut y[..cols], true, dims, grid, tg);
+            if !unsafe { self.dispatch_2d(self.pso_gemv_t_accum, &a[..rows * cols], &x[..rows], &mut y[..cols], true, dims, grid, tg) } {
+                self.cpu_fallback.gemv_t_accum(a, rows, cols, x, y, policy);
             }
         }
 
@@ -559,15 +582,15 @@ kernel void tachibana_gemm(
                 self.gemv(a, rows, cols, &x[..cols], &mut y[..rows], policy);
                 return;
             }
-            if batch.saturating_mul(rows).saturating_mul(cols) < self.min_gpu_macs {
+            if policy == ExecutionPolicy::ParityStrict || batch.saturating_mul(rows).saturating_mul(cols) < self.min_gpu_macs {
                 self.cpu_fallback.gemm(a, rows, cols, x, batch, y, policy);
                 return;
             }
             let dims = KernelDims { rows: rows as u32, cols: cols as u32, batch: batch as u32 };
             let grid = MtlSize { width: rows, height: batch, depth: 1 };
             let tg = MtlSize { width: rows.min(16).max(1), height: batch.min(16).max(1), depth: 1 };
-            unsafe {
-                self.dispatch_2d(self.pso_gemm, &a[..rows * cols], &x[..batch * cols], &mut y[..batch * rows], false, dims, grid, tg);
+            if !unsafe { self.dispatch_2d(self.pso_gemm, &a[..rows * cols], &x[..batch * cols], &mut y[..batch * rows], false, dims, grid, tg) } {
+                self.cpu_fallback.gemm(a, rows, cols, x, batch, y, policy);
             }
         }
 
@@ -822,6 +845,7 @@ pub mod cuda {
                 unsafe {
                     let cudart_lib = dlopen_any(&[
                         c"libcudart.so",
+                        c"libcudart.so.13",
                         c"libcudart.so.12",
                         c"libcudart.so.11.0",
                         c"libcudart.so.11",
@@ -832,6 +856,7 @@ pub mod cuda {
                     }
                     let cublas_lib = dlopen_any(&[
                         c"libcublas.so",
+                        c"libcublas.so.13",
                         c"libcublas.so.12",
                         c"libcublas.so.11",
                         c"/usr/local/cuda/lib64/libcublas.so",
@@ -894,8 +919,8 @@ pub mod cuda {
                 &self.device_name
             }
 
-            fn run_gemv(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], trans: c_int, beta: f32) {
-                let mut st = self.state.lock().unwrap();
+            fn run_gemv(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], trans: c_int, beta: f32) -> Result<()> {
+                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 unsafe {
                     let a_bytes = std::mem::size_of_val(a);
                     let x_bytes = std::mem::size_of_val(x);
@@ -907,14 +932,17 @@ pub mod cuda {
                     let handle = st.handle;
                     let sgemv = st.cublas_sgemv;
 
-                    let da = st.d_a.ensure(a_bytes, malloc, free).expect("cudaMalloc A");
-                    let dx = st.d_x.ensure(x_bytes, malloc, free).expect("cudaMalloc x");
-                    let dy = st.d_y.ensure(y_bytes, malloc, free).expect("cudaMalloc y");
+                    let da = st.d_a.ensure(a_bytes, malloc, free)?;
+                    let dx = st.d_x.ensure(x_bytes, malloc, free)?;
+                    let dy = st.d_y.ensure(y_bytes, malloc, free)?;
 
-                    assert_eq!(memcpy(da, a.as_ptr() as *const c_void, a_bytes, CUDA_MEMCPY_HOST_TO_DEVICE), 0);
-                    assert_eq!(memcpy(dx, x.as_ptr() as *const c_void, x_bytes, CUDA_MEMCPY_HOST_TO_DEVICE), 0);
+                    let rc = memcpy(da, a.as_ptr() as *const c_void, a_bytes, CUDA_MEMCPY_HOST_TO_DEVICE);
+                    if rc != 0 { bail!("cudaMemcpy H2D A failed ({rc})"); }
+                    let rc = memcpy(dx, x.as_ptr() as *const c_void, x_bytes, CUDA_MEMCPY_HOST_TO_DEVICE);
+                    if rc != 0 { bail!("cudaMemcpy H2D x failed ({rc})"); }
                     if beta != 0.0 {
-                        assert_eq!(memcpy(dy, y.as_ptr() as *const c_void, y_bytes, CUDA_MEMCPY_HOST_TO_DEVICE), 0);
+                        let rc = memcpy(dy, y.as_ptr() as *const c_void, y_bytes, CUDA_MEMCPY_HOST_TO_DEVICE);
+                        if rc != 0 { bail!("cudaMemcpy H2D y failed ({rc})"); }
                     }
                     let alpha = 1.0f32;
                     // Row-major A[rows, cols] is column-major A_col[cols, rows] (lda = cols).
@@ -932,14 +960,17 @@ pub mod cuda {
                         dy as *mut f32,
                         1,
                     );
-                    assert_eq!(rc, 0, "cublasSgemv_v2 failed with status {rc}");
-                    assert_eq!(sync(), 0, "cudaDeviceSynchronize failed");
-                    assert_eq!(memcpy(y.as_mut_ptr() as *mut c_void, dy, y_bytes, CUDA_MEMCPY_DEVICE_TO_HOST), 0);
+                    if rc != 0 { bail!("cublasSgemv_v2 failed ({rc})"); }
+                    let rc = sync();
+                    if rc != 0 { bail!("cudaDeviceSynchronize failed ({rc})"); }
+                    let rc = memcpy(y.as_mut_ptr() as *mut c_void, dy, y_bytes, CUDA_MEMCPY_DEVICE_TO_HOST);
+                    if rc != 0 { bail!("cudaMemcpy D2H y failed ({rc})"); }
                 }
+                Ok(())
             }
 
-            fn run_gemm(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32]) {
-                let mut st = self.state.lock().unwrap();
+            fn run_gemm(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32]) -> Result<()> {
+                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 unsafe {
                     let a_bytes = std::mem::size_of_val(a);
                     let x_bytes = std::mem::size_of_val(x);
@@ -951,12 +982,14 @@ pub mod cuda {
                     let handle = st.handle;
                     let sgemm = st.cublas_sgemm;
 
-                    let da = st.d_a.ensure(a_bytes, malloc, free).expect("cudaMalloc A");
-                    let dx = st.d_x.ensure(x_bytes, malloc, free).expect("cudaMalloc X");
-                    let dy = st.d_y.ensure(y_bytes, malloc, free).expect("cudaMalloc Y");
+                    let da = st.d_a.ensure(a_bytes, malloc, free)?;
+                    let dx = st.d_x.ensure(x_bytes, malloc, free)?;
+                    let dy = st.d_y.ensure(y_bytes, malloc, free)?;
 
-                    assert_eq!(memcpy(da, a.as_ptr() as *const c_void, a_bytes, CUDA_MEMCPY_HOST_TO_DEVICE), 0);
-                    assert_eq!(memcpy(dx, x.as_ptr() as *const c_void, x_bytes, CUDA_MEMCPY_HOST_TO_DEVICE), 0);
+                    let rc = memcpy(da, a.as_ptr() as *const c_void, a_bytes, CUDA_MEMCPY_HOST_TO_DEVICE);
+                    if rc != 0 { bail!("cudaMemcpy H2D A failed ({rc})"); }
+                    let rc = memcpy(dx, x.as_ptr() as *const c_void, x_bytes, CUDA_MEMCPY_HOST_TO_DEVICE);
+                    if rc != 0 { bail!("cudaMemcpy H2D X failed ({rc})"); }
                     let alpha = 1.0f32;
                     let beta = 0.0f32;
                     // Row-major Y[batch, rows] = X[batch, cols] * A^T[cols, rows]
@@ -977,10 +1010,13 @@ pub mod cuda {
                         dy as *mut f32,
                         rows as c_int,
                     );
-                    assert_eq!(rc, 0, "cublasSgemm_v2 failed with status {rc}");
-                    assert_eq!(sync(), 0, "cudaDeviceSynchronize failed");
-                    assert_eq!(memcpy(y.as_mut_ptr() as *mut c_void, dy, y_bytes, CUDA_MEMCPY_DEVICE_TO_HOST), 0);
+                    if rc != 0 { bail!("cublasSgemm_v2 failed ({rc})"); }
+                    let rc = sync();
+                    if rc != 0 { bail!("cudaDeviceSynchronize failed ({rc})"); }
+                    let rc = memcpy(y.as_mut_ptr() as *mut c_void, dy, y_bytes, CUDA_MEMCPY_DEVICE_TO_HOST);
+                    if rc != 0 { bail!("cudaMemcpy D2H Y failed ({rc})"); }
                 }
+                Ok(())
             }
         }
 
@@ -1000,11 +1036,13 @@ pub mod cuda {
                     y[..rows].fill(0.0);
                     return;
                 }
-                if rows.saturating_mul(cols) < self.min_gpu_macs {
+                if policy == ExecutionPolicy::ParityStrict || rows.saturating_mul(cols) < self.min_gpu_macs {
                     self.fallback.gemv(a, rows, cols, x, y, policy);
                     return;
                 }
-                self.run_gemv(&a[..rows * cols], rows, cols, &x[..cols], &mut y[..rows], CUBLAS_OP_T, 0.0);
+                if self.run_gemv(&a[..rows * cols], rows, cols, &x[..cols], &mut y[..rows], CUBLAS_OP_T, 0.0).is_err() {
+                    self.fallback.gemv(a, rows, cols, x, y, policy);
+                }
             }
             fn gemv_t(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], policy: ExecutionPolicy) {
                 assert!(a.len() >= rows * cols && x.len() >= rows && y.len() >= cols);
@@ -1012,22 +1050,26 @@ pub mod cuda {
                     y[..cols].fill(0.0);
                     return;
                 }
-                if rows.saturating_mul(cols) < self.min_gpu_macs {
+                if policy == ExecutionPolicy::ParityStrict || rows.saturating_mul(cols) < self.min_gpu_macs {
                     self.fallback.gemv_t(a, rows, cols, x, y, policy);
                     return;
                 }
-                self.run_gemv(&a[..rows * cols], rows, cols, &x[..rows], &mut y[..cols], CUBLAS_OP_N, 0.0);
+                if self.run_gemv(&a[..rows * cols], rows, cols, &x[..rows], &mut y[..cols], CUBLAS_OP_N, 0.0).is_err() {
+                    self.fallback.gemv_t(a, rows, cols, x, y, policy);
+                }
             }
             fn gemv_t_accum(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], policy: ExecutionPolicy) {
                 assert!(a.len() >= rows * cols && x.len() >= rows && y.len() >= cols);
                 if rows == 0 || cols == 0 {
                     return;
                 }
-                if rows.saturating_mul(cols) < self.min_gpu_macs {
+                if policy == ExecutionPolicy::ParityStrict || rows.saturating_mul(cols) < self.min_gpu_macs {
                     self.fallback.gemv_t_accum(a, rows, cols, x, y, policy);
                     return;
                 }
-                self.run_gemv(&a[..rows * cols], rows, cols, &x[..rows], &mut y[..cols], CUBLAS_OP_N, 1.0);
+                if self.run_gemv(&a[..rows * cols], rows, cols, &x[..rows], &mut y[..cols], CUBLAS_OP_N, 1.0).is_err() {
+                    self.fallback.gemv_t_accum(a, rows, cols, x, y, policy);
+                }
             }
             fn gemm(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32], policy: ExecutionPolicy) {
                 assert!(a.len() >= rows * cols && x.len() >= batch * cols && y.len() >= batch * rows);
@@ -1039,11 +1081,13 @@ pub mod cuda {
                     self.gemv(a, rows, cols, &x[..cols], &mut y[..rows], policy);
                     return;
                 }
-                if batch.saturating_mul(rows).saturating_mul(cols) < self.min_gpu_macs {
+                if policy == ExecutionPolicy::ParityStrict || batch.saturating_mul(rows).saturating_mul(cols) < self.min_gpu_macs {
                     self.fallback.gemm(a, rows, cols, x, batch, y, policy);
                     return;
                 }
-                self.run_gemm(&a[..rows * cols], rows, cols, &x[..batch * cols], batch, &mut y[..batch * rows]);
+                if self.run_gemm(&a[..rows * cols], rows, cols, &x[..batch * cols], batch, &mut y[..batch * rows]).is_err() {
+                    self.fallback.gemm(a, rows, cols, x, batch, y, policy);
+                }
             }
             fn exp_inplace(&self, x: &mut [f32]) {
                 self.fallback.exp_inplace(x);

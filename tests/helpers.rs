@@ -542,9 +542,7 @@ fn the_verify_op_and_the_watcher_step_agree_and_keep_their_wording() {
     assert_eq!(s.message, lines.iter().map(|l| format!("fp32: {l}")).collect::<Vec<_>>().join("; "));
     assert_eq!((s.status, s.numbers["verify/failures"]), (StepStatus::Fail, 4.0));
     let a = artifact("k-swapped-top5");
-    // Round-trip through serde_json text so serde_json's non-float_roundtrip decimal parser matches verify.json.
-    let want: Value = serde_json::from_str(&serde_json::to_string(&json!({"variant": "fp32", "top8_mae": mae, "max_err": max, "pass": false, "failures": lines})).unwrap()).unwrap();
-    assert_eq!(a["variants"][0], want);
+    assert_eq!(a["variants"][0], json!({"variant": "fp32", "top8_mae": mae, "max_err": max, "pass": false, "failures": lines}));
     assert_eq!(a["variants"][1]["pass"], true);
     assert_eq!(step("b-worse").status, StepStatus::Fail);
     assert!(step("b-worse").message.contains("fp32: top-5 differs; qat_sim: top-8 logit MAE "), "{}", step("b-worse").message);

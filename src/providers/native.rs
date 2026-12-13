@@ -257,7 +257,7 @@ impl ProviderModel for NativeProviderModel {
         };
         let prompt_ids = tok.encode(&prompt_text, true, false);
         let summary = self.arch.summary();
-        let cap = summary.capacity.max(prompt_ids.len() + req.max_tokens + 1);
+        let cap = summary.capacity.max(1);
         let mut session = self
             .arch
             .clone()

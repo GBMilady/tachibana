@@ -540,8 +540,12 @@ fn flow(r: &Value, _cx: &Cx) -> Option<Vec<Section>> {
             .unwrap_or_default();
         let neurons = name
             .strip_prefix("resid_post.")
-            .and_then(|s| s.parse::<usize>().ok())
-            .and_then(|li| layers.and_then(|ls| ls.get(li)))
+            .and_then(|s| s.parse::<u64>().ok())
+            .and_then(|li| {
+                layers.and_then(|ls| {
+                    ls.iter().find(|l| l.get("layer").and_then(|v| v.as_u64()) == Some(li))
+                })
+            })
             .and_then(|l| l.get("top_neurons"))
             .and_then(|n| n.as_array())
             .map(|a| a.len())

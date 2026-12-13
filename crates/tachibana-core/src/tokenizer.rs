@@ -253,6 +253,10 @@ impl HfJsonTokenizer {
             }
         }
 
+        const MAX_VOCAB_TABLE: usize = 4_000_000;
+        if max_id > MAX_VOCAB_TABLE {
+            bail!("tokenizer vocabulary id {max_id} exceeds maximum supported table size ({MAX_VOCAB_TABLE})");
+        }
         let mut id_to_token = vec![String::new(); max_id];
         for (tok, &id) in &token_to_id {
             if (id as usize) < id_to_token.len() {

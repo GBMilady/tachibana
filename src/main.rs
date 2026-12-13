@@ -1040,7 +1040,7 @@ fn serve_cmd(mut a: Args, mut flags: SettingsFlags, root_flag: Option<&str>, ses
         let Some((name, url)) = spec.split_once('=') else {
             return Err(bad(format!("--peer must be NAME=URL, got {spec:?}")));
         };
-        ctx.cluster.upsert_peer(name, url, peer_token.clone(), Vec::new(), false)?;
+        ctx.cluster.upsert_peer_from_cli(name, url, peer_token.clone())?;
     }
 
     let (_, resolved_node, _) = ctx.cluster.local_identity();

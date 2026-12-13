@@ -139,10 +139,15 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
+    const MAX_TAGS: usize = 32;
+    const MAX_TAG_LEN: usize = 64;
     let mut out: Vec<String> = Vec::new();
     for tag in tags {
+        if out.len() >= MAX_TAGS {
+            break;
+        }
         let tag = tag.as_ref().trim();
-        if !tag.is_empty() && !out.iter().any(|t| t == tag) {
+        if !tag.is_empty() && tag.len() <= MAX_TAG_LEN && !tag.chars().any(char::is_control) && !out.iter().any(|t| t == tag) {
             out.push(tag.to_string());
         }
     }
@@ -271,6 +276,39 @@ impl ClusterManager {
                 token,
                 tags,
                 insecure_tls,
+            };
+            st.peers.push(PeerState { config: cfg.clone(), last: None });
+            cfg
+        };
+        Self::save_locked(&st)?;
+        Ok(cfg)
+    }
+
+    /// CLI startup helper (`serve --peer NAME=URL`): registers a new peer or updates its URL/token
+    /// without clobbering existing stored `tags` or `insecure_tls` settings.
+    pub fn upsert_peer_from_cli(&self, name: &str, url: &str, token: Option<String>) -> Result<PeerConfig> {
+        let name = name.trim();
+        if name.is_empty() || name.len() > 64 {
+            return Err(ops::bad("peer name must be 1..=64 characters"));
+        }
+        let url = normalize_url(url)?;
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let cfg = if let Some(existing) = st.peers.iter_mut().find(|p| p.config.name == name || p.config.id == name) {
+            existing.config.url = url;
+            if token.is_some() {
+                existing.config.token = token;
+            }
+            existing.last = None;
+            existing.config.clone()
+        } else {
+            let id = format!("peer-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+            let cfg = PeerConfig {
+                id,
+                name: name.to_string(),
+                url,
+                token,
+                tags: Vec::new(),
+                insecure_tls: false,
             };
             st.peers.push(PeerState { config: cfg.clone(), last: None });
             cfg
