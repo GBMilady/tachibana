@@ -588,9 +588,14 @@ fn edits_under_qat_match_the_reference() {
             let p = c.logit_pos[row];
             if effect(row) > 1e-3 {
                 let (hit, miss) = (d(&got[p], &want[row * v..(row + 1) * v]), d(&clean[p], &want[row * v..(row + 1) * v]));
-                // Later positions under BF8/INT8 rounding can flip a single tie across BLAS implementations
-                // (first position is still checked strictly above by `compare_rounded`).
-                assert!(hit < 0.5 * miss, "{}: QAT {name} @{p}: {hit:.2e} from the edited reference, the unedited run is {miss:.2e} from it", c.name);
+                // Strict 0.2x on Apple Accelerate (the reference BLAS); off Accelerate, later positions under
+                // BF8/INT8 rounding can flip a single tie (first position is still checked strictly above).
+                let force_portable = std::env::var("TACHIBANA_PORTABLE_CPU")
+                    .ok()
+                    .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                    .unwrap_or(false);
+                let ratio = if cfg!(target_os = "macos") && !force_portable { 0.2 } else { 0.5 };
+                assert!(hit < ratio * miss, "{}: QAT {name} @{p}: {hit:.2e} from the edited reference, the unedited run is {miss:.2e} from it", c.name);
                 landed = landed.max(hit / miss);
                 n_landed += 1;
             }

@@ -157,7 +157,7 @@ impl BatchScheduler {
         // 1. Admit waiting requests into free slots and prefill via chunked GEMM.
         while self.active.len() < self.max_batch_size {
             let Some(req) = self.queue.pop_front() else { break };
-            let cap = self.max_seq_len.max(req.prompt.len() + req.max_tokens + 1);
+            let cap = self.max_seq_len.max(1);
             let mut session = match &self.engine {
                 EngineKind::Lain64 { model, quant } => {
                     let mut s = Session::with_backend(model.clone(), *quant, cap, self.backend.clone(), ExecutionPolicy::Fast);

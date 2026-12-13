@@ -153,7 +153,7 @@ impl<'a> Cursor<'a> {
         Self { data, pos: 0 }
     }
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        if self.pos + n > self.data.len() {
+        if n > self.data.len().saturating_sub(self.pos) {
             bail!("unexpected EOF in GGUF at byte {} (need {n})", self.pos);
         }
         let s = &self.data[self.pos..self.pos + n];
@@ -194,11 +194,15 @@ impl<'a> Cursor<'a> {
         Ok(f64::from_bits(self.u64()?))
     }
     fn string(&mut self) -> Result<String> {
-        let len = self.u64()? as usize;
+        let len = usize::try_from(self.u64()?).map_err(|_| anyhow!("GGUF string length overflow"))?;
         let b = self.take(len)?;
         Ok(String::from_utf8_lossy(b).into_owned())
     }
-    fn value(&mut self, ty: u32) -> Result<GgufValue> {
+    fn value(&mut self, ty: u32, depth: usize) -> Result<GgufValue> {
+        const MAX_ARRAY_DEPTH: usize = 16;
+        if depth > MAX_ARRAY_DEPTH {
+            bail!("GGUF metadata nesting depth exceeds limit ({MAX_ARRAY_DEPTH})");
+        }
         Ok(match ty {
             0 => GgufValue::U8(self.u8()?),
             1 => GgufValue::I8(self.i8()?),
@@ -211,10 +215,13 @@ impl<'a> Cursor<'a> {
             8 => GgufValue::String(self.string()?),
             9 => {
                 let elem_ty = self.u32()?;
-                let count = self.u64()? as usize;
+                let count = usize::try_from(self.u64()?).map_err(|_| anyhow!("GGUF array count overflow"))?;
+                if count > self.data.len().saturating_sub(self.pos) {
+                    bail!("GGUF array count {count} exceeds remaining bytes");
+                }
                 let mut out = Vec::with_capacity(count.min(1 << 20));
                 for _ in 0..count {
-                    out.push(self.value(elem_ty)?);
+                    out.push(self.value(elem_ty, depth + 1)?);
                 }
                 GgufValue::Array(out)
             }
@@ -265,7 +272,7 @@ impl GgufFile {
         for _ in 0..n_kv {
             let key = c.string()?;
             let ty = c.u32()?;
-            let val = c.value(ty)?;
+            let val = c.value(ty, 0)?;
             metadata.insert(key, val);
         }
 
@@ -279,26 +286,39 @@ impl GgufFile {
         for _ in 0..n_tensors {
             let name = c.string()?;
             let n_dims = c.u32()? as usize;
+            if n_dims > 8 {
+                bail!("GGUF tensor {name} has unsupported rank {n_dims} (max 8)");
+            }
             let mut dims = Vec::with_capacity(n_dims);
             for _ in 0..n_dims {
-                dims.push(c.u64()? as usize);
+                dims.push(usize::try_from(c.u64()?).map_err(|_| anyhow!("GGUF tensor {name} dim overflow"))?);
             }
             let ggml_type = GgmlType::from_u32(c.u32()?)?;
-            let rel_offset = c.u64()? as usize;
+            let rel_offset = usize::try_from(c.u64()?).map_err(|_| anyhow!("GGUF tensor {name} offset overflow"))?;
             let dtype = ggml_type.to_weight_dtype();
             let ne0 = dims.first().copied().unwrap_or(0);
-            let outer: usize = dims.iter().skip(1).product::<usize>().max(1);
-            let byte_len = dtype.row_bytes(ne0)? * outer;
+            let mut outer = 1usize;
+            for &dim in dims.iter().skip(1) {
+                outer = outer.checked_mul(dim).ok_or_else(|| anyhow!("GGUF tensor {name} shape overflow"))?;
+            }
+            let byte_len = dtype.row_bytes(ne0)?.checked_mul(outer).ok_or_else(|| anyhow!("GGUF tensor {name} byte size overflow"))?;
             tensors.insert(name.clone(), GgufTensorInfo { name, dims, ggml_type, rel_offset, byte_len });
         }
 
         let rem = c.pos % alignment;
-        let data_offset = if rem == 0 { c.pos } else { c.pos + (alignment - rem) };
+        let data_offset = if rem == 0 {
+            c.pos
+        } else {
+            c.pos.checked_add(alignment - rem).ok_or_else(|| anyhow!("GGUF data offset overflow"))?
+        };
         if data_offset > bytes.len() {
             bail!("GGUF data section starts past EOF");
         }
         for info in tensors.values() {
-            let end = data_offset + info.rel_offset + info.byte_len;
+            let end = data_offset
+                .checked_add(info.rel_offset)
+                .and_then(|v| v.checked_add(info.byte_len))
+                .ok_or_else(|| anyhow!("GGUF tensor {} offset/size overflow", info.name))?;
             if end > bytes.len() {
                 bail!("GGUF tensor {} extends past EOF ({end} > {})", info.name, bytes.len());
             }

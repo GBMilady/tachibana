@@ -397,7 +397,7 @@ pub fn check_tensors(cfg: &ModelConfig, have: &BTreeMap<String, (String, Vec<usi
         }
     }
     let mut known: std::collections::HashSet<String> = want.iter().map(|(n, _)| n.clone()).collect();
-    // Optional Eq. (11) NanoQuant/B4v2 boundary scales (*.scale_in [cols], *.scale_out [rows])
+    // Optional per-tensor boundary scales (*.scale_in [cols], *.scale_out [rows])
     for (name, shape) in &want {
         if let Some(stem) = name.strip_suffix(".weight") {
             if shape.len() == 2 {

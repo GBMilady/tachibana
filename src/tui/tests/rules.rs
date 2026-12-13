@@ -756,7 +756,7 @@ fn the_settings_file_has_one_writer() {
         }
         handed.extend(std::iter::repeat(file.clone()).take(code.matches(".set_settings(").count()));
         helper.extend(std::iter::repeat(file.clone()).take(code.matches(".update_settings(").count()));
-        assert!(!code.contains("pub settings: Settings") && !code.lines().any(|l| { let t = l.trim_start(); !t.starts_with("fn ") && !t.starts_with("pub fn ") && !t.starts_with("pub(") && t.contains("settings: Settings,") }), "{file} keeps a copy of the settings");
+        assert!(!code.contains("pub settings: Settings") && !code.lines().any(|l| { let t = l.trim_start(); !t.contains("fn ") && t.contains("settings: Settings,") }), "{file} keeps a copy of the settings");
     }
     assert!(found.is_empty(), "the TUI writes settings itself:\n{}", found.join("\n"));
     assert_eq!((handed, helper), (vec!["mod.rs".to_string()], vec!["keymap.rs".to_string()]));

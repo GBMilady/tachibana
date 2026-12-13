@@ -543,9 +543,15 @@ pub struct CpuBackend {
 
 impl CpuBackend {
     /// Best native CPU configuration for this host.
+    ///
+    /// Set `TACHIBANA_PORTABLE_CPU=1` (or `true`/`yes`) to bypass Apple Accelerate on macOS
+    /// and exercise the portable CPU path used on Linux/Windows.
     pub fn native() -> Self {
         let max_threads = Self::host_threads();
-        let force_portable = std::env::var_os("TACHIBANA_PORTABLE_CPU").is_some();
+        let force_portable = std::env::var("TACHIBANA_PORTABLE_CPU")
+            .ok()
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
         Self { use_accelerate: cfg!(all(target_os = "macos", feature = "accelerate")) && !force_portable, max_threads }
     }
 

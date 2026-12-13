@@ -804,11 +804,9 @@ fn json_first_diff(a: &Value, b: &Value, path: &str) -> Option<String> {
             if x == y {
                 return None;
             }
-            if x.is_i64() && y.is_i64() && x.as_i64() == y.as_i64() {
-                return None;
-            }
-            if x.is_u64() && y.is_u64() && x.as_u64() == y.as_u64() {
-                return None;
+            // Keep integers exact (never equate distinct ints or int vs float).
+            if x.is_i64() || x.is_u64() || y.is_i64() || y.is_u64() {
+                return Some(format!("{path}: {x} vs {y}"));
             }
             if let (Some(xf), Some(yf)) = (x.as_f64(), y.as_f64()) {
                 if num_close(xf, yf) {

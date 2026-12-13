@@ -330,7 +330,14 @@ fn cuda_gpu_backend_kernels_and_full_model_match_cpu_parity_strict() {
     use tachibana::backend::{ComputeBackend, CpuBackend, DeviceKind};
     use tachibana::gpu::cuda::{driver_available, CudaBackend};
 
+    let require_cuda = std::env::var("TACHIBANA_REQUIRE_CUDA")
+        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
     if !driver_available() {
+        assert!(
+            !require_cuda,
+            "TACHIBANA_REQUIRE_CUDA is set, but CUDA/cuBLAS runtime was not found via dlopen"
+        );
         eprintln!("skipping CUDA live GPU test (no NVIDIA CUDA/cuBLAS runtime on host)");
         return;
     }

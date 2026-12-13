@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionPolicy {
-    /// Enforces PyTorch arm64 `cascade_sum` summation order, stepped token-by-token
-    /// prefill (exact BF8/INT8 rounding), and non-reassociating `f32` paths.
-    /// Required for `verify`, golden checks, and `tests/parity.rs`.
+    /// Enforces PyTorch-matched serial stepped token-by-token prefill (preserving exact
+    /// BF8/INT8 activation/KV rounding): Apple Accelerate on macOS, or deterministic
+    /// `f64`-accumulated serial reductions on portable CPU (and `f64` across KV page
+    /// boundaries). Never uses chunked GEMM prefill, multi-threaded reductions, or GPU
+    /// kernels. Required for `verify`, golden checks, and `tests/parity.rs`.
     ParityStrict,
     /// Enables SIMD FMA reductions, chunked GEMM prefill, multi-threaded CPU kernels,
     /// fused quantized matmuls, and GPU backends.
