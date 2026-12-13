@@ -4,6 +4,7 @@
 /* ---- CodeEditor ---- */
 
 .codeed {
+  position: relative;
   display: grid;
   grid-template-columns: 38px minmax(0, 1fr);
   background: var(--surface);
@@ -11,6 +12,45 @@
   border-radius: 4px;
   overflow: hidden;
   min-height: calc(var(--code-rows, 3) * 19px + 14px);
+}
+
+.codeed.codeed-cm {
+  display: block;
+  overflow: visible;
+}
+
+.codeed-cm-host {
+  min-width: 0;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.codeed.codeed-cm .cm-editor {
+  background: var(--surface);
+  border-radius: 3px;
+}
+
+.codeed.codeed-cm .cm-editor.cm-focused {
+  outline: none;
+}
+
+.codeed.codeed-cm .codeed-hint {
+  position: absolute;
+  right: 8px;
+  bottom: 4px;
+  z-index: 3;
+  font-size: 10px;
+  color: var(--faint);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  padding: 1px 5px;
+  border-radius: 3px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.codeed.codeed-cm:focus-within .codeed-hint {
+  opacity: 0.9;
 }
 
 .codeed:focus-within {
