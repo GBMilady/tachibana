@@ -19,6 +19,8 @@ import { parseDeepLink } from "./router";
 import { activeRouteOf, activeWebTabOf, getWorkbenchView, isWebRoute } from "./viewRegistry";
 import { SETTING, VIEW } from "../gen/ids";
 import type { ViewId } from "../gen/ids";
+import { hydrateExploreSlotsFromIdb } from "../explore/store";
+import { hydrateDraftsFromIdb, installBeforeUnloadGuard } from "../store/drafts";
 import { followJobs, loadJobs } from "../store/jobs";
 import { followModels, loadModels } from "../store/models";
 import { followResources, loadResources } from "../store/resources";
@@ -29,6 +31,7 @@ import { loadTables, viewDef } from "../store/tables";
 import type { Describe, SettingsGet } from "../types/common";
 import { TOPIC } from "../types/events";
 import { Arena } from "../views/Arena";
+import { ArtifactsView } from "../views/ArtifactsView";
 import { Chat } from "../views/Chat";
 import { ClusterView } from "../views/ClusterView";
 import { Eval } from "../views/Eval";
@@ -73,7 +76,7 @@ const VIEWS: Record<ViewId, ComponentType> = {
 /** Every topic the window reads, on its one stream: its own calls, every run, chat and
     job (a slice keeps what is its own), and the three that concern every window. */
 export function topics(): string[] {
-  return [`${TOPIC.call}${clientId}#`, TOPIC.run, TOPIC.chat, TOPIC.job, TOPIC.resources, TOPIC.settings, TOPIC.models];
+  return [`${TOPIC.call}${clientId}#`, TOPIC.run, TOPIC.chat, TOPIC.job, TOPIC.workflow, TOPIC.resources, TOPIC.settings, TOPIC.models];
 }
 
 /** The view an address names (`#/arena`, `#/lab?tab=compositor`), if it names one. */
@@ -270,6 +273,9 @@ export function App() {
 
   useEffect(() => {
     void checkAuth(clientId);
+    void hydrateDraftsFromIdb();
+    void hydrateExploreSlotsFromIdb();
+    return installBeforeUnloadGuard();
   }, []);
 
   useEffect(() => {
@@ -347,6 +353,8 @@ export function App() {
       <Suspense fallback={<p className="empty">Loading Observatory…</p>}>
         <LazyExplorer />
       </Suspense>
+    ) : webTab === "artifacts" ? (
+      <ArtifactsView />
     ) : webTab === "cluster" ? (
       <ClusterView />
     ) : webTab === "harness" ? (

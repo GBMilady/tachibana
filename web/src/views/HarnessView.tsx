@@ -4,6 +4,7 @@
 
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { openWebTab } from "../actions/effects";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { QKEY } from "../bus/query";
@@ -258,7 +259,12 @@ export function HarnessView() {
         </div>
 
         <div className="plat-card">
-          <div className="plat-title">Structured Artifacts ({artifacts.length})</div>
+          <div className="plat-card-head">
+            <div className="plat-title">Structured Artifacts ({artifacts.length})</div>
+            <button type="button" className="plat-btn" onClick={() => openWebTab("artifacts")}>
+              Open Lineage Hub →
+            </button>
+          </div>
           <DataTable
             data={artifacts}
             columns={artifactColumns}

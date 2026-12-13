@@ -180,7 +180,8 @@
   color: var(--error);
 }
 
-/* ---- Platform full-bleed views (Cluster, Harness, Security) ---- */
+/* ---- Platform full-bleed views (Artifacts, Cluster, Harness, Security) ---- */
+.body[data-view="artifacts"],
 .body[data-view="cluster"],
 .body[data-view="harness"],
 .body[data-view="security"] {

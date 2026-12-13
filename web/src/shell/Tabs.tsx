@@ -27,6 +27,7 @@ export function Tabs({ sources }: { sources: Sources }) {
     if (id === "cluster") return auth.targetNode || "local";
     if (id === "security") return auth.principal?.role ?? "local";
     if (id === "explore") return "observatory";
+    if (id === "artifacts") return "lineage";
     if (id === "harness") return "agents";
     return fallback;
   };

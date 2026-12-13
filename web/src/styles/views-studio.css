@@ -1593,3 +1593,126 @@
   color: var(--text);
   font-size: 11px;
 }
+
+/* ---- Phase C: Unified Artifacts & Experiment Lineage Hub ---- */
+
+.art-hub {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+}
+
+.art-hub-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.art-hub-count {
+  margin-left: auto;
+}
+
+.art-hub-split {
+  flex: 1;
+  min-height: 360px;
+  border: 1px solid var(--rule);
+  border-radius: var(--card-r, 6px);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.art-hub-table-pane {
+  padding: 10px;
+  height: 100%;
+  overflow: auto;
+}
+
+.art-hub-table-pane .dt-toolbar {
+  padding-right: 40px;
+}
+
+.art-hub-inspector {
+  padding: 12px;
+  height: 100%;
+  overflow: auto;
+  background: var(--raised);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.art-hub-detail,
+.art-hub-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.art-hub-link {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 500;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+  max-width: 240px;
+  display: inline-flex;
+}
+
+.art-hub-link:hover {
+  text-decoration: underline;
+}
+
+.art-hub-row-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.art-hub-meta-row,
+.art-hub-actions,
+.art-hub-ab-pins {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.art-hub-pre {
+  max-height: 420px;
+  overflow: auto;
+}
+
+.art-hub-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.art-hub-diff-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 1.1fr) minmax(70px, 1fr) minmax(80px, 1.1fr);
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+}
+
+.art-hub-diff-row.added {
+  border-color: color-mix(in srgb, var(--good) 55%, var(--rule));
+}
+
+.art-hub-diff-row.removed {
+  border-color: color-mix(in srgb, var(--error) 55%, var(--rule));
+}
+
+.art-hub-diff-row.changed {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--rule));
+}

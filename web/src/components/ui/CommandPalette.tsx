@@ -96,6 +96,15 @@ export function CommandPalette() {
         run: () => openExplore(),
       },
       {
+        id: "web:artifacts",
+        group: "Views",
+        title: "Artifacts & Lineage Hub",
+        subtitle: "Unified index over tachibana://artifact/*, Observatory slots & A/B diff",
+        badge: "Research",
+        keywords: "artifacts lineage diff compare fork dag export training",
+        run: () => openWebTab("artifacts"),
+      },
+      {
         id: "web:cluster",
         group: "Views",
         title: "Cluster Mesh",
