@@ -789,3 +789,158 @@
 .nb-op-card {
   gap: 4px;
 }
+
+
+/* ---- React Flow (@xyflow/react) DAG Canvas Theme ---- */
+
+.comp-canvas-rf {
+  background-image: none;
+  cursor: default;
+}
+
+.comp-canvas-rf:active {
+  cursor: default;
+}
+
+.comp-rf-wrap {
+  width: 100%;
+  height: 100%;
+  position: relative;
+}
+
+.comp-rf-loading {
+  padding: var(--s4);
+}
+
+.comp-rf-wrap .react-flow {
+  background: var(--surface);
+  --xy-background-color: var(--surface);
+  --xy-edge-stroke: var(--accent);
+  --xy-edge-stroke-selected: var(--warn);
+  --xy-edge-stroke-width: 2;
+  --xy-connectionline-stroke: var(--focus);
+  --xy-connectionline-stroke-width: 2;
+  --xy-controls-button-background-color: var(--raised);
+  --xy-controls-button-background-color-hover: color-mix(in srgb, var(--accent) 16%, var(--raised));
+  --xy-controls-button-color: var(--text);
+  --xy-controls-button-color-hover: var(--accent);
+  --xy-controls-button-border-color: var(--rule);
+  --xy-minimap-background-color: color-mix(in srgb, var(--raised) 90%, var(--surface));
+  --xy-minimap-mask-background-color: color-mix(in srgb, var(--surface) 70%, transparent);
+  --xy-minimap-node-background-color: color-mix(in srgb, var(--accent) 42%, var(--raised));
+  --xy-selection-background-color: color-mix(in srgb, var(--accent) 12%, transparent);
+  --xy-selection-border: 1px dashed var(--accent);
+}
+
+.comp-rf-wrap .react-flow__node-tachibana {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  width: auto;
+  box-shadow: none;
+}
+
+.comp-node.rf-comp-node {
+  position: relative;
+  transform: none;
+  left: auto;
+  top: auto;
+  width: 246px;
+}
+
+.comp-rf-wrap .react-flow__handle.rf-handle {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 11px;
+  height: 11px;
+  min-width: 11px;
+  min-height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--surface);
+  background: var(--muted);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.comp-rf-wrap .react-flow__handle.rf-handle.in {
+  left: -6px;
+}
+
+.comp-rf-wrap .react-flow__handle.rf-handle.out {
+  right: -6px;
+}
+
+.comp-rf-wrap .react-flow__handle.rf-handle[data-ptype="model"] { background: var(--warn); }
+.comp-rf-wrap .react-flow__handle.rf-handle[data-ptype="string"] { background: var(--accent); }
+.comp-rf-wrap .react-flow__handle.rf-handle[data-ptype="number"] { background: var(--good); }
+.comp-rf-wrap .react-flow__handle.rf-handle[data-ptype="array"] { background: var(--focus); }
+.comp-rf-wrap .react-flow__handle.rf-handle[data-ptype="boolean"] { background: var(--error); }
+
+.comp-rf-wrap .react-flow__handle.rf-handle.wired {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.comp-rf-wrap .react-flow__handle.rf-handle:hover {
+  transform: translateY(-50%) scale(1.25);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.comp-rf-wrap .react-flow__background-pattern {
+  fill: color-mix(in srgb, var(--muted) 32%, transparent);
+}
+
+.comp-rf-wrap .react-flow__edge-path {
+  stroke-width: 2.1px;
+}
+
+.comp-rf-wrap .rf-edge-model .react-flow__edge-path { stroke: var(--warn); }
+.comp-rf-wrap .rf-edge-string .react-flow__edge-path { stroke: var(--accent); }
+.comp-rf-wrap .rf-edge-number .react-flow__edge-path { stroke: var(--good); }
+.comp-rf-wrap .rf-edge-array .react-flow__edge-path { stroke: var(--focus); }
+.comp-rf-wrap .rf-edge-boolean .react-flow__edge-path { stroke: var(--error); }
+.comp-rf-wrap .rf-edge-active .react-flow__edge-path { stroke: var(--good); }
+
+.comp-rf-wrap .react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--warn);
+  stroke-width: 3px;
+}
+
+.comp-rf-wrap .react-flow__edge-text {
+  fill: var(--muted);
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
+
+.comp-rf-wrap .react-flow__edge-textbg {
+  fill: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+
+.comp-rf-wrap .react-flow__controls.rf-controls {
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r, 4px);
+  overflow: hidden;
+  box-shadow: var(--float-shadow);
+}
+
+.comp-rf-wrap .react-flow__controls.rf-controls button {
+  width: 26px;
+  height: 26px;
+}
+
+.comp-rf-wrap .react-flow__minimap.rf-minimap {
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r, 4px);
+  box-shadow: var(--float-shadow);
+}
+
+.comp-rf-wrap .rf-mini-input { fill: var(--good); }
+.comp-rf-wrap .rf-mini-output { fill: var(--warn); }
+.comp-rf-wrap .rf-mini-script,
+.comp-rf-wrap .rf-mini-branch { fill: var(--focus); }
+.comp-rf-wrap .rf-mini-op { fill: var(--accent); }
+
+.comp-toolbar .plat-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+}
