@@ -512,6 +512,9 @@ a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell 
 | `schedule_create` | sync | **`name`**, `trigger?`, `delay_s?`, `every_s?`, `cron?`, **`target`**, `enabled?`, `max_runs?` | `schedule` |
 | `schedule_list` | sync | — | `count`, `schedules` |
 | `schedule_control` | sync | **`id`**, **`action`** | schedule or run log |
+| `providers` | sync | `discover?` | `count`, `providers`, `models`, `warnings` |
+| `provider_add` | sync | **`id`**, **`url`**, `api_key?`, `default_model?`, `supports_logprobs?`, `timeout_secs?`, `probe?` | `registered`, `health`, `models` |
+| `provider_remove` | sync | **`id`** | `id`, `removed` |
 
 - Streamable HTTP MCP is served at `POST /mcp` and `GET /mcp` by `tachibana serve` ([agent-harness.md](agent-harness.md)); `tools/list` includes safety `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), and `resources/list` / `resources/read` expose `tachibana://artifact/<id>` URIs.
 - `events` keeps nothing between calls: hand the `cursor` of one answer to the next call
@@ -545,11 +548,11 @@ a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell 
   `finished` on `call:<call_id>`, where the call id over MCP is the request id. `progress`
   is coalesced: one event per label and per half percent of the total.
 
-That is 129 operations: 18 from the first headless pass, 40 wrapped library tools, 6 for
+That is 132 operations: 18 from the first headless pass, 40 wrapped library tools, 6 for
 flag and capture, 5 for the governor, 4 for Cart-LoRA adapters, 4 for settings, 8 for runs,
-6 for a front end, 8 for security and audit, 5 for cluster federation, 6 for the autonomous
-agent harness and artifacts, 11 for Lab DAG workflows and dataflow, and 8 for
-TachibanaScript, notebooks, and scheduled timers. A new op is one `OpDef` line in
+6 for a front end, 8 for security and audit, 5 for cluster federation, 3 for external inference
+providers, 6 for the autonomous agent harness and artifacts, 11 for Lab DAG workflows and
+dataflow, and 8 for TachibanaScript, notebooks, and scheduled timers. A new op is one `OpDef` line in
 `ops::OPS`, and `tools/list` and the CLI's `--help` follow from it.
 
 `verify` is the `golden_check.json` comparison of `tests/parity.rs` as an operation

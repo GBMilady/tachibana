@@ -49,13 +49,25 @@ pub enum ChatTemplate {
 impl ChatTemplate {
     /// Picks the canonical built-in template for an architecture/model family name.
     pub fn for_family(family: &str) -> Self {
-        match family.to_ascii_lowercase().as_str() {
-            "lain64" | "lain" => ChatTemplate::LainNavi,
-            "qwen" | "qwen2" | "qwen3" | "chatml" | "phi3" | "phi4" => ChatTemplate::ChatMl,
-            "llama" | "llama3" => ChatTemplate::Llama3,
-            "gemma" | "gemma2" | "gemma3" | "gemma3_text" => ChatTemplate::Gemma,
-            "mistral" | "mixtral" => ChatTemplate::Mistral,
-            _ => ChatTemplate::Plain,
+        let f = family.to_ascii_lowercase();
+        if f == "lain64" || f == "lain" {
+            ChatTemplate::LainNavi
+        } else if f.starts_with("qwen")
+            || f == "dflash"
+            || f.starts_with("inkling")
+            || f == "chatml"
+            || f.starts_with("phi3")
+            || f.starts_with("phi4")
+        {
+            ChatTemplate::ChatMl
+        } else if f == "llama" || f.starts_with("llama3") {
+            ChatTemplate::Llama3
+        } else if f.starts_with("gemma") {
+            ChatTemplate::Gemma
+        } else if f == "mistral" || f == "mixtral" {
+            ChatTemplate::Mistral
+        } else {
+            ChatTemplate::Plain
         }
     }
 
@@ -438,6 +450,57 @@ fn render_jinja_subset(template: &str, messages: &[ChatMessage], add_generation_
     let mut out = String::new();
     exec_tokens(&tokens, &mut env, &mut out);
     out
+}
+
+/// Splits inline reasoning blocks (`<think>...</think>`, `<thought>...</thought>`, or
+/// `<reasoning>...</reasoning>`) emitted by reasoning models such as Qwen4 or Inkling 2 Mini
+/// when an upstream server does not separate `reasoning_content`.
+///
+/// Returns `(reasoning, visible_content)`. If a reasoning tag is opened but never closed
+/// (for instance when generation hits `max_tokens` mid-thought), the text after the opening
+/// tag is returned as `reasoning` and any text before it as `visible_content`.
+pub fn split_reasoning(text: &str) -> (Option<String>, String) {
+    const TAGS: [(&str, &str); 3] = [
+        ("<think>", "</think>"),
+        ("<thought>", "</thought>"),
+        ("<reasoning>", "</reasoning>"),
+    ];
+    let mut reasoning_parts: Vec<&str> = Vec::new();
+    let mut visible = String::new();
+    let mut rest = text;
+
+    while !rest.is_empty() {
+        let next = TAGS
+            .iter()
+            .filter_map(|&(open, close)| rest.find(open).map(|pos| (pos, open, close)))
+            .min_by_key(|&(pos, _, _)| pos);
+        let Some((pos, open, close)) = next else {
+            visible.push_str(rest);
+            break;
+        };
+        visible.push_str(&rest[..pos]);
+        let after_open = &rest[pos + open.len()..];
+        if let Some(end) = after_open.find(close) {
+            let chunk = after_open[..end].trim();
+            if !chunk.is_empty() {
+                reasoning_parts.push(chunk);
+            }
+            rest = &after_open[end + close.len()..];
+        } else {
+            let chunk = after_open.trim();
+            if !chunk.is_empty() {
+                reasoning_parts.push(chunk);
+            }
+            break;
+        }
+    }
+
+    if reasoning_parts.is_empty() {
+        (None, text.to_string())
+    } else {
+        let visible_trimmed = visible.trim_start_matches(['\n', '\r']).to_string();
+        (Some(reasoning_parts.join("\n\n")), visible_trimmed)
+    }
 }
 
 #[cfg(test)]

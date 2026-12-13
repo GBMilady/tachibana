@@ -128,11 +128,45 @@ pub fn models_schema() -> Value {
 pub fn models(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: ModelsArgs = args(a)?;
     let entries = if a.rescan.unwrap_or(true) { ctx.rescan()? } else { ctx.entries() };
-    let out = json!({
+    let mut out = json!({
         "root": ctx.root.display().to_string(),
         "tokenizer": {"vocab_size": ctx.tok.vocab_size(), "sha256": ctx.tok_hash.sha256},
         "models": entries.iter().map(model_json).collect::<Vec<_>>(),
     });
+    // Include external provider models whenever non-native providers are registered.
+    let has_external = ctx.providers.list_providers().iter().any(|p| p.provider_id != "native");
+    if has_external {
+        let (all_desc, warnings) = ctx.providers.discover_all();
+        let ext: Vec<Value> = all_desc
+            .into_iter()
+            .filter(|d| d.provider_id != "native")
+            .map(|d| {
+                let qid = d.qualified_id();
+                json!({
+                    "id": qid,
+                    "model_id": d.id,
+                    "provider_id": d.provider_id,
+                    "display_name": d.display_name,
+                    "family": d.family,
+                    "format": d.format,
+                    "context_length": d.context_length,
+                    "params": d.params,
+                    "location": d.location,
+                    "capabilities": d.capabilities,
+                    "metadata": d.metadata,
+                })
+            })
+            .collect();
+        out["external_models"] = Value::Array(ext);
+        if !warnings.is_empty() {
+            out["provider_warnings"] = Value::Array(
+                warnings
+                    .into_iter()
+                    .map(|(provider, message)| json!({"provider": provider, "message": message}))
+                    .collect(),
+            );
+        }
+    }
     Ok(ctx.finish("models", out, &[]))
 }
 
@@ -149,7 +183,7 @@ pub fn model_info_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "model": {"type": "string", "description": "A model ID from `models`, or a directory containing config.json and model.safetensors."},
+            "model": {"type": "string", "description": "A model ID from `models`, a directory containing config.json and model.safetensors, a `.gguf` file path, or an external `provider:model_id`."},
             "weights": {"type": "boolean", "default": true, "description": "false: the config as scanned, without loading the model or hashing its weights (quant_summary, warnings, loaded_params, weights_sha256 and weights_bytes are then null). Default true."}
         },
         "required": ["model"],
@@ -159,6 +193,40 @@ pub fn model_info_schema() -> Value {
 
 pub fn model_info(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: ModelInfoArgs = args(a)?;
+    if ctx.is_external_model(&a.model) {
+        let loaded = ctx.providers.resolve_and_load(&a.model)?;
+        let d = loaded.descriptor();
+        let out = json!({
+            "id": d.qualified_id(),
+            "model_id": d.id,
+            "provider_id": d.provider_id,
+            "display_name": d.display_name,
+            "family": d.family,
+            "format": d.format,
+            "context_length": d.context_length,
+            "params": d.params,
+            "location": d.location,
+            "capabilities": d.capabilities,
+            "metadata": d.metadata,
+            "support": {"status": "ok"},
+        });
+        return Ok(ctx.finish("model_info", out, &[]));
+    }
+    let gguf_path = std::path::Path::new(&a.model);
+    if gguf_path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gguf")).unwrap_or(false) && gguf_path.is_file() {
+        let gguf = tachibana_core::gguf::GgufFile::open(gguf_path)?;
+        let summary = gguf.summary();
+        let bytes = std::fs::metadata(gguf_path).map(|m| m.len()).ok();
+        let out = json!({
+            "id": summary.name.clone().unwrap_or_else(|| gguf_path.file_stem().and_then(|s| s.to_str()).unwrap_or("gguf").to_string()),
+            "format": "gguf",
+            "path": gguf_path.display().to_string(),
+            "file_bytes": bytes,
+            "gguf": summary,
+            "support": {"status": if summary.native_runnable { "ok" } else { "warn" }, "reason": summary.recommended_reason},
+        });
+        return Ok(ctx.finish("model_info", out, &[]));
+    }
     let e = ctx.resolve(&a.model)?;
     let mut out = model_json(&e);
     out["config"] = e.cfg.as_ref().and_then(|c| serde_json::to_value(c).ok()).unwrap_or(Value::Null);
@@ -190,6 +258,8 @@ pub fn model_info(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
 #[serde(deny_unknown_fields)]
 struct TokenizeArgs {
     #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
     text: Option<String>,
     #[serde(default)]
     ids: Option<Vec<u32>>,
@@ -200,11 +270,12 @@ struct TokenizeArgs {
 pub fn tokenize_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Give `text` to encode it, or `ids` to decode them.",
+        "description": "Give `text` to encode it, or `ids` to decode them. Pass an external `provider:model` in `model` to use that server's tokenizer (e.g. `llama-server` `/tokenize` and `/detokenize`).",
         "properties": {
+            "model": {"type": "string", "description": "Optional external `provider:model` to tokenize via an external server (default: local Lain16k tokenizer)."},
             "text": {"type": "string", "description": "Text to encode. Special tokens such as <|lain|> or <mood: are matched from the text."},
             "ids": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Token IDs to decode."},
-            "bos": {"type": "boolean", "default": false, "description": "Prepend <|bos|> when encoding (default false)."}
+            "bos": {"type": "boolean", "default": false, "description": "Prepend <|bos|> / add_special when encoding (default false)."}
         },
         "additionalProperties": false
     })
@@ -212,6 +283,36 @@ pub fn tokenize_schema() -> Value {
 
 pub fn tokenize(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: TokenizeArgs = args(a)?;
+    if let Some(ref model_spec) = a.model {
+        if ctx.is_external_model(model_spec) {
+            let m = ctx.providers.resolve_and_load(model_spec)?;
+            return match (&a.text, &a.ids) {
+                (Some(_), Some(_)) => Err(bad("give text or ids, not both")),
+                (None, None) => Err(bad("give text (to encode) or ids (to decode)")),
+                (Some(t), None) => {
+                    let ids = m.tokenize(t, a.bos)?;
+                    let decoded = m.detokenize(&ids).unwrap_or_else(|_| t.clone());
+                    let out = json!({
+                        "model": m.descriptor().qualified_id(),
+                        "ids": ids,
+                        "count": ids.len(),
+                        "text": decoded,
+                    });
+                    Ok(ctx.finish("tokenize", out, &[]))
+                }
+                (None, Some(ids)) => {
+                    let text = m.detokenize(ids)?;
+                    let out = json!({
+                        "model": m.descriptor().qualified_id(),
+                        "ids": ids,
+                        "count": ids.len(),
+                        "text": text,
+                    });
+                    Ok(ctx.finish("tokenize", out, &[]))
+                }
+            };
+        }
+    }
     let ids = match (&a.text, &a.ids) {
         (Some(_), Some(_)) => return Err(bad("give text or ids, not both")),
         (None, None) => return Err(bad("give text (to encode) or ids (to decode)")),

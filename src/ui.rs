@@ -83,7 +83,7 @@ pub fn group_of(name: &str) -> usize {
         17
     } else if p("auth_") || name == "audit_log" {
         18
-    } else if p("cluster_") {
+    } else if p("cluster_") || p("provider") {
         19
     } else if p("harness_") || p("artifact") {
         20

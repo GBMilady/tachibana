@@ -1363,7 +1363,7 @@ fn every_op_of_the_wave_is_registered_listed_and_typed() {
             assert!(schema["properties"].get(r.as_str().unwrap()).is_some(), "{name}: required {r} is not a property");
         }
     }
-    assert_eq!(ops::OPS.len(), 18 + 41 + 5 + 6 + 4 + 4 + 8 + 6 + 37, "the count in README.md and docs/mcp.md: first pass, wrapped tools, governor, flags, adapters, settings, runs, front end, and platform ops");
+    assert_eq!(ops::OPS.len(), 18 + 41 + 5 + 6 + 4 + 4 + 8 + 6 + 40, "the count in README.md and docs/mcp.md: first pass, wrapped tools, governor, flags, adapters, settings, runs, front end, and platform ops");
     // an unknown argument is a usage error on every one of them
     let ctx = roomy();
     for (name, _) in table {

@@ -104,6 +104,8 @@ pub fn required_role(op_name: &str) -> Option<Role> {
         | "audit_log"
         | "cluster_node_add"
         | "cluster_node_remove"
+        | "provider_add"
+        | "provider_remove"
         | "workflow_delete"
         | "schedule_control" => Role::Operator,
 
@@ -133,6 +135,7 @@ pub fn required_role(op_name: &str) -> Option<Role> {
         | "latent_neighbors"
         | "auth_whoami"
         | "cluster_nodes"
+        | "providers"
         | "harness_status"
         | "harness_list"
         | "artifacts_list"
@@ -252,6 +255,7 @@ pub fn tool_annotations(op_name: &str) -> ToolAnnotations {
             | "model_unload"
             | "adapter_unload"
             | "cluster_node_remove"
+            | "provider_remove"
             | "job_cancel"
             | "run_stop"
             | "run_close"
@@ -269,6 +273,8 @@ pub fn tool_annotations(op_name: &str) -> ToolAnnotations {
             | "cluster_node_add"
             | "cluster_dispatch"
             | "cluster_broadcast"
+            | "providers"
+            | "provider_add"
             | "harness_run"
             | "workflow_run"
             | "batch_fanout"
@@ -278,7 +284,7 @@ pub fn tool_annotations(op_name: &str) -> ToolAnnotations {
     let idempotent = read_only
         || matches!(
             op_name,
-            "model_unload" | "adapter_unload" | "resources_policy" | "cluster_node_remove"
+            "model_unload" | "adapter_unload" | "resources_policy" | "cluster_node_remove" | "provider_remove"
         );
     ToolAnnotations { read_only, destructive, idempotent, open_world }
 }

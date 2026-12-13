@@ -1,25 +1,32 @@
-//! `OpenAiHttpProvider`: first-class out-of-process HTTP+SSE client for `vLLM`, `SGLang`,
-//! `llama-server`, `Ollama` (`/v1`), and any OpenAI-compatible inference endpoint.
+//! `OpenAiHttpProvider`: first-class out-of-process HTTP+SSE client for `llama-server`
+//! (`llama.cpp` — including Qwen4 + DFlash2 speculative decoding and Inkling 2 Mini looped MoE),
+//! `vLLM`, `SGLang`, `Ollama` (`/v1`), and any OpenAI-compatible inference endpoint.
 //!
 //! Advertises `text_generation` (and optional top-k `logprobs`), returning structured
 //! `capability_unsupported` diagnostics if a caller requests white-box probe/surgery ops.
+//! Automatically probes `llama-server` `/health` & `/props` when present to discover exact
+//! `n_ctx`, vision/audio modalities (`mmproj`), model family hints, and captures `reasoning_content`,
+//! inline `<think>...</think>` blocks, `usage`, and `timings` (including DFlash2 `draft_n` /
+//! `draft_n_accepted` acceptance rates).
 
 use crate::capabilities::EngineCapabilities;
+use crate::chat_template::split_reasoning;
 use crate::providers::ffi::compiled_ffi_backends;
 use crate::providers::{
-    GenerateChunk, GenerateRequest, GenerateResponse, InferenceProvider, ModelDescriptor, ProviderHealth, ProviderModel, TokenLogprob,
+    GenerateChunk, GenerateRequest, GenerateResponse, GenerationTimings, InferenceProvider, ModelDescriptor, ProviderHealth, ProviderModel, TokenLogprob,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::io::{BufRead, BufReader};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenAiProviderConfig {
     pub id: String,
-    /// Base URL without trailing slash (e.g. `http://127.0.0.1:8000` or `http://127.0.0.1:11434`).
+    /// Base URL without trailing slash (e.g. `http://127.0.0.1:8080`, `http://127.0.0.1:8000`,
+    /// or `http://127.0.0.1:11434`).
     pub base_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -33,7 +40,7 @@ pub struct OpenAiProviderConfig {
 }
 
 fn default_timeout_secs() -> u64 {
-    120
+    300
 }
 
 impl OpenAiProviderConfig {
@@ -49,10 +56,13 @@ impl OpenAiProviderConfig {
     }
 }
 
-/// Out-of-process HTTP+SSE provider targeting vLLM, SGLang, llama-server, Ollama, or OpenAI APIs.
+/// Out-of-process HTTP+SSE provider targeting `llama-server`, `vLLM`, `SGLang`, `Ollama`,
+/// or OpenAI-compatible APIs.
 pub struct OpenAiHttpProvider {
     cfg: OpenAiProviderConfig,
     client: reqwest::blocking::Client,
+    /// Cached `llama-server` `/props` response (populated lazily once during `discover`).
+    cached_props: RwLock<Option<Option<Value>>>,
 }
 
 impl OpenAiHttpProvider {
@@ -62,15 +72,19 @@ impl OpenAiHttpProvider {
             .timeout(Duration::from_secs(cfg.timeout_secs.max(1)))
             .build()
             .context("building OpenAI HTTP client")?;
-        Ok(Self { cfg, client })
+        Ok(Self { cfg, client, cached_props: RwLock::new(None) })
+    }
+
+    pub fn config(&self) -> &OpenAiProviderConfig {
+        &self.cfg
     }
 
     fn endpoint(&self, suffix: &str) -> String {
-        if self.cfg.base_url.ends_with("/v1") {
-            format!("{}{}", self.cfg.base_url, suffix.trim_start_matches("/v1"))
-        } else {
-            format!("{}{}", self.cfg.base_url, suffix)
-        }
+        join_endpoint(&self.cfg.base_url, suffix)
+    }
+
+    fn root_endpoint(&self, suffix: &str) -> String {
+        join_root_endpoint(&self.cfg.base_url, suffix)
     }
 
     fn auth(&self, req: reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder {
@@ -85,21 +99,84 @@ impl OpenAiHttpProvider {
         EngineCapabilities::remote_http(self.cfg.supports_logprobs, 20)
     }
 
-    fn descriptor_for(&self, model_id: &str, owned_by: Option<&str>) -> ModelDescriptor {
+    /// Opportunistically probes `llama-server`'s `GET /props` endpoint (cached once per provider).
+    fn fetch_llama_props(&self, force_refresh: bool) -> Option<Value> {
+        if !force_refresh {
+            if let Some(cached) = self.cached_props.read().unwrap_or_else(|p| p.into_inner()).as_ref() {
+                return cached.clone();
+            }
+        }
+        let url = self.root_endpoint("/props");
+        let parsed = self
+            .auth(self.client.get(&url).timeout(Duration::from_secs(5)))
+            .send()
+            .ok()
+            .filter(|r| r.status().is_success())
+            .and_then(|r| r.json::<Value>().ok())
+            .filter(|v| v.get("default_generation_settings").is_some() || v.get("model_alias").is_some() || v.get("total_slots").is_some());
+        *self.cached_props.write().unwrap_or_else(|p| p.into_inner()) = Some(parsed.clone());
+        parsed
+    }
+
+    fn cached_llama_props(&self) -> Option<Value> {
+        self.cached_props
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|opt| opt.clone())
+    }
+
+    fn descriptor_for(&self, model_id: &str, owned_by: Option<&str>, props: Option<&Value>, raw_item: Option<&Value>) -> ModelDescriptor {
+        let alias = props.and_then(|p| p.get("model_alias")).and_then(Value::as_str);
+        let family = infer_model_family(model_id, alias, owned_by);
+        let context_length = props
+            .and_then(|p| p.pointer("/default_generation_settings/n_ctx"))
+            .and_then(Value::as_u64)
+            .or_else(|| raw_item.and_then(|i| i.pointer("/meta/n_ctx_train")).and_then(Value::as_u64))
+            .map(|v| v as usize);
+        let params = raw_item
+            .and_then(|i| i.pointer("/meta/n_params"))
+            .and_then(Value::as_u64);
+
+        let mut meta = Map::new();
+        meta.insert("supports_top_logprobs".into(), json!(self.cfg.supports_logprobs));
+        if let Some(p) = props {
+            meta.insert("server_kind".into(), json!("llama-server"));
+            if let Some(m) = p.get("modalities") {
+                meta.insert("modalities".into(), m.clone());
+                if let Some(vis) = m.get("vision").and_then(Value::as_bool) {
+                    meta.insert("supports_vision".into(), json!(vis));
+                }
+            }
+            if let Some(slots) = p.get("total_slots").and_then(Value::as_u64) {
+                meta.insert("total_slots".into(), json!(slots));
+            }
+            if let Some(alias) = alias {
+                meta.insert("model_alias".into(), json!(alias));
+            }
+            if let Some(caps) = p.get("chat_template_caps") {
+                meta.insert("chat_template_caps".into(), caps.clone());
+            }
+            if let Some(build) = p.get("build_info").and_then(Value::as_str) {
+                meta.insert("build_info".into(), json!(build));
+            }
+        }
+        if let Some(hints) = family_profile_hints(&family) {
+            meta.insert("profile_hints".into(), hints);
+        }
+
         ModelDescriptor {
             id: model_id.to_string(),
             provider_id: self.cfg.id.clone(),
-            display_name: model_id.to_string(),
-            family: owned_by.unwrap_or("openai-compatible").to_string(),
-            format: "remote-http".into(),
+            display_name: alias.filter(|a| !a.is_empty()).unwrap_or(model_id).to_string(),
+            family,
+            format: if props.is_some() { "llama-server".into() } else { "remote-http".into() },
             capabilities: self.capabilities(),
             sites: Vec::new(),
-            context_length: None,
-            params: None,
+            context_length,
+            params,
             location: Some(self.cfg.base_url.clone()),
-            metadata: json!({
-                "supports_top_logprobs": self.cfg.supports_logprobs,
-            }),
+            metadata: Value::Object(meta),
         }
     }
 }
@@ -115,7 +192,7 @@ impl InferenceProvider for OpenAiHttpProvider {
 
     fn health(&self) -> ProviderHealth {
         let url = self.endpoint("/v1/models");
-        match self.auth(self.client.get(&url)).send() {
+        match self.auth(self.client.get(&url).timeout(Duration::from_secs(5))).send() {
             Ok(r) if r.status().is_success() => ProviderHealth {
                 provider_id: self.cfg.id.clone(),
                 kind: self.kind().into(),
@@ -123,13 +200,47 @@ impl InferenceProvider for OpenAiHttpProvider {
                 detail: format!("reachable at {}", self.cfg.base_url),
                 compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
             },
-            Ok(r) => ProviderHealth {
-                provider_id: self.cfg.id.clone(),
-                kind: self.kind().into(),
-                healthy: false,
-                detail: format!("HTTP {} from {}", r.status(), url),
-                compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
-            },
+            Ok(r) if r.status().as_u16() == 503 => {
+                let body = r.text().unwrap_or_default();
+                let detail = if body.contains("Loading model") || body.contains("unavailable") {
+                    format!("server busy / loading model at {} (HTTP 503)", self.cfg.base_url)
+                } else {
+                    format!("HTTP 503 from {url}")
+                };
+                ProviderHealth {
+                    provider_id: self.cfg.id.clone(),
+                    kind: self.kind().into(),
+                    healthy: false,
+                    detail,
+                    compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
+                }
+            }
+            Ok(r) => {
+                // Fall back to llama-server `/health` if `/v1/models` returned a non-2xx status.
+                let health_url = self.root_endpoint("/health");
+                if let Ok(hr) = self.auth(self.client.get(&health_url).timeout(Duration::from_secs(5))).send() {
+                    if hr.status().is_success() {
+                        if let Ok(v) = hr.json::<Value>() {
+                            if let Some(st) = v.get("status").and_then(Value::as_str) {
+                                return ProviderHealth {
+                                    provider_id: self.cfg.id.clone(),
+                                    kind: self.kind().into(),
+                                    healthy: st == "ok" || st == "healthy",
+                                    detail: format!("llama-server status={st} at {}", self.cfg.base_url),
+                                    compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
+                                };
+                            }
+                        }
+                    }
+                }
+                ProviderHealth {
+                    provider_id: self.cfg.id.clone(),
+                    kind: self.kind().into(),
+                    healthy: false,
+                    detail: format!("HTTP {} from {}", r.status(), url),
+                    compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
+                }
+            }
             Err(e) => ProviderHealth {
                 provider_id: self.cfg.id.clone(),
                 kind: self.kind().into(),
@@ -144,32 +255,54 @@ impl InferenceProvider for OpenAiHttpProvider {
         let url = self.endpoint("/v1/models");
         let resp = self.auth(self.client.get(&url)).send().with_context(|| format!("GET {url}"))?;
         if !resp.status().is_success() {
+            let props = self.fetch_llama_props(true);
             if let Some(def) = &self.cfg.default_model {
-                return Ok(vec![self.descriptor_for(def, None)]);
+                return Ok(vec![self.descriptor_for(def, None, props.as_ref(), None)]);
+            }
+            if let Some(alias) = props.as_ref().and_then(|p| p.get("model_alias")).and_then(Value::as_str) {
+                return Ok(vec![self.descriptor_for(alias, Some("llamacpp"), props.as_ref(), None)]);
             }
             bail!("GET {url} returned HTTP {}", resp.status());
         }
+        let server_hdr_llama = resp
+            .headers()
+            .get(reqwest::header::SERVER)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_ascii_lowercase().contains("llama"))
+            .unwrap_or(false);
         let body: Value = resp.json().with_context(|| format!("parsing JSON from {url}"))?;
+        let items: Vec<&Value> = body.get("data").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
+        let looks_like_llama = server_hdr_llama
+            || items.is_empty()
+            || items.iter().any(|it| {
+                it.get("owned_by")
+                    .and_then(Value::as_str)
+                    .map(|o| o.eq_ignore_ascii_case("llamacpp"))
+                    .unwrap_or(false)
+                    || it.get("meta").is_some()
+            });
+        let props = if looks_like_llama { self.fetch_llama_props(true) } else { None };
         let mut out = Vec::new();
-        if let Some(arr) = body.get("data").and_then(Value::as_array) {
-            for item in arr {
-                if let Some(id) = item.get("id").and_then(Value::as_str) {
-                    let owner = item.get("owned_by").and_then(Value::as_str);
-                    out.push(self.descriptor_for(id, owner));
-                }
+        for item in items {
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                let owner = item.get("owned_by").and_then(Value::as_str);
+                out.push(self.descriptor_for(id, owner, props.as_ref(), Some(item)));
             }
         }
         if out.is_empty() {
             if let Some(def) = &self.cfg.default_model {
-                out.push(self.descriptor_for(def, None));
+                out.push(self.descriptor_for(def, None, props.as_ref(), None));
+            } else if let Some(alias) = props.as_ref().and_then(|p| p.get("model_alias")).and_then(Value::as_str) {
+                out.push(self.descriptor_for(alias, Some("llamacpp"), props.as_ref(), None));
             }
         }
         Ok(out)
     }
 
     fn load(&self, model_id: &str) -> Result<Arc<dyn ProviderModel>> {
+        let props = self.cached_llama_props();
         Ok(Arc::new(OpenAiHttpModel {
-            descriptor: self.descriptor_for(model_id, None),
+            descriptor: self.descriptor_for(model_id, None, props.as_ref(), None),
             cfg: self.cfg.clone(),
             client: self.client.clone(),
         }))
@@ -184,30 +317,79 @@ struct OpenAiHttpModel {
 
 impl OpenAiHttpModel {
     fn endpoint(&self, suffix: &str) -> String {
-        if self.cfg.base_url.ends_with("/v1") {
-            format!("{}{}", self.cfg.base_url, suffix.trim_start_matches("/v1"))
-        } else {
-            format!("{}{}", self.cfg.base_url, suffix)
-        }
+        join_endpoint(&self.cfg.base_url, suffix)
+    }
+
+    fn root_endpoint(&self, suffix: &str) -> String {
+        join_root_endpoint(&self.cfg.base_url, suffix)
     }
 
     fn parse_logprobs(v: &Value) -> Vec<TokenLogprob> {
         let mut out = Vec::new();
-        let Some(items) = v.pointer("/logprobs/content").and_then(Value::as_array) else { return out };
-        for item in items {
-            let token = item.get("token").and_then(Value::as_str).unwrap_or_default().to_string();
-            let logprob = item.get("logprob").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            let mut alts = Vec::new();
-            if let Some(top) = item.get("top_logprobs").and_then(Value::as_array) {
-                for t in top {
-                    if let (Some(tok), Some(lp)) = (t.get("token").and_then(Value::as_str), t.get("logprob").and_then(Value::as_f64)) {
-                        alts.push((tok.to_string(), lp as f32));
+        if let Some(items) = v.pointer("/logprobs/content").and_then(Value::as_array) {
+            for item in items {
+                let token = item.get("token").and_then(Value::as_str).unwrap_or_default().to_string();
+                let logprob = item.get("logprob").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let mut alts = Vec::new();
+                if let Some(top) = item.get("top_logprobs").and_then(Value::as_array) {
+                    for t in top {
+                        if let (Some(tok), Some(lp)) = (t.get("token").and_then(Value::as_str), t.get("logprob").and_then(Value::as_f64)) {
+                            alts.push((tok.to_string(), lp as f32));
+                        }
                     }
                 }
+                out.push(TokenLogprob { token, logprob, top_alternatives: alts });
             }
-            out.push(TokenLogprob { token, logprob, top_alternatives: alts });
+            return out;
+        }
+        // Fallback for `/v1/completions` OpenAI logprobs or llama-server `completion_probabilities`.
+        if let Some(items) = v.get("completion_probabilities").and_then(Value::as_array) {
+            for item in items {
+                let token = item
+                    .get("token")
+                    .or_else(|| item.get("content"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let logprob = item.get("logprob").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let mut alts = Vec::new();
+                if let Some(top) = item.get("top_logprobs").or_else(|| item.get("probs")).and_then(Value::as_array) {
+                    for t in top {
+                        let tok = t.get("token").or_else(|| t.get("tok_str")).and_then(Value::as_str);
+                        let lp = t.get("logprob").and_then(Value::as_f64);
+                        if let (Some(tok), Some(lp)) = (tok, lp) {
+                            alts.push((tok.to_string(), lp as f32));
+                        }
+                    }
+                }
+                out.push(TokenLogprob { token, logprob, top_alternatives: alts });
+            }
         }
         out
+    }
+
+    fn parse_timings(root: &Value) -> Option<GenerationTimings> {
+        let t = root.get("timings")?.as_object()?;
+        let get_u = |k: &str| t.get(k).and_then(Value::as_u64).map(|x| x as usize);
+        let get_f = |k: &str| t.get(k).and_then(Value::as_f64);
+        let draft_n = get_u("draft_n");
+        let draft_n_accepted = get_u("draft_n_accepted");
+        let draft_accept_rate = match (draft_n, draft_n_accepted) {
+            (Some(n), Some(acc)) if n > 0 => Some(acc as f64 / n as f64),
+            _ => None,
+        };
+        Some(GenerationTimings {
+            cache_n: get_u("cache_n"),
+            prompt_n: get_u("prompt_n"),
+            prompt_ms: get_f("prompt_ms"),
+            prompt_per_second: get_f("prompt_per_second"),
+            predicted_n: get_u("predicted_n"),
+            predicted_ms: get_f("predicted_ms"),
+            predicted_per_second: get_f("predicted_per_second"),
+            draft_n,
+            draft_n_accepted,
+            draft_accept_rate,
+        })
     }
 }
 
@@ -246,6 +428,20 @@ impl ProviderModel for OpenAiHttpModel {
                 "stream": streaming,
             })
         };
+        if streaming {
+            payload["stream_options"] = json!({"include_usage": true});
+        }
+        if let Some(top_k) = req.top_k {
+            // Preserve `0` explicitly (required by Inkling 2 Mini recommended sampling).
+            payload["top_k"] = json!(top_k);
+        }
+        if let Some(min_p) = req.min_p {
+            // Preserve `0.0` explicitly (required by Inkling 2 Mini recommended sampling).
+            payload["min_p"] = json!(min_p);
+        }
+        if let Some(rp) = req.repeat_penalty {
+            payload["repeat_penalty"] = json!(rp);
+        }
         if let Some(seed) = req.seed {
             payload["seed"] = json!(seed);
         }
@@ -253,9 +449,35 @@ impl ProviderModel for OpenAiHttpModel {
             payload["stop"] = json!(req.stop);
         }
         if let Some(top_n) = req.top_logprobs {
-            if self.cfg.supports_logprobs && use_chat {
-                payload["logprobs"] = json!(true);
-                payload["top_logprobs"] = json!(top_n);
+            if self.cfg.supports_logprobs {
+                if use_chat {
+                    payload["logprobs"] = json!(true);
+                    payload["top_logprobs"] = json!(top_n);
+                } else {
+                    payload["logprobs"] = json!(top_n);
+                }
+            }
+        }
+        // Build `chat_template_kwargs` ONLY when explicitly requested so servers with strict
+        // Jinja validation (such as Qwen4 templates rejecting unknown `reasoning_effort` values)
+        // never fail with HTTP 400 on default calls.
+        let mut tmpl_kwargs = req.chat_template_kwargs.clone().unwrap_or_default();
+        if let Some(et) = req.enable_thinking {
+            tmpl_kwargs.insert("enable_thinking".into(), json!(et));
+        }
+        if let Some(ref effort) = req.reasoning_effort {
+            if !effort.trim().is_empty() {
+                tmpl_kwargs.insert("reasoning_effort".into(), json!(effort.trim()));
+            }
+        }
+        if !tmpl_kwargs.is_empty() && use_chat {
+            payload["chat_template_kwargs"] = Value::Object(tmpl_kwargs);
+        }
+        if let Some(extra) = &req.extra_body {
+            if let Some(obj) = payload.as_object_mut() {
+                for (k, v) in extra {
+                    obj.insert(k.clone(), v.clone());
+                }
             }
         }
 
@@ -274,9 +496,13 @@ impl ProviderModel for OpenAiHttpModel {
             let mut reader = BufReader::new(resp);
             let mut line = String::new();
             let mut text = String::new();
+            let mut reasoning = String::new();
             let mut finish_reason = "stop".to_string();
             let mut logprobs = Vec::new();
-            let mut completion_tokens = 0usize;
+            let mut chunk_tokens = 0usize;
+            let mut prompt_tokens = None;
+            let mut completion_tokens = None;
+            let mut timings = None;
 
             loop {
                 line.clear();
@@ -289,15 +515,35 @@ impl ProviderModel for OpenAiHttpModel {
                 let data = data.trim();
                 if data == "[DONE]" {
                     if let Some(cb) = on_chunk.as_deref_mut() {
-                        cb(GenerateChunk { text: String::new(), logprob: None, finished: true, finish_reason: Some(finish_reason.clone()) });
+                        cb(GenerateChunk {
+                            text: String::new(),
+                            reasoning: None,
+                            logprob: None,
+                            finished: true,
+                            finish_reason: Some(finish_reason.clone()),
+                        });
                     }
                     break;
                 }
                 let Ok(ev) = serde_json::from_str::<Value>(data) else { continue };
+                if let Some(pt) = ev.pointer("/usage/prompt_tokens").and_then(Value::as_u64) {
+                    prompt_tokens = Some(pt as usize);
+                }
+                if let Some(ct) = ev.pointer("/usage/completion_tokens").and_then(Value::as_u64) {
+                    completion_tokens = Some(ct as usize);
+                }
+                if let Some(t) = Self::parse_timings(&ev) {
+                    timings = Some(t);
+                }
                 let Some(choice) = ev.pointer("/choices/0") else { continue };
                 let delta_text = choice
                     .pointer("/delta/content")
                     .or_else(|| choice.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let delta_reasoning = choice
+                    .pointer("/delta/reasoning_content")
+                    .or_else(|| choice.pointer("/delta/reasoning"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let fr = choice.get("finish_reason").and_then(Value::as_str).map(String::from);
@@ -309,45 +555,208 @@ impl ProviderModel for OpenAiHttpModel {
                 logprobs.append(&mut lps);
                 if !delta_text.is_empty() {
                     text.push_str(delta_text);
-                    completion_tokens += 1;
+                    chunk_tokens += 1;
                 }
-                if !delta_text.is_empty() || fr.is_some() {
+                if !delta_reasoning.is_empty() {
+                    reasoning.push_str(delta_reasoning);
+                    chunk_tokens += 1;
+                }
+                if !delta_text.is_empty() || !delta_reasoning.is_empty() || fr.is_some() {
                     if let Some(cb) = on_chunk.as_deref_mut() {
-                        cb(GenerateChunk { text: delta_text.to_string(), logprob: first_lp, finished: fr.is_some(), finish_reason: fr });
+                        cb(GenerateChunk {
+                            text: delta_text.to_string(),
+                            reasoning: (!delta_reasoning.is_empty()).then(|| delta_reasoning.to_string()),
+                            logprob: first_lp,
+                            finished: fr.is_some(),
+                            finish_reason: fr,
+                        });
                     }
                 }
             }
 
+            let (final_reasoning, final_text) = if reasoning.is_empty() {
+                split_reasoning(&text)
+            } else {
+                (Some(reasoning), text)
+            };
+            let final_prompt_tokens = prompt_tokens.or_else(|| timings.as_ref().and_then(|t| t.prompt_n));
+            let final_completion_tokens = completion_tokens
+                .or_else(|| timings.as_ref().and_then(|t| t.predicted_n))
+                .or(Some(chunk_tokens));
+
             Ok(GenerateResponse {
-                text,
+                text: final_text,
+                reasoning: final_reasoning,
                 finish_reason,
-                prompt_tokens: None,
-                completion_tokens: Some(completion_tokens),
+                prompt_tokens: final_prompt_tokens,
+                completion_tokens: final_completion_tokens,
                 logprobs,
+                timings,
                 elapsed_ms: t0.elapsed().as_millis() as u64,
             })
         } else {
             let body: Value = resp.json().with_context(|| format!("parsing response JSON from {url}"))?;
             let choice = body.pointer("/choices/0").ok_or_else(|| anyhow!("missing choices[0] in OpenAI response"))?;
-            let text = choice
+            let raw_text = choice
                 .pointer("/message/content")
                 .or_else(|| choice.get("text"))
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
+            let raw_reasoning = choice
+                .pointer("/message/reasoning_content")
+                .or_else(|| choice.pointer("/message/reasoning"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let (final_reasoning, final_text) = if raw_reasoning.is_some() {
+                (raw_reasoning, raw_text)
+            } else {
+                split_reasoning(&raw_text)
+            };
             let finish_reason = choice.get("finish_reason").and_then(Value::as_str).unwrap_or("stop").to_string();
-            let prompt_tokens = body.pointer("/usage/prompt_tokens").and_then(Value::as_u64).map(|x| x as usize);
-            let completion_tokens = body.pointer("/usage/completion_tokens").and_then(Value::as_u64).map(|x| x as usize);
+            let timings = Self::parse_timings(&body);
+            let prompt_tokens = body
+                .pointer("/usage/prompt_tokens")
+                .and_then(Value::as_u64)
+                .map(|x| x as usize)
+                .or_else(|| timings.as_ref().and_then(|t| t.prompt_n));
+            let completion_tokens = body
+                .pointer("/usage/completion_tokens")
+                .and_then(Value::as_u64)
+                .map(|x| x as usize)
+                .or_else(|| timings.as_ref().and_then(|t| t.predicted_n));
             let logprobs = Self::parse_logprobs(choice);
 
             Ok(GenerateResponse {
-                text,
+                text: final_text,
+                reasoning: final_reasoning,
                 finish_reason,
                 prompt_tokens,
                 completion_tokens,
                 logprobs,
+                timings,
                 elapsed_ms: t0.elapsed().as_millis() as u64,
             })
         }
+    }
+
+    fn tokenize(&self, text: &str, add_special: bool) -> Result<Vec<u32>> {
+        let url = self.root_endpoint("/tokenize");
+        let mut builder = self.client.post(&url).json(&json!({
+            "content": text,
+            "add_special": add_special,
+            "parse_special": true,
+        }));
+        if let Some(k) = &self.cfg.api_key {
+            builder = builder.bearer_auth(k);
+        }
+        let resp = builder.send().with_context(|| format!("POST {url}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().unwrap_or_default();
+            bail!("POST {url} failed with HTTP {status}: {body}");
+        }
+        let body: Value = resp.json().with_context(|| format!("parsing JSON from {url}"))?;
+        let arr = body
+            .get("tokens")
+            .and_then(Value::as_array)
+            .ok_or_else(|| anyhow!("missing `tokens` array in response from {url}"))?;
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            if let Some(id) = item.as_u64() {
+                out.push(id as u32);
+            } else if let Some(id) = item.get("id").and_then(Value::as_u64) {
+                out.push(id as u32);
+            }
+        }
+        Ok(out)
+    }
+
+    fn detokenize(&self, ids: &[u32]) -> Result<String> {
+        let url = self.root_endpoint("/detokenize");
+        let mut builder = self.client.post(&url).json(&json!({ "tokens": ids }));
+        if let Some(k) = &self.cfg.api_key {
+            builder = builder.bearer_auth(k);
+        }
+        let resp = builder.send().with_context(|| format!("POST {url}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().unwrap_or_default();
+            bail!("POST {url} failed with HTTP {status}: {body}");
+        }
+        let body: Value = resp.json().with_context(|| format!("parsing JSON from {url}"))?;
+        body.get("content")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .ok_or_else(|| anyhow!("missing `content` string in response from {url}"))
+    }
+}
+
+fn join_endpoint(base_url: &str, suffix: &str) -> String {
+    if base_url.ends_with("/v1") {
+        format!("{}{}", base_url, suffix.trim_start_matches("/v1"))
+    } else {
+        format!("{base_url}{suffix}")
+    }
+}
+
+fn join_root_endpoint(base_url: &str, suffix: &str) -> String {
+    let root = base_url.strip_suffix("/v1").unwrap_or(base_url);
+    format!("{root}{suffix}")
+}
+
+/// Infers canonical model family from model ID, `llama-server` `model_alias`, or `owned_by`.
+pub fn infer_model_family(model_id: &str, alias: Option<&str>, owned_by: Option<&str>) -> String {
+    let hay = format!(
+        "{} {}",
+        model_id.to_ascii_lowercase(),
+        alias.unwrap_or_default().to_ascii_lowercase()
+    );
+    if hay.contains("qwen4") || hay.contains("qwen-4") || hay.contains("qwen4exp") {
+        "qwen4".into()
+    } else if hay.contains("dflash") {
+        "dflash".into()
+    } else if hay.contains("inkling") {
+        "inkling2".into()
+    } else if hay.contains("qwen3.5") || hay.contains("qwen35") || hay.contains("qwen3_5") {
+        "qwen3.5".into()
+    } else if hay.contains("qwen3") {
+        "qwen3".into()
+    } else if hay.contains("qwen2") || hay.contains("qwen") {
+        "qwen2".into()
+    } else if hay.contains("gemma3") || hay.contains("gemma-3") {
+        "gemma3".into()
+    } else if hay.contains("gemma2") || hay.contains("gemma-2") {
+        "gemma2".into()
+    } else if hay.contains("gemma") {
+        "gemma".into()
+    } else if hay.contains("mixtral") {
+        "mixtral".into()
+    } else if hay.contains("mistral") {
+        "mistral".into()
+    } else if hay.contains("llama") {
+        "llama".into()
+    } else {
+        owned_by.unwrap_or("openai-compatible").to_string()
+    }
+}
+
+/// Family-specific sampling and reasoning control hints for external servers.
+fn family_profile_hints(family: &str) -> Option<Value> {
+    match family {
+        "qwen4" => Some(json!({
+            "thinking_control": "enable_thinking",
+            "avoid_default_reasoning_effort": true,
+            "recommended_sampling": { "temperature": 1.0, "top_p": 0.95, "top_k": 20 },
+            "speculative_timings": "timings.draft_n / timings.draft_n_accepted (DFlash2)",
+        })),
+        "inkling2" => Some(json!({
+            "thinking_control": "reasoning_effort",
+            "reasoning_effort_levels": ["none", "minimal", "low", "medium", "high", "xhigh"],
+            "recommended_sampling": { "temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0 },
+            "architecture_note": "24 physical layers with 12-layer looped core x3 (48 effective layers); requires llama.cpp >= b12600",
+        })),
+        _ => None,
     }
 }

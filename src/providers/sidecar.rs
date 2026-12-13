@@ -281,6 +281,7 @@ impl ProviderModel for SidecarModel {
         if let Some(cb) = on_chunk.as_deref_mut() {
             cb(GenerateChunk {
                 text: parsed.text.clone(),
+                reasoning: parsed.reasoning.clone(),
                 logprob: parsed.logprobs.first().cloned(),
                 finished: true,
                 finish_reason: Some(parsed.finish_reason.clone()),

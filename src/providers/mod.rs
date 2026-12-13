@@ -218,12 +218,33 @@ pub struct GenerateRequest {
     pub temperature: f32,
     #[serde(default = "default_top_p")]
     pub top_p: f32,
+    /// Optional top-k cap (e.g., `20` for Qwen4, `0` to disable for Inkling 2 Mini).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<usize>,
+    /// Optional min-p threshold (e.g., `0.0` to disable for Inkling 2 Mini).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_penalty: Option<f32>,
     #[serde(default)]
     pub seed: Option<u64>,
     #[serde(default)]
     pub stop: Vec<String>,
     #[serde(default)]
     pub top_logprobs: Option<usize>,
+    /// Explicit Qwen3/Qwen4 thinking toggle forwarded in `chat_template_kwargs.enable_thinking`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_thinking: Option<bool>,
+    /// Explicit reasoning depth (e.g. Inkling 2 Mini `none|minimal|low|medium|high|xhigh`)
+    /// forwarded in `chat_template_kwargs.reasoning_effort` ONLY when explicitly set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// Arbitrary additional `chat_template_kwargs` merged into the upstream request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_template_kwargs: Option<serde_json::Map<String, Value>>,
+    /// Arbitrary top-level server extension fields (e.g. `cache_prompt`, `slot_id`, `n_probs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_body: Option<serde_json::Map<String, Value>>,
 }
 
 fn default_max_tokens() -> usize {
@@ -244,9 +265,16 @@ impl Default for GenerateRequest {
             max_tokens: default_max_tokens(),
             temperature: default_temperature(),
             top_p: default_top_p(),
+            top_k: None,
+            min_p: None,
+            repeat_penalty: None,
             seed: None,
             stop: Vec::new(),
             top_logprobs: None,
+            enable_thinking: None,
+            reasoning_effort: None,
+            chat_template_kwargs: None,
+            extra_body: None,
         }
     }
 }
@@ -260,10 +288,39 @@ pub struct TokenLogprob {
     pub top_alternatives: Vec<(String, f32)>,
 }
 
+/// Upstream server execution & speculative decoding telemetry (e.g., `llama-server` `timings`
+/// including DFlash2 `draft_n` / `draft_n_accepted` acceptance statistics).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GenerationTimings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_n: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_n: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_per_second: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted_n: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted_per_second: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_n: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_n_accepted: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_accept_rate: Option<f64>,
+}
+
 /// One streamed generation delta emitted to `on_chunk`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GenerateChunk {
     pub text: String,
+    /// Incremental reasoning / thinking delta (e.g. Qwen4 / Inkling 2 Mini `reasoning_content`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logprob: Option<TokenLogprob>,
     pub finished: bool,
@@ -275,6 +332,10 @@ pub struct GenerateChunk {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GenerateResponse {
     pub text: String,
+    /// Captured chain-of-thought / reasoning trace when the model emits `reasoning_content`
+    /// or inline `<think>...</think>` / `<thought>...</thought>` tags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
     pub finish_reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_tokens: Option<usize>,
@@ -282,6 +343,8 @@ pub struct GenerateResponse {
     pub completion_tokens: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub logprobs: Vec<TokenLogprob>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timings: Option<GenerationTimings>,
     pub elapsed_ms: u64,
 }
 
@@ -295,6 +358,18 @@ pub trait ProviderModel: Send + Sync {
 
     /// Generates text/chat completions, optionally streaming incremental [`GenerateChunk`] deltas.
     fn generate(&self, req: &GenerateRequest, on_chunk: Option<&mut dyn FnMut(GenerateChunk)>) -> Result<GenerateResponse>;
+
+    /// Encodes text into token IDs using the provider's tokenizer when supported (e.g. `llama-server /tokenize`).
+    fn tokenize(&self, _text: &str, _add_special: bool) -> Result<Vec<u32>> {
+        let d = self.descriptor();
+        Err(anyhow!("provider `{}` (model `{}`) does not expose a tokenize endpoint", d.provider_id, d.id))
+    }
+
+    /// Decodes token IDs into text using the provider's tokenizer when supported (e.g. `llama-server /detokenize`).
+    fn detokenize(&self, _ids: &[u32]) -> Result<String> {
+        let d = self.descriptor();
+        Err(anyhow!("provider `{}` (model `{}`) does not expose a detokenize endpoint", d.provider_id, d.id))
+    }
 
     /// Returns next-token logits after feeding `tokens` (requires [`Capability::Logits`]).
     fn logits_for_tokens(&self, _tokens: &[u32]) -> Result<Vec<f32>> {
