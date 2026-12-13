@@ -1,5 +1,5 @@
 # tachibana: single entry points for people and agents.
-.PHONY: build release web test test-web test-strict verify bench docs check-docs
+.PHONY: build release web test test-web test-strict verify bench docs check-docs clean-debug clean-debug-all
 
 # The release binary with the page of `tachibana web` built and embedded. The page needs
 # Node (the `web` target); `cargo build` alone needs none and yields a binary whose `web`
@@ -56,3 +56,12 @@ docs:
 check-docs:
 	cargo build
 	python3 tools/check_docs.py --bin target/debug/tachibana
+
+# Prune stale incremental sessions, superseded debug hash dirs, and orphaned *.rcgu.o
+# objects without touching `target/release`.
+clean-debug:
+	@tools/clean-debug.sh
+
+# Wipe `target/debug` and `target/tmp` completely while preserving `target/release`.
+clean-debug-all:
+	@tools/clean-debug.sh --all
