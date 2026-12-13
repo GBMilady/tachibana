@@ -70,6 +70,8 @@ make test                   # the whole Rust suite via tools/run-tests.sh
 make test-strict            # the same, failing instead of skipping when the models root is absent
 make test-web               # typecheck, lint, Vitest, build, bundle-size budgets
 make check-docs             # docs against the binary and the code
+make clean-debug            # prune stale debug incremental/hash bloat (keeps target/release)
+make clean-debug-all        # wipe target/debug and target/tmp completely (keeps target/release)
 make docs                   # regenerate the generated doc blocks
 make verify                 # every model against its golden check
 make bench                  # generation speed
