@@ -209,7 +209,7 @@ async function sendMessage(force = false): Promise<void> {
   if (!text) return status("Type a message first.");
   if (!(await ensure(true))) return;
   setMessage("");
-  status(`replying${paceNow() ? ", paced as the N64" : ""}`);
+  status(`replying${paceNow() ? ", target-paced" : ""}`);
   try {
     const turn = await send(text, paceNow(), force);
     if (turn?.notice) status(turn.notice, "warn");
@@ -755,7 +755,7 @@ function report(): void {
     inspect: true,
     moe: model?.is_moe === true,
     info: m.running ? "replying" : turns === 0 ? "no turns" : plural(turns, "turn"),
-    readout: m.running && reply ? `${reply.macTps === null ? "" : `${reply.macTps.toFixed(0)} tok/s   `}${reply.tokens}${cap === undefined ? "" : ` of ${cap}`}${m.state?.panel?.pace ? "   paced as the N64" : ""}` : "",
+    readout: m.running && reply ? `${reply.macTps === null ? "" : `${reply.macTps.toFixed(0)} tok/s   `}${reply.tokens}${cap === undefined ? "" : ` of ${cap}`}${m.state?.panel?.pace ? "   target-paced" : ""}` : "",
     values: { [VALUE.chat_raw]: local.get().raw ? "on" : "off", [VALUE.chat_context]: "off" },
   });
 }

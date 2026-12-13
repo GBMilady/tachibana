@@ -45,6 +45,33 @@ export function modelCanCompareSameModel(m: Model | undefined): boolean {
   return m?.precision ? m.precision.can_compare_fp32_same_model : true;
 }
 
+export interface ResolvedTargetProfile {
+  targetLabel: string;
+  hostLabel: string;
+  memoryUnit: string;
+  estTokS: number | null;
+  memoryMb: number | null;
+  quantScheme: string;
+}
+
+/** Normalized deployment target telemetry derived from the backend `target_profile`. */
+export function targetProfileOf(m: Model | undefined): ResolvedTargetProfile {
+  const tp = m?.target_profile;
+  return {
+    targetLabel: tp?.target_label || "Target",
+    hostLabel: tp?.host_label || "Host",
+    memoryUnit: tp?.memory_unit || "MB",
+    estTokS: tp?.est_tok_s ?? m?.n64_tps ?? null,
+    memoryMb: tp?.memory_mb ?? m?.rdram_mb ?? null,
+    quantScheme: tp?.quant_scheme || m?.precision?.quant_scheme || m?.quant_line || "FP32",
+  };
+}
+
+/** Dynamic active model ID resolved from the highlighted model or first runnable checkpoint. */
+export function activeModelId(state: ModelsState = models.get()): string {
+  return state.current || state.list.find(runnable)?.id || state.list[0]?.id || "";
+}
+
 export function currentModel(state: ModelsState = models.get()): Model | undefined {
   return state.list.find((m) => m.id === state.current);
 }

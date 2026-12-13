@@ -14,7 +14,7 @@ import type { ViewId } from "../gen/ids";
 import type { Sources } from "../shell/readout";
 import { ActionControl } from "../shell/Strip";
 import { useSources } from "../shell/useSources";
-import { currentModel, models } from "../store/models";
+import { currentModel, models, targetProfileOf } from "../store/models";
 import { isLive } from "../store/runs";
 import type { RunMirror } from "../store/runs";
 import { rowOf } from "../store/settings";
@@ -73,6 +73,7 @@ export interface PlaygroundInspectorProps {
 export function PlaygroundInspector({ run, flags }: PlaygroundInspectorProps) {
   const sources = useSources();
   const side = run.sides[0];
+  const tp = targetProfileOf(useStore(models, (ms) => ms.list.find((x) => x.id === side?.modelId) ?? currentModel(ms)));
   const heatOn = rowOf(sources?.settings ?? null, SETTING.tui_heat)?.value === true;
   const steps = sources?.describe.tokens.heat ?? [];
   return (
@@ -91,8 +92,8 @@ export function PlaygroundInspector({ run, flags }: PlaygroundInspectorProps) {
               </Row>
               <Row label="Prompt">{primeText(side.prime) || "-"}</Row>
               <Row label="Generated">{isLive(run) && run.maxTokens !== null ? `${side.generated} of ${run.maxTokens} tokens` : `${side.generated} tokens`}</Row>
-              <Row label="Speed here">{side.macTps === null ? "-" : `${figure(side.macTps, 0)} tok/s Mac`}</Row>
-              <Row label="Speed on N64" className="n64">
+              <Row label={`Speed (${tp.hostLabel})`}>{side.macTps === null ? "-" : `${figure(side.macTps, 0)} tok/s ${tp.hostLabel}`}</Row>
+              <Row label={`Speed (${tp.targetLabel})`} className="n64">
                 {side.n64Tps === null ? "-" : `${figure(side.n64Tps, 1)} tok/s`}
               </Row>
               <Row label="Stopped at">{side.done || (isLive(run) ? "running" : "-")}</Row>

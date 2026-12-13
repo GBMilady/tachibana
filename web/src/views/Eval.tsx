@@ -415,7 +415,7 @@ function Detail({ row, place, count }: { row: EvalRow | undefined; place: number
               {row.block_active_pct === null ? null : <Figure label="blocks active" value={`${row.block_active_pct.toFixed(1)} %`} />}
               {row.n64_tps === null ? null : <Figure label="speed on N64" value={`${row.n64_tps.toFixed(1)} tok/s`} tone="n64" />}
               {row.rdram_mb === null ? null : <Figure label="RDRAM" value={`${row.rdram_mb.toFixed(2)} MB`} tone="n64" />}
-              {typeof row.mac_tps === "number" ? <Figure label="speed here" value={`${row.mac_tps.toFixed(0)} tok/s Mac`} /> : null}
+              {typeof row.mac_tps === "number" ? <Figure label="host speed" value={`${row.mac_tps.toFixed(0)} tok/s Host`} /> : null}
               <Figure label="tokens scored" value={String(row.tokens_scored)} />
             </div>
           </div>
@@ -592,7 +592,7 @@ export function Eval() {
           <p className="eval-caption">
             <span>
               <span className="good">◆</span>
-              {m.best === null ? " lowest CE on the N64: marked when the suite is done" : " lowest CE on the N64"}
+              {m.best === null ? " lowest quantized CE: marked when the suite is done" : " lowest quantized CE"}
             </span>
             <span>val CE is the training run&apos;s own validation set, shown for scale</span>
           </p>

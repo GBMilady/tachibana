@@ -12,7 +12,7 @@ import { Ruled } from "../controls/Ruled";
 import { tip } from "../controls/tip";
 import { Title } from "../controls/Title";
 import { ACTION, PANE } from "../gen/ids";
-import { currentModel, highlight, models, moveHighlight, runnable } from "../store/models";
+import { currentModel, highlight, models, moveHighlight, runnable, targetProfileOf } from "../store/models";
 import { ui, useStore } from "../store/store";
 import { actionOf, tables } from "../store/tables";
 import type { Model } from "../types/common";
@@ -85,8 +85,8 @@ export function ModelsPanel({ first, marks, onRun }: ModelsPanelProps) {
                   <span className={m.is_moe ? "badge moe" : "badge dense"}>{runnable(m) ? m.tag : `× ${m.tag}`}</span>
                 </span>
                 <span className="line2">
-                  <span className="n64">{figure(m.n64_tps, 1, "tok/s")}</span>
-                  <span>{figure(m.rdram_mb, 2, "MB")}</span>
+                  <span className="n64">{figure(targetProfileOf(m).estTokS, 1, "tok/s")}</span>
+                  <span>{figure(targetProfileOf(m).memoryMb, 2, targetProfileOf(m).memoryUnit)}</span>
                   <span>CE {m.val_ce === null ? "?" : m.val_ce.toFixed(3)}</span>
                   <span>{count(m.params)} params</span>
                 </span>
@@ -122,8 +122,8 @@ export function ModelsPanel({ first, marks, onRun }: ModelsPanelProps) {
                   {current.precision.fp_counterpart}
                 </Row>
               ) : null}
-              <Row label="on the N64" className="n64">
-                {figure(current.n64_tps, 1, "tok/s")}, {figure(current.rdram_mb, 2, "MB")} of RDRAM
+              <Row label={targetProfileOf(current).targetLabel} className="n64">
+                {figure(targetProfileOf(current).estTokS, 1, "tok/s")}, {figure(targetProfileOf(current).memoryMb, 2, targetProfileOf(current).memoryUnit)}
               </Row>
               {runnable(current) ? null : (
                 <Row label="cannot run" className="error">

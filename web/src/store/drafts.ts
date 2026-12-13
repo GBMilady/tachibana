@@ -6,6 +6,7 @@ import { OP } from "../gen/ids";
 import type { WorkflowGraph } from "../lab/catalog";
 import type { NotebookDoc } from "../lab/Notebook";
 import { idbGet, idbPut } from "./idb";
+import { activeModelId } from "./models";
 import { createStore } from "./store";
 
 const STORAGE_KEY = "tachibana.workbench.drafts.v1";
@@ -28,46 +29,55 @@ export interface DraftsState {
   lastSavedAt: number | null;
 }
 
-export const DEFAULT_DAG: WorkflowGraph = {
-  id: "custom-lab-dag",
-  name: "Interpretability Pipeline",
-  description: "Wire typed node sockets to pass model parameters, telemetry and artifacts between parallel waves.",
-  nodes: [
-    { id: "in_1", label: "Model & Prompt", kind: "input", arguments: { model: "tiny-dense", prompt: "Explain residual streams concisely:" }, position: { x: 40, y: 110 } },
-    { id: "tok_1", label: "tokenize", kind: "op", op: OP.tokenize, node: "local", arguments: { bos: true }, position: { x: 350, y: 30 } },
-    { id: "gen_1", label: "generate", kind: "op", op: OP.generate, node: "local", arguments: { max_tokens: 16, seed: 42 }, position: { x: 350, y: 220 } },
-    { id: "out_1", label: "Lab Artifact", kind: "output", arguments: { name: "lab_bundle" }, position: { x: 680, y: 120 } },
-  ],
-  edges: [
-    { id: "e1", from_node: "in_1", from_path: "prompt", to_node: "tok_1", to_arg: "text" },
-    { id: "e2", from_node: "in_1", from_path: "model", to_node: "gen_1", to_arg: "model" },
-    { id: "e3", from_node: "in_1", from_path: "prompt", to_node: "gen_1", to_arg: "prompt" },
-    { id: "e4", from_node: "gen_1", from_path: "text", to_node: "out_1", to_arg: "text" },
-    { id: "e5", from_node: "tok_1", from_path: "ids", to_node: "out_1", to_arg: "ids" },
-  ],
-};
+export function buildDefaultDag(modelId = activeModelId()): WorkflowGraph {
+  return {
+    id: "custom-lab-dag",
+    name: "Interpretability Pipeline",
+    description: "Wire typed node sockets to pass model parameters, telemetry and artifacts between parallel waves.",
+    nodes: [
+      { id: "in_1", label: "Model & Prompt", kind: "input", arguments: { model: modelId, prompt: "Explain residual streams concisely:" }, position: { x: 40, y: 110 } },
+      { id: "tok_1", label: "tokenize", kind: "op", op: OP.tokenize, node: "local", arguments: { bos: true }, position: { x: 350, y: 30 } },
+      { id: "gen_1", label: "generate", kind: "op", op: OP.generate, node: "local", arguments: { max_tokens: 16, seed: 42 }, position: { x: 350, y: 220 } },
+      { id: "out_1", label: "Lab Artifact", kind: "output", arguments: { name: "lab_bundle" }, position: { x: 680, y: 120 } },
+    ],
+    edges: [
+      { id: "e1", from_node: "in_1", from_path: "prompt", to_node: "tok_1", to_arg: "text" },
+      { id: "e2", from_node: "in_1", from_path: "model", to_node: "gen_1", to_arg: "model" },
+      { id: "e3", from_node: "in_1", from_path: "prompt", to_node: "gen_1", to_arg: "prompt" },
+      { id: "e4", from_node: "gen_1", from_path: "text", to_node: "out_1", to_arg: "text" },
+      { id: "e5", from_node: "tok_1", from_path: "ids", to_node: "out_1", to_arg: "ids" },
+    ],
+  };
+}
 
-export const DEFAULT_NOTEBOOK: NotebookDoc = {
-  id: "lab-notebook",
-  name: "Interpretability Notebook",
-  cells: [
-    {
-      id: "c0",
-      kind: "markdown",
-      source: "# Tachibana Lab Notebook\nRun TachibanaScript cells with Ctrl/Cmd+Enter, inspect kernel variables, or compile to a DAG.",
-    },
-    {
-      id: "c1",
-      kind: "code",
-      source: 'let model = "tiny-dense"\nlet prompt = "Explain residual streams concisely:"\nlet tok = @tokenize(text: prompt, bos: true)\nemit("Tokens: ${len(tok.ids)}")',
-    },
-    {
-      id: "c2",
-      kind: "code",
-      source: 'let gen = @generate(model: model, prompt: prompt, max_tokens: 16, seed: 42)\nemit(gen.text)\nartifact("notebook_gen", {model: model, text: gen.text})',
-    },
-  ],
-};
+export const DEFAULT_DAG: WorkflowGraph = buildDefaultDag("");
+
+export function buildDefaultNotebook(modelId = activeModelId()): NotebookDoc {
+  const modelExpr = modelId ? JSON.stringify(modelId) : "(@models()).models[0].id";
+  return {
+    id: "lab-notebook",
+    name: "Interpretability Notebook",
+    cells: [
+      {
+        id: "c0",
+        kind: "markdown",
+        source: "# Tachibana Lab Notebook\nRun TachibanaScript cells with Ctrl/Cmd+Enter, inspect kernel variables, or compile to a DAG.",
+      },
+      {
+        id: "c1",
+        kind: "code",
+        source: `let model = ${modelExpr}\nlet prompt = "Explain residual streams concisely:"\nlet tok = @tokenize(text: prompt, bos: true)\nemit("Tokens: \${len(tok.ids)}")`,
+      },
+      {
+        id: "c2",
+        kind: "code",
+        source: 'let gen = @generate(model: model, prompt: prompt, max_tokens: 16, seed: 42)\nemit(gen.text)\nartifact("notebook_gen", {model: model, text: gen.text})',
+      },
+    ],
+  };
+}
+
+export const DEFAULT_NOTEBOOK: NotebookDoc = buildDefaultNotebook("");
 
 function snapshotHash(doc: unknown): string {
   try {
@@ -263,7 +273,7 @@ export function createNewDagTab(modelId?: string): void {
         id: "in_1",
         label: "Inputs",
         kind: "input",
-        arguments: { model: modelId || "tiny-dense", prompt: "Analyze layer activations:" },
+        arguments: { model: modelId || activeModelId(), prompt: "Analyze layer activations:" },
         position: { x: 48, y: 120 },
       },
       {

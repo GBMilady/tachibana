@@ -395,7 +395,7 @@ function report(): void {
     canRun: n > 0,
     moe: l.slots.some((s) => models.get().list.find((m) => m.id === s.model)?.is_moe === true),
     info: live ? "running" : plural(n, "slot"),
-    readout: live ? `${shown} tokens in ${plural(run.sides.length, "slot")}${run.pace ? "   paced as the N64" : ""}` : "",
+    readout: live ? `${shown} tokens in ${plural(run.sides.length, "slot")}${run.pace ? "   target-paced" : ""}` : "",
     values: { [VALUE.arena_zoom]: l.zoom ? "on" : "off", [VALUE.arena_table]: all ? "all slots" : `pair ${letter(a)}/${letter(b)}` },
   });
   if (run.progress && run.phase === "starting") status(run.progress);
@@ -603,7 +603,7 @@ function SlotPane({ index, count, planned, side, run, current, reference, first,
       <div className="slot-foot">
         {side && side.generated > 0 && side.macTps !== null ? (
           <span>
-            <b>{side.macTps.toFixed(0)}</b> tok/s Mac
+            <b>{side.macTps.toFixed(0)}</b> tok/s Host
           </span>
         ) : null}
         {side && side.generated > 0 ? (
