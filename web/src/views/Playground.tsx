@@ -5,10 +5,11 @@
 // mark the core sends back.
 
 import { useEffect } from "react";
-import { perform, runStop, setView } from "../actions/effects";
+import { openExplore, perform, runStop, setView } from "../actions/effects";
 import { focusPane } from "../actions/focus";
 import { call } from "../bus/client";
 import { errorText, isBusError } from "../bus/errors";
+import { UiButton } from "../components/ui/primitives";
 import { Field } from "../controls/Field";
 import { Pane } from "../controls/Pane";
 import { Ruled } from "../controls/Ruled";
@@ -22,6 +23,7 @@ import type { ActionId } from "../gen/ids";
 import type { OpName } from "../gen/ops";
 import { FlagButtons, PlaygroundInspector } from "../panels/Inspector";
 import { ModelsPanel } from "../panels/ModelsPanel";
+import { useLayoutStore } from "../store/layout";
 import { currentModel, models, modelSupportsFp32 } from "../store/models";
 import { createRunSlice, firstPrompt, isLive, modelName, planDefaults, presets, prompt, samplingOf, setPrompt } from "../store/runs";
 import type { RunMirror } from "../store/runs";
@@ -298,6 +300,7 @@ export function Playground() {
   const list = useStore(presets);
   const got = useStore(settings);
   const describe = useStore(tables);
+  const layoutMode = useLayoutStore((s) => s.mode);
   const tiny = useMedia("(max-width: 699px)");
   // the third column stands from 1440 px: below that its controls are the strip's
   const wide = useMedia("(min-width: 1440px)");
@@ -316,6 +319,20 @@ export function Playground() {
   const preset = list.find((p) => p.text === text);
   const flags = <FlagButtons flagged={side?.flagged ?? ""} onFlag={(label) => act(label === "good" ? ACTION.flags_good : ACTION.flags_bad)} />;
   const empty = !side || (run.phase === "idle" && side.count === 0);
+  const tempVal = Number(rowOf(got, SETTING.sampling_temperature)?.value ?? 0.7);
+  const maxTokVal = Number(rowOf(got, SETTING.sampling_max_tokens)?.value ?? 128);
+
+  const setSamplingQuick = (key: typeof SETTING.sampling_temperature | typeof SETTING.sampling_max_tokens, value: number) => {
+    if (!Number.isFinite(value)) return;
+    void call(OP.settings_set, { values: { [key]: value }, scope: "session" });
+  };
+
+  const copyOutput = () => {
+    if (!side || side.items.length === 0) return;
+    const out = side.items.map((it) => ("text" in it ? it.text : "")).join("");
+    void navigator.clipboard?.writeText(out).catch(() => undefined);
+    status("Copied generation output.");
+  };
 
   return (
     <>
@@ -339,6 +356,68 @@ export function Playground() {
               </>
             }
           />
+          {layoutMode === "studio" ? (
+            <div className="studio-quickbar" aria-label="Quick generation controls">
+              {list.length > 0 ? (
+                <label className="studio-quick-group">
+                  <span className="studio-quick-lbl">Preset</span>
+                  <select
+                    className="studio-quick-select"
+                    aria-label="Prompt preset"
+                    value={preset?.id ?? ""}
+                    onChange={(e) => {
+                      const found = list.find((p) => p.id === e.target.value);
+                      if (found) setPrompt(found.text);
+                    }}
+                  >
+                    <option value="">custom</option>
+                    {list.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {!wide ? (
+                <>
+                  <label className="studio-quick-group">
+                    <span className="studio-quick-lbl">Temp</span>
+                    <input
+                      type="number"
+                      className="studio-quick-num"
+                      aria-label="Temperature"
+                      min={0}
+                      max={2}
+                      step={0.1}
+                      value={Number.isFinite(tempVal) ? tempVal : 0.7}
+                      onChange={(e) => setSamplingQuick(SETTING.sampling_temperature, Number(e.target.value))}
+                    />
+                  </label>
+                  <label className="studio-quick-group">
+                    <span className="studio-quick-lbl">Max tok</span>
+                    <input
+                      type="number"
+                      className="studio-quick-num"
+                      aria-label="Max tokens"
+                      min={1}
+                      max={2048}
+                      step={16}
+                      value={Number.isFinite(maxTokVal) ? maxTokVal : 128}
+                      onChange={(e) => setSamplingQuick(SETTING.sampling_max_tokens, Math.max(1, Math.round(Number(e.target.value))))}
+                    />
+                  </label>
+                </>
+              ) : null}
+              <span className="spacer" />
+              <UiButton size="sm" disabled={empty} onClick={copyOutput}>
+                Copy output
+              </UiButton>
+              <UiButton size="sm" onClick={openExplore}>
+                3D Observatory →
+              </UiButton>
+            </div>
+          ) : null}
           <Output prefix={side?.prefix ?? []} prompt={run.prompt} items={side?.items ?? []} count={side?.count ?? 0} heat={steps} streaming={live && !side?.done} empty={empty} placeholder="Pick a model and press Run." />
           <StatsRow run={run} heatOn={heatOn} steps={steps} />
         </Pane>

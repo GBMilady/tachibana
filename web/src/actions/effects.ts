@@ -14,6 +14,7 @@ import { errorText } from "../bus/errors";
 import { LOCAL, LOCAL_KIND, OP, PLACEHOLDER, SETTING, VIEW } from "../gen/ids";
 import type { LocalName, PaneId, SettingKey, ViewId } from "../gen/ids";
 import type { OpArgs, OpName } from "../gen/ops";
+import { parseDeepLink } from "../shell/router";
 import { loadModels, models } from "../store/models";
 import { loadResources, resources } from "../store/resources";
 import { applyDisplay, loadSettings, remember, rowOf, savedText, sameValue, settings, shownValue, stepped } from "../store/settings";
@@ -188,7 +189,9 @@ export function setView(view: ViewId): void {
   patch(ui, { view, exploreOpen: false, webTab: null, message: "", messageKind: "", pane: null });
   viewModule(view).onEnter?.();
   try {
-    history.replaceState(null, "", `#/${view}`);
+    if (parseDeepLink(location.hash).route !== view) {
+      history.replaceState(null, "", `#/${view}`);
+    }
   } catch {
     // an address that cannot be rewritten is not worth a message
   }
@@ -200,7 +203,9 @@ export function openWebTab(tab: WebTab): void {
   closeFloats();
   patch(ui, { webTab: tab, exploreOpen: tab === "explore", message: "", messageKind: "", pane: null });
   try {
-    history.replaceState(null, "", `#/${tab}`);
+    if (parseDeepLink(location.hash).route !== tab) {
+      history.replaceState(null, "", `#/${tab}`);
+    }
   } catch {
     // ignore
   }

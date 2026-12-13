@@ -4,12 +4,14 @@
 // and the report's place come with its result. The nine columns are `describe`'s
 // (`columns.eval`); the order of the rows on screen is the setting `eval.sort`.
 
-import { Fragment, useEffect } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { perform } from "../actions/effects";
 import { isControl } from "../actions/focus";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { HorizontalBarChart } from "../components/ui/MetricChart";
+import { UiButton } from "../components/ui/primitives";
+import { useLayoutStore } from "../store/layout";
 import { Meter } from "../controls/Meter";
 import { Pane } from "../controls/Pane";
 import { Ruled } from "../controls/Ruled";
@@ -497,15 +499,39 @@ export function Eval() {
   const get = useStore(settings);
   const m = useStore(evalRun);
   const l = useStore(local);
+  const layoutMode = useLayoutStore((s) => s.mode);
+  const [filterText, setFilterText] = useState("");
+  const [variantKind, setVariantKind] = useState<"all" | "quant" | "fp32">("all");
   useStore(models, (s) => s.list);
   // (a page that opens on this view never "enters" it)
   useEffect(enter, []);
   if (!d) return null;
 
   const sort = sortNow(get);
-  const list = ordered(m.rows, sort);
+  const allOrdered = ordered(m.rows, sort);
+  const q = filterText.trim().toLowerCase();
+  const list = allOrdered.filter(({ row }) => {
+    if (variantKind === "fp32" && !row.variant.startsWith("FP32")) return false;
+    if (variantKind === "quant" && row.variant.startsWith("FP32")) return false;
+    if (!q) return true;
+    return `${row.model_id} ${row.variant}`.toLowerCase().includes(q);
+  });
   const current = list.find((r) => r.index === l.at) ?? list[0];
-  const { columns, rows } = table(d, m, sort);
+  const filteredMirror: EvalMirror =
+    q || variantKind !== "all"
+      ? { ...m, rows: list.map((x) => x.row) }
+      : m;
+  const { columns, rows } = table(d, filteredMirror, sort);
+
+  const copyCsv = () => {
+    if (list.length === 0) return;
+    const header = d.columns.eval.map((c) => c.id).join(",");
+    const body = list.map(({ row }) =>
+      d.columns.eval.map((c) => JSON.stringify((row as unknown as Record<string, unknown>)[c.id] ?? "")).join(","),
+    );
+    void navigator.clipboard?.writeText([header, ...body].join("\n")).catch(() => undefined);
+    status(`Copied ${list.length} eval rows as CSV.`);
+  };
 
   return (
     <div className="col work whole">
@@ -520,6 +546,28 @@ export function Eval() {
           }
           actions={<StateOf m={m} />}
         />
+        {layoutMode === "studio" && m.rows.length > 0 ? (
+          <div className="studio-quickbar" aria-label="Eval filter and export">
+            <input
+              type="search"
+              className="studio-eval-filter"
+              placeholder="Filter models or variants…"
+              aria-label="Filter eval rows"
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+            />
+            <div className="studio-quick-group" role="group" aria-label="Variant filter">
+              <UiButton size="sm" active={variantKind === "all"} onClick={() => setVariantKind("all")}>All</UiButton>
+              <UiButton size="sm" active={variantKind === "quant"} onClick={() => setVariantKind("quant")}>Quant</UiButton>
+              <UiButton size="sm" active={variantKind === "fp32"} onClick={() => setVariantKind("fp32")}>FP32</UiButton>
+            </div>
+            <span className="spacer" />
+            <span className="studio-quick-lbl mono">
+              {list.length}/{allOrdered.length} rows
+            </span>
+            <UiButton size="sm" onClick={copyCsv}>Copy CSV</UiButton>
+          </div>
+        ) : null}
         <div className="scroll">
           <Table label="Eval results" columns={columns} rows={rows} selected={current ? String(current.index) : ""} onSelect={(key) => select(Number(key))} onOpen={(key) => (select(Number(key)), modelActions())} sort={sort ? { key: sort.column, descending: sort.descending } : undefined} onSort={sortBy} />
           {list.length > 1 ? (

@@ -1342,3 +1342,254 @@
   color: var(--text);
   background: var(--sel);
 }
+
+
+/* ---- Phase B: Unified Component Kit (.ui-*) & Studio Inline Quick Bars ---- */
+
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--ctl-h, 30px);
+  padding: 0 11px;
+  border-radius: var(--ctl-r, 4px);
+  border: 1px solid var(--rule);
+  background: var(--raised);
+  color: var(--text);
+  font-size: var(--t-small, 12px);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ui-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.ui-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ui-btn-sm {
+  height: var(--ctl-h-sm, 26px);
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.ui-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--surface);
+  font-weight: 600;
+}
+
+.ui-btn-good {
+  border-color: color-mix(in srgb, var(--good) 65%, var(--rule));
+  color: var(--good);
+}
+
+.ui-btn-danger {
+  border-color: color-mix(in srgb, var(--error) 65%, var(--rule));
+  color: var(--error);
+}
+
+.ui-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+.ui-btn-ghost:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--sel);
+  border-color: transparent;
+}
+
+.ui-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+.ui-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.ui-badge-accent {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--rule));
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+.ui-badge-good {
+  border-color: color-mix(in srgb, var(--good) 55%, var(--rule));
+  color: var(--good);
+  background: color-mix(in srgb, var(--good) 12%, var(--surface));
+}
+
+.ui-badge-warn {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--rule));
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+}
+
+.ui-badge-danger {
+  border-color: color-mix(in srgb, var(--error) 55%, var(--rule));
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 12%, var(--surface));
+}
+
+.ui-badge-fp32 {
+  border-color: color-mix(in srgb, var(--fp32) 55%, var(--rule));
+  color: var(--fp32);
+}
+
+.ui-badge-n64 {
+  border-color: color-mix(in srgb, var(--n64) 55%, var(--rule));
+  color: var(--n64);
+}
+
+.ui-card {
+  border-radius: var(--card-r, 6px);
+  border: 1px solid var(--rule);
+  background: var(--raised);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ui-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ui-card-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ui-card-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ui-card-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ui-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ui-empty {
+  padding: 20px 16px;
+  text-align: center;
+  border-radius: var(--card-r, 6px);
+  border: 1px dashed var(--rule);
+  background: color-mix(in srgb, var(--surface) 70%, var(--raised));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.ui-empty-title {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.ui-empty-desc {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  max-width: 420px;
+}
+
+.ui-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ui-field-lbl {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ui-field-hint {
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+/* ---- Studio Inline Quick Controls (Playground / Eval) ---- */
+
+.studio-quickbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--raised) 70%, var(--surface));
+  font-size: 11px;
+}
+
+.studio-quick-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.studio-quick-lbl {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.studio-quick-select,
+.studio-quick-num {
+  height: var(--ctl-h-xs, 24px);
+  padding: 0 6px;
+  border-radius: var(--ctl-r, 4px);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.studio-quick-num {
+  width: 60px;
+}
+
+.studio-eval-filter {
+  height: var(--ctl-h-xs, 24px);
+  padding: 0 8px;
+  width: 190px;
+  border-radius: var(--ctl-r, 4px);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+}
