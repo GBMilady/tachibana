@@ -6,6 +6,7 @@
 //   4. Cascade   (`cascade`)    — Space-Time Attention Cathedral (Tokens × Layers × Query Heads)
 //   5. Galaxy    (`galaxy`)     — Latent Space 3D Galaxy
 
+import { getCustomObservatoryScene } from "../sceneRegistry";
 import { buildCascade } from "./cascade";
 import { buildCathedral } from "./cathedral";
 import { buildGalaxy } from "./galaxy";
@@ -24,8 +25,10 @@ export type {
   SceneBuildInput,
 } from "./shared";
 
-/** Main entry point: build whichever of the Observatory scenes is active. */
+/** Main entry point: build whichever of the Observatory scenes (built-in or plugin) is active. */
 export function buildObservatoryScene(input: SceneBuildInput): BuiltScene {
+  const custom = getCustomObservatoryScene(input.mode);
+  if (custom) return custom.build(input);
   switch (input.mode) {
     case "lattice":
       return buildHoloLattice(input);

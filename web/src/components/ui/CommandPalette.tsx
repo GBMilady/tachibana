@@ -8,8 +8,10 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { Box, Cpu, FlaskConical, LayoutDashboard, Palette, Search, Terminal, Compass } from "lucide-react";
 import { openExplore, openWebTab, setView } from "../../actions/effects";
 import { call } from "../../bus/client";
+import { useCustomObservatoryScenes } from "../../explore/sceneRegistry";
 import type { ExploreMode } from "../../explore/types";
 import { OP, SETTING, VIEW } from "../../gen/ids";
+import { listCustomWebViews, useWorkbenchViews } from "../../shell/viewRegistry";
 import { selectOp } from "../../store/lab";
 import { useLayoutStore } from "../../store/layout";
 import { models } from "../../store/models";
@@ -69,6 +71,13 @@ export function CommandPalette() {
       requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
+
+  const allViews = useWorkbenchViews();
+  const customViews = useMemo(() => {
+    void allViews;
+    return listCustomWebViews();
+  }, [allViews]);
+  const customScenes = useCustomObservatoryScenes();
 
   const allItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = [];
@@ -131,7 +140,31 @@ export function CommandPalette() {
         keywords: "security rbac auth keys audit users",
         run: () => openWebTab("security"),
       },
+      ...customViews.map((cv) => ({
+        id: `web:${cv.id}`,
+        group: "Views" as const,
+        title: cv.title,
+        subtitle: cv.tipBody,
+        badge: cv.key ? `Key ${cv.key}` : "Plugin",
+        keywords: `${cv.id} ${cv.title} ${cv.shortName} plugin extension`,
+        run: () => openWebTab(cv.id),
+      })),
     );
+
+    for (const cs of customScenes) {
+      items.push({
+        id: `3d:${cs.id}`,
+        group: "3D Modes",
+        title: `3D: ${cs.label}`,
+        subtitle: cs.description || `Custom Observatory scene (${cs.id})`,
+        badge: cs.key ? `3D ${cs.key}` : "3D Plugin",
+        keywords: `3d observatory scene plugin ${cs.id} ${cs.label}`,
+        run: () => {
+          openExplore();
+          void import("../../explore/store").then(({ patchExplore }) => patchExplore({ mode: cs.id as ExploreMode }));
+        },
+      });
+    }
 
     items.push({
       id: "layout:switch",
@@ -224,7 +257,7 @@ export function CommandPalette() {
       }
     }
     return items;
-  }, [describe, modelState.list, mode, toggleMode, toggleRail]);
+  }, [customViews, customScenes, describe, modelState.list, mode, toggleMode, toggleRail]);
 
   const filtered = useMemo(() => {
     const q = query.trim();

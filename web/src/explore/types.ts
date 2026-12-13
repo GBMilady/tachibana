@@ -1,7 +1,8 @@
 // Types for the 3D Observatory (`trace_flow` report, live SSE frames, interventions,
 // steering doses, 3D scene selection, and replay snapshots).
 
-export type ExploreMode = "lattice" | "cathedral" | "stream" | "neurons" | "cascade" | "galaxy";
+export type BuiltinExploreMode = "lattice" | "cathedral" | "stream" | "neurons" | "cascade" | "galaxy";
+export type ExploreMode = BuiltinExploreMode | (string & {});
 
 export type CameraPreset = "follow" | "iso" | "top" | "front" | "side" | "focus";
 

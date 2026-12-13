@@ -45,7 +45,7 @@ import { actionOf } from "../store/tables";
 import { openMenuList } from "./menus";
 import type { Sources } from "./readout";
 import { buildShareableUrl, parseDeepLink } from "./router";
-import { activeWebTabOf } from "./viewRegistry";
+import { activeWebTabOf, listCustomWebViews, useWorkbenchViews } from "./viewRegistry";
 import { RunButton } from "./RunButton";
 import { StatusLine } from "./StatusLine";
 import { Strip } from "./Strip";
@@ -78,6 +78,8 @@ export function StudioShell({
 }) {
   const shells = useStore(viewShells);
   const webTab = useStore(ui, activeWebTabOf);
+  useWorkbenchViews();
+  const customWebViews = listCustomWebViews();
   const auth = useStore(authState);
   const modelState = useStore(models);
 
@@ -294,6 +296,35 @@ export function StudioShell({
             ) : null}
           </button>
           {settingsView ? renderViewBtn(settingsView) : null}
+          {customWebViews.length > 0 ? (
+            <>
+              {!railCollapsed ? <div className="rail-group-label">Extensions</div> : null}
+              {customWebViews.map((cv) => (
+                <button
+                  key={cv.id}
+                  type="button"
+                  className={`rail-item ${webTab === cv.id ? "active" : ""}`}
+                  aria-pressed={webTab === cv.id}
+                  data-tip={tip.text(cv.tipTitle, cv.tipBody)}
+                  title={railCollapsed ? cv.title : undefined}
+                  onClick={() => openWebTab(cv.id as never)}
+                >
+                  <span className="rail-icon" aria-hidden="true">
+                    <Sparkles size={15} />
+                  </span>
+                  {!railCollapsed ? (
+                    <span className="rail-copy">
+                      <span className="rail-row">
+                        <span className="name">{cv.shortName}</span>
+                        {cv.key ? <span className="digit">{cv.key}</span> : null}
+                      </span>
+                      <span className="info">{cv.defaultInfo}</span>
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </>
+          ) : null}
         </nav>
 
         <div className="rail-foot">
@@ -430,6 +461,7 @@ export function StudioShell({
           role="tabpanel"
           aria-label={activeAreaLabel}
           data-view={webTab ?? view}
+          data-web-view={webTab ? "true" : undefined}
           data-inspect={String(!webTab && sources.shell.inspect)}
         >
           {children}

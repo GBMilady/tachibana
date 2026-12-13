@@ -21,6 +21,7 @@ import { tables } from "../store/tables";
 import type { ResultView, Section, SummaryFold, ViewAction } from "../types/lab";
 import { SectionView, tableOrder } from "./Sections";
 import type { SectionUi } from "./Sections";
+import { findResultRenderer, findSectionRenderer, useResultRenderers } from "./resultRegistry";
 
 // ---- what is drawn of one result: cursors, sorts, folds ---------------------------------------
 
@@ -427,6 +428,9 @@ export function ResultBody({ shown, tab }: { shown: Shown; tab: number }) {
     },
     onMode: (mode) => mark(shown, (x) => ({ ...x, mode: { ...x.mode, [tab]: mode } })),
   };
+  useResultRenderers();
+  const customResult = findResultRenderer(shown);
+  const customSection = section ? findSectionRenderer(section.kind) : undefined;
   const offers = section ? shown.view.actions.filter((a) => a.section === tab) : [];
   return (
     <>
@@ -436,6 +440,11 @@ export function ResultBody({ shown, tab }: { shown: Shown; tab: number }) {
             {t.name}
           </TextButton>
         ))}
+        {customResult ? (
+          <TextButton pressed={tab === -3} onPress={() => setTab(-3)}>
+            {customResult.label ?? customResult.id}
+          </TextButton>
+        ) : null}
         {shown.view.op && OPS_3D.has(shown.view.op) ? (
           <TextButton className="small" onPress={() => openResultIn3D(shown)}>
             Observatory
@@ -443,13 +452,14 @@ export function ResultBody({ shown, tab }: { shown: Shown; tab: number }) {
         ) : null}
       </div>
       <div className="scroll result-scroll">
-        {tab === -2 || (!section && tab !== -1) ? <SummaryView shown={shown} folds={m.folds} onFold={onFold} /> : null}
+        {tab === -3 && customResult?.renderResult ? customResult.renderResult(shown) : null}
+        {tab === -2 || (!section && tab !== -1 && tab !== -3) ? <SummaryView shown={shown} folds={m.folds} onFold={onFold} /> : null}
         {tab === -1 ? (
           <div className="json">
             <Tree label={null} value={shown.view.result} path="json" depth={0} folds={m.folds} onFold={onFold} />
           </div>
         ) : null}
-        {section ? <SectionView section={section} ui={ui} /> : null}
+        {section ? (customSection?.renderSection ? customSection.renderSection(section, shown) : <SectionView section={section} ui={ui} />) : null}
         {offers.length ? (
           <p className="pad offers">
             {offers.map((a) => (
