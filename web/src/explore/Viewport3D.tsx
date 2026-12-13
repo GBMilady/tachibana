@@ -52,6 +52,8 @@ export function Viewport3D() {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [noWebGL, setNoWebGL] = useState(false);
+  const [contextLost, setContextLost] = useState(false);
+  const [webglEpoch, setWebglEpoch] = useState(0);
 
   // Imperative Three.js handles kept in refs so React renders never recreate the WebGL context
   const threeRef = useRef<{
@@ -167,6 +169,17 @@ export function Viewport3D() {
       lastSyncAt: 0,
     };
     threeRef.current = state;
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setContextLost(true);
+    };
+    const onContextRestored = () => {
+      setContextLost(false);
+      setWebglEpoch((n) => n + 1);
+    };
+    canvas.addEventListener("webglcontextlost", onContextLost);
+    canvas.addEventListener("webglcontextrestored", onContextRestored);
 
     const onResize = () => {
       const r = host.getBoundingClientRect();
@@ -415,6 +428,8 @@ export function Viewport3D() {
       cancelAnimationFrame(raf);
       stopTheme();
       ro.disconnect();
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
@@ -428,7 +443,7 @@ export function Viewport3D() {
       renderer.dispose();
       threeRef.current = null;
     };
-  }, []);
+  }, [webglEpoch]);
 
   // 2. Rebuild 3D geometry cleanly whenever relevant scene state changes
   const cmpAResolved = resolveCompareRef(s, s.compareA);
@@ -521,7 +536,25 @@ export function Viewport3D() {
           <p className="faint">The Observatory still records full 3D traces, replay steps, save slots, comparisons, and neuron interventions in the side docks.</p>
         </div>
       ) : (
-        <canvas ref={canvasRef} className="x3d-canvas" />
+        <>
+          <canvas key={webglEpoch} ref={canvasRef} className="x3d-canvas" />
+          {contextLost ? (
+            <div className="x3d-fallback x3d-lost-overlay" role="alert">
+              <p className="muted">WebGL2 GPU context was lost.</p>
+              <p className="faint">Your trace, saved slots, and staged interventions are preserved.</p>
+              <button
+                type="button"
+                className="plat-btn primary"
+                onClick={() => {
+                  setContextLost(false);
+                  setWebglEpoch((n) => n + 1);
+                }}
+              >
+                Reload WebGL2 Viewport
+              </button>
+            </div>
+          ) : null}
+        </>
       )}
 
       {/* Top HUD Bar: 6 Visualization Modes + 3rd-Person Chase + Camera Presets + Bloom */}

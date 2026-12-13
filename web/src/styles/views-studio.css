@@ -982,3 +982,363 @@
   color: var(--muted);
   padding: 16px 8px;
 }
+
+
+/* ---- Phase A: ErrorBoundary, WebGL Recovery, ToastStack, ActivityCenter, ClusterPill ---- */
+
+.eb-card {
+  margin: auto;
+  max-width: 520px;
+  width: calc(100% - 32px);
+  padding: 18px 20px;
+  border-radius: var(--card-r, 6px);
+  border: 1px solid color-mix(in srgb, var(--error) 55%, var(--rule));
+  background: var(--raised);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 10px 28px var(--float-shadow);
+}
+
+.eb-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.eb-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--error) 18%, var(--surface));
+  color: var(--error);
+  letter-spacing: 0.05em;
+}
+
+.eb-title {
+  font-size: 13px;
+}
+
+.eb-msg {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--ctl-r, 4px);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11.5px;
+  word-break: break-word;
+}
+
+.eb-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.x3d-lost-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+/* ---- Studio Bar Cluster Target Pill ---- */
+
+.studio-cluster-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--ctl-h-sm, 26px);
+  padding: 0 8px;
+  max-width: 140px;
+  border-radius: var(--ctl-r, 4px);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.studio-cluster-pill:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.studio-cluster-pill.remote {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--rule));
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+
+@media (max-width: 960px) {
+  .studio-cluster-pill {
+    display: none;
+  }
+}
+
+/* ---- Studio Bar Activity & Approvals Center ---- */
+
+.activity-btn {
+  position: relative;
+}
+
+.activity-btn.has-alert {
+  border-color: color-mix(in srgb, var(--warn) 70%, var(--rule));
+  color: var(--warn);
+}
+
+.activity-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--surface);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+
+.activity-badge.warn {
+  background: var(--warn);
+}
+
+.activity-menu {
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.activity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.activity-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: 0;
+  padding: 2px 4px;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.activity-link:hover {
+  text-decoration: underline;
+}
+
+.activity-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.activity-empty {
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.activity-gate-card {
+  padding: 7px 8px;
+  border-radius: var(--ctl-r, 4px);
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--rule));
+  background: color-mix(in srgb, var(--warn) 9%, var(--surface));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.activity-gate-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.activity-gate-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.activity-gate-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.activity-gate-actions .plat-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.activity-job-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--ctl-r, 4px);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  font-size: 11px;
+}
+
+.activity-job-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.activity-sub {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.activity-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 3px;
+  border: 1px solid var(--rule);
+  background: var(--raised);
+  color: var(--error);
+  cursor: pointer;
+}
+
+.activity-mini-btn:hover {
+  border-color: var(--error);
+}
+
+.activity-log {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.activity-notice {
+  padding: 3px 7px;
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+
+.activity-notice.warn {
+  color: var(--warn);
+}
+
+.activity-notice.error {
+  color: var(--error);
+}
+
+/* ---- Floating Toast Stack ---- */
+
+.toast-stack {
+  position: fixed;
+  right: 16px;
+  bottom: 36px;
+  z-index: 85;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(380px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast-item {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--card-r, 6px);
+  border: 1px solid var(--rule);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.35;
+  box-shadow: 0 10px 26px var(--float-shadow);
+}
+
+.toast-item.warn {
+  border-color: color-mix(in srgb, var(--warn) 65%, var(--rule));
+}
+
+.toast-item.error {
+  border-color: color-mix(in srgb, var(--error) 65%, var(--rule));
+}
+
+.toast-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--accent);
+}
+
+.toast-item.warn .toast-dot {
+  background: var(--warn);
+}
+
+.toast-item.error .toast-dot {
+  background: var(--error);
+}
+
+.toast-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.toast-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.toast-close:hover {
+  color: var(--text);
+  background: var(--sel);
+}

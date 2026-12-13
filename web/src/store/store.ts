@@ -134,9 +134,18 @@ export interface Ui {
 
 export const ui = createStore<Ui>({ ready: false, failed: "", view: VIEW.playground, message: "", messageKind: "", pane: null, menu: null, balloon: null, dialog: null, lab: null, exploreOpen: false, webTab: null });
 
+type StatusSink = (message: string, kind: MessageKind) => void;
+let statusSink: StatusSink | null = null;
+
+/** Register a global notification listener invoked by every `status(...)` call. */
+export function setStatusSink(sink: StatusSink | null): void {
+  statusSink = sink;
+}
+
 /** The status line: one message, where every message goes. */
 export function status(message: string, kind: MessageKind = ""): void {
   patch(ui, { message, messageKind: kind });
+  statusSink?.(message, kind);
 }
 
 // ---- what a view tells the shell ---------------------------------------------------------

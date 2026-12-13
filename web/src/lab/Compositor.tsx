@@ -8,6 +8,7 @@ import { openExplore } from "../actions/effects";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { CodeEditor } from "../components/ui/CodeEditor";
+import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { ResizableSplit } from "../components/ui/ResizableSplit";
 import { OP } from "../gen/ids";
 import { models } from "../store/models";
@@ -644,25 +645,27 @@ export function Compositor({
         </div>
 
         <div className="comp-canvas comp-canvas-rf">
-          <Suspense fallback={<div className="plat-sub comp-rf-loading">Loading React Flow DAG canvas…</div>}>
-            <LazyFlowCanvas
-              graph={graph}
-              nodeLayouts={nodeLayouts}
-              waveOf={waveOf}
-              nodeResults={runState?.node_results}
-              running={running}
-              snapToGrid={snapToGrid}
-              selectedNodeId={selectedNodeId}
-              selectedEdgeId={selectedEdgeId}
-              fitNonce={fitNonce}
-              onSelectNode={setSelectedNodeId}
-              onSelectEdge={setSelectedEdgeId}
-              onMoveNodes={handleMoveNodes}
-              onWire={handleWire}
-              onDeleteNodes={deleteNodes}
-              onDeleteEdges={deleteEdges}
-            />
-          </Suspense>
+          <ErrorBoundary label="DAG Compositor Canvas" resetKey={graph.id}>
+            <Suspense fallback={<div className="plat-sub comp-rf-loading">Loading React Flow DAG canvas…</div>}>
+              <LazyFlowCanvas
+                graph={graph}
+                nodeLayouts={nodeLayouts}
+                waveOf={waveOf}
+                nodeResults={runState?.node_results}
+                running={running}
+                snapToGrid={snapToGrid}
+                selectedNodeId={selectedNodeId}
+                selectedEdgeId={selectedEdgeId}
+                fitNonce={fitNonce}
+                onSelectNode={setSelectedNodeId}
+                onSelectEdge={setSelectedEdgeId}
+                onMoveNodes={handleMoveNodes}
+                onWire={handleWire}
+                onDeleteNodes={deleteNodes}
+                onDeleteEdges={deleteEdges}
+              />
+            </Suspense>
+          </ErrorBoundary>
         </div>
       </div>
       }
