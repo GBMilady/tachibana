@@ -222,7 +222,7 @@
   margin: 0;
 }
 
-.comp-shell .comp-toolbar {
+.comp-shell .doc-tabbar {
   padding-right: 92px;
 }
 
@@ -331,9 +331,22 @@
   box-shadow: 0 0 0 1px var(--accent), var(--float-shadow);
 }
 
-.comp-node[data-status="running"] { border-color: var(--warn); }
+@keyframes compNodePulse {
+  0%, 100% {
+    box-shadow: 0 0 0 1px var(--warn), var(--float-shadow);
+  }
+  50% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 45%, transparent), var(--float-shadow);
+  }
+}
+
+.comp-node[data-status="running"] {
+  border-color: var(--warn);
+  animation: compNodePulse 1.3s ease-in-out infinite;
+}
 .comp-node[data-status="done"] { border-color: var(--good); }
 .comp-node[data-status="failed"] { border-color: var(--error); }
+.comp-node[data-status="cancelled"] { border-color: var(--muted); opacity: 0.78; }
 
 .comp-node-head {
   height: 30px;
@@ -943,4 +956,167 @@
   border-color: var(--accent);
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+}
+
+/* ---- Phase C: Multi-Document Tab Bar & Live Streaming Execution Strip ---- */
+
+.doc-tabbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px var(--s3);
+  border-bottom: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--raised) 82%, var(--surface));
+  min-height: 30px;
+}
+
+.doc-tab-list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.doc-tab {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r, 4px);
+  background: var(--surface);
+  max-width: 210px;
+  flex-shrink: 0;
+}
+
+.doc-tab.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+.doc-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.doc-tab-dirty {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex-shrink: 0;
+}
+
+.doc-tab-close {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 2px 6px 2px 2px;
+  cursor: pointer;
+}
+
+.doc-tab-close:hover {
+  color: var(--error);
+}
+
+.doc-tab-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.doc-tab-new {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+
+.doc-tab-status {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.doc-tab-status.dirty {
+  color: var(--warn);
+}
+
+.comp-live-bar {
+  border-bottom: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--raised) 65%, var(--surface));
+  padding: 4px var(--s3);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.comp-live-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.comp-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--good);
+  flex-shrink: 0;
+}
+
+.comp-live-dot.live {
+  background: var(--warn);
+  animation: compNodePulse 1.1s ease-in-out infinite;
+}
+
+.comp-live-last {
+  color: var(--muted);
+  flex: 1;
+  min-width: 0;
+}
+
+.comp-live-toggle {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.comp-live-log {
+  max-height: 132px;
+  overflow-y: auto;
+  border-top: 1px solid var(--rule);
+  padding-top: 4px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.comp-live-line {
+  display: flex;
+  gap: 8px;
+  color: var(--text);
+}
+
+.comp-live-line.error { color: var(--error); }
+.comp-live-line.warn { color: var(--warn); }
+.comp-live-line.done { color: var(--good); }
+
+.comp-live-at {
+  color: var(--muted);
+  flex-shrink: 0;
 }

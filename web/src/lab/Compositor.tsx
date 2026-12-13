@@ -3,21 +3,31 @@
 // Kahn-wave auto-layout, toolbar actions, and NodeInspector inside ResizableSplit.
 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
+import { listen } from "../bus/events";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { ResizableSplit } from "../components/ui/ResizableSplit";
 import { OP } from "../gen/ids";
 import { models } from "../store/models";
 import { status, useStore } from "../store/store";
 import { tables } from "../store/tables";
+import { TOPIC, topicId } from "../types/events";
 import { loadNodeCatalog, socketsForNode } from "./catalog";
 import type { GraphEdge, GraphNode, GraphNodeKind, NodeDescriptor, WorkflowGraph } from "./catalog";
-import type { NodeLayoutInfo } from "./FlowCanvas";
+import type { FlowNodeResult, NodeLayoutInfo } from "./FlowCanvas";
 import { autoLayoutGraph, computeWaves, MAX_HISTORY, visiblePorts } from "./compositor/graphUtils";
 import type { WorkflowRunResult, WorkflowSummary } from "./compositor/graphUtils";
 import { NodeInspector } from "./compositor/NodeInspector";
 import { NodePalette } from "./compositor/NodePalette";
+
+interface LiveLogLine {
+  id: number;
+  at: string;
+  kind: string;
+  text: string;
+}
 
 export type { GraphEdge, GraphNode, GraphNodeKind, WorkflowGraph };
 
@@ -26,17 +36,23 @@ const LazyFlowCanvas = lazy(() => import("./FlowCanvas"));
 export function Compositor({
   graph,
   onChangeGraph,
+  onMarkSaved,
+  onOpenInTab,
   onOpenScript,
   onScheduleWorkflow,
   onOpenInForm,
   onInspectResult,
+  tabBar,
 }: {
   graph: WorkflowGraph;
   onChangeGraph: (next: WorkflowGraph) => void;
+  onMarkSaved?: (saved: WorkflowGraph) => void;
+  onOpenInTab?: (wf: WorkflowGraph, markClean?: boolean) => void;
   onOpenScript: (source: string) => void;
   onScheduleWorkflow: (wf: WorkflowGraph) => void;
   onOpenInForm?: (op: string, args: Record<string, unknown>) => void;
   onInspectResult?: (op: string, raw: unknown) => void;
+  tabBar?: ReactNode;
 }) {
   const describe = useStore(tables);
   const modelState = useStore(models);
@@ -49,11 +65,147 @@ export function Compositor({
   const [past, setPast] = useState<WorkflowGraph[]>([]);
   const [future, setFuture] = useState<WorkflowGraph[]>([]);
   const [running, setRunning] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [waveProgress, setWaveProgress] = useState<{ current: number; total: number } | null>(null);
+  const [liveLogs, setLiveLogs] = useState<LiveLogLine[]>([]);
+  const [showLiveLogs, setShowLiveLogs] = useState(false);
   const [runState, setRunState] = useState<WorkflowRunResult | null>(null);
   const [bundleModal, setBundleModal] = useState<{ mode: "export" | "import"; text: string } | null>(null);
 
+  const activeRunIdRef = useRef<string | null>(null);
+  const logSeqRef = useRef(0);
   const graphRef = useRef(graph);
   graphRef.current = graph;
+
+  const appendLog = useCallback((kind: string, text: string) => {
+    logSeqRef.current += 1;
+    const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    setLiveLogs((prev) => [...prev.slice(-79), { id: logSeqRef.current, at, kind, text }]);
+  }, []);
+
+  const finalizeRun = useCallback(
+    async (runId: string) => {
+      try {
+        const res = (await call(OP.workflow_status, { run_id: runId })) as unknown as {
+          run: WorkflowRunResult;
+        };
+        setRunState(res.run);
+        if (res.run.state === "running") return false;
+        activeRunIdRef.current = null;
+        setActiveRunId(null);
+        setRunning(false);
+        setCancelling(false);
+        if (res.run.state === "done") {
+          status(`Done in ${res.run.elapsed_ms} ms (${res.run.nodes_done}/${res.run.nodes_total} nodes, ${res.run.artifacts.length} artifacts).`);
+        } else if (res.run.state === "cancelled") {
+          status(`Workflow ${runId} cancelled (${res.run.nodes_done}/${res.run.nodes_total} nodes done).`, "warn");
+        } else {
+          status(`Workflow ${res.run.state}: ${res.run.error ?? ""}`, "error");
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [],
+  );
+
+  // Live SSE streaming for `workflow:<run_id>` wave and node lifecycle events.
+  useEffect(() => {
+    const off = listen(TOPIC.workflow, (ev) => {
+      const targetId = activeRunIdRef.current;
+      if (!targetId || topicId(ev.topic) !== targetId) return;
+      const d = ev.data ?? {};
+      if (ev.kind === "started") {
+        const wt = Number(d.waves_total ?? 0);
+        setWaveProgress(wt > 0 ? { current: 0, total: wt } : null);
+        appendLog("started", `Run ${targetId} started (${Number(d.nodes ?? 0)} nodes, ${wt} waves)`);
+      } else if (ev.kind === "wave_started") {
+        const wi = Number(d.wave_index ?? 1);
+        const wt = Number(d.waves_total ?? 1);
+        const nodes = Array.isArray(d.nodes) ? d.nodes.map(String).join(", ") : "";
+        setWaveProgress({ current: wi, total: wt });
+        appendLog("wave", `Wave ${wi}/${wt} started: ${nodes}`);
+      } else if (ev.kind === "node_started") {
+        const nodeId = String(d.node_id ?? "");
+        const targetNode = String(d.target_node ?? "local");
+        if (nodeId) {
+          setRunState((prev) => {
+            if (!prev) return prev;
+            const live: FlowNodeResult = {
+              node_id: nodeId,
+              status: "running",
+              duration_ms: 0,
+              target_node: targetNode,
+            };
+            return { ...prev, node_results: { ...prev.node_results, [nodeId]: live } };
+          });
+          appendLog("node", `▸ ${nodeId} running on ${targetNode}`);
+        }
+      } else if (ev.kind === "node_done") {
+        const nodeId = String(d.node_id ?? "");
+        const dur = Number(d.duration_ms ?? 0);
+        const targetNode = String(d.target_node ?? "local");
+        const artUri = typeof d.artifact_uri === "string" ? d.artifact_uri : null;
+        if (nodeId) {
+          setRunState((prev) => {
+            if (!prev) return prev;
+            const doneRes: FlowNodeResult = {
+              node_id: nodeId,
+              status: "done",
+              duration_ms: dur,
+              target_node: targetNode,
+              artifact_uri: artUri,
+            };
+            return {
+              ...prev,
+              nodes_done: Math.min(prev.nodes_total, Object.values({ ...prev.node_results, [nodeId]: doneRes }).filter((r) => r.status === "done").length),
+              artifacts: artUri && !prev.artifacts.includes(artUri) ? [...prev.artifacts, artUri] : prev.artifacts,
+              node_results: { ...prev.node_results, [nodeId]: doneRes },
+            };
+          });
+          appendLog("done", `✓ ${nodeId} done in ${dur} ms${artUri ? ` → ${artUri}` : ""}`);
+        }
+      } else if (ev.kind === "node_failed") {
+        const nodeId = String(d.node_id ?? "");
+        const err = String(d.error ?? "node failed");
+        if (nodeId) {
+          setRunState((prev) => {
+            if (!prev) return prev;
+            const failedRes: FlowNodeResult = {
+              node_id: nodeId,
+              status: "failed",
+              duration_ms: 0,
+              target_node: "local",
+              error: err,
+            };
+            return { ...prev, node_results: { ...prev.node_results, [nodeId]: failedRes } };
+          });
+          appendLog("error", `✕ ${nodeId} failed: ${err}`);
+        }
+      } else if (ev.kind === "wave_done") {
+        const wi = Number(d.wave_index ?? 1);
+        const wt = Number(d.waves_total ?? 1);
+        appendLog("wave", `Wave ${wi}/${wt} finished (${Number(d.nodes_done ?? 0)}/${Number(d.nodes_total ?? 0)} nodes, ${Number(d.elapsed_ms ?? 0)} ms)`);
+      } else if (ev.kind === "cancelled") {
+        appendLog("warn", `Cancellation requested for ${targetId}`);
+      } else if (ev.kind === "finished") {
+        appendLog("finished", `Run ${targetId} finished: ${String(d.state ?? "done")} (${Number(d.elapsed_ms ?? 0)} ms)`);
+        void finalizeRun(targetId);
+      }
+    });
+    return off;
+  }, [appendLog, finalizeRun]);
+
+  // Safety-net reconciliation poll in case the run finished before SSE caught up.
+  useEffect(() => {
+    if (!running || !activeRunId) return;
+    const timer = setInterval(() => {
+      void finalizeRun(activeRunId);
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [running, activeRunId, finalizeRun]);
 
   const commitGraph = useCallback(
     (next: WorkflowGraph) => {
@@ -146,7 +298,8 @@ export function Compositor({
     if (!id) return;
     try {
       const res = (await call(OP.workflow_load, { id })) as unknown as { workflow: WorkflowGraph };
-      commitGraph(res.workflow);
+      if (onOpenInTab) onOpenInTab(res.workflow, true);
+      else commitGraph(res.workflow);
       setSelectedNodeId(res.workflow.nodes[0]?.id ?? null);
       setSelectedEdgeId(null);
       setRunState(null);
@@ -160,7 +313,8 @@ export function Compositor({
   async function saveWorkflow(): Promise<void> {
     try {
       const res = (await call(OP.workflow_save, { graph: graph as unknown as Record<string, unknown> })) as unknown as { workflow: WorkflowGraph };
-      onChangeGraph(res.workflow);
+      if (onMarkSaved) onMarkSaved(res.workflow);
+      else onChangeGraph(res.workflow);
       await refreshLibrary();
       status(`Saved workflow ${res.workflow.id}`);
     } catch (e) {
@@ -185,20 +339,55 @@ export function Compositor({
 
   async function runGraph(): Promise<void> {
     setRunning(true);
+    setCancelling(false);
+    setLiveLogs([]);
     try {
-      const res = (await call(OP.workflow_run, { graph: graph as unknown as Record<string, unknown>, wait: true })) as unknown as {
+      const res = (await call(OP.workflow_run, {
+        graph: graph as unknown as Record<string, unknown>,
+        wait: false,
+      })) as unknown as {
         run: WorkflowRunResult;
       };
       setRunState(res.run);
-      if (res.run.state === "done") {
-        status(`Done in ${res.run.elapsed_ms} ms (${res.run.nodes_done}/${res.run.nodes_total} nodes, ${res.run.artifacts.length} artifacts).`);
+      if (res.run.state === "running") {
+        activeRunIdRef.current = res.run.run_id;
+        setActiveRunId(res.run.run_id);
+        const wt = res.run.waves_total ?? 1;
+        setWaveProgress({ current: 1, total: Math.max(1, wt) });
+        appendLog("started", `Streaming ${res.run.run_id} (${res.run.nodes_total} nodes across ${wt} wave(s))`);
+        status(`Streaming DAG ${res.run.run_id}…`);
       } else {
-        status(`Workflow ${res.run.state}: ${res.run.error ?? ""}`, "error");
+        setRunning(false);
+        if (res.run.state === "done") {
+          status(`Done in ${res.run.elapsed_ms} ms (${res.run.nodes_done}/${res.run.nodes_total} nodes, ${res.run.artifacts.length} artifacts).`);
+        } else {
+          status(`Workflow ${res.run.state}: ${res.run.error ?? ""}`, "error");
+        }
       }
     } catch (e) {
-      status(`Workflow run failed: ${errorText(e)}`, "error");
-    } finally {
       setRunning(false);
+      activeRunIdRef.current = null;
+      setActiveRunId(null);
+      status(`Workflow run failed: ${errorText(e)}`, "error");
+    }
+  }
+
+  async function cancelActiveRun(): Promise<void> {
+    const runId = activeRunIdRef.current;
+    if (!runId) return;
+    setCancelling(true);
+    try {
+      const res = (await call(OP.workflow_cancel, { run_id: runId })) as unknown as { run: WorkflowRunResult };
+      setRunState(res.run);
+      appendLog("warn", `Cancelled ${runId}`);
+      status(`Cancelled workflow ${runId}.`, "warn");
+      activeRunIdRef.current = null;
+      setActiveRunId(null);
+      setRunning(false);
+    } catch (e) {
+      status(`Cancel failed: ${errorText(e)}`, "error");
+    } finally {
+      setCancelling(false);
     }
   }
 
@@ -346,6 +535,7 @@ export function Compositor({
       left={<NodePalette catalog={catalog} onAddNode={addDescriptorNode} />}
       center={
         <div className="comp-stage-col">
+          {tabBar}
           <div className="comp-toolbar">
             <select className="plat-select" value="" onChange={(e) => void loadById(e.target.value)} aria-label="Load workflow template">
               <option value="">Load workflow…</option>
@@ -362,9 +552,15 @@ export function Compositor({
               onChange={(e) => onChangeGraph({ ...graph, name: e.target.value })}
               aria-label="Workflow name"
             />
-            <button type="button" className="plat-btn primary" disabled={running} onClick={() => void runGraph()}>
-              {running ? "Running…" : "▸ Run"}
-            </button>
+            {running ? (
+              <button type="button" className="plat-btn danger" disabled={cancelling} onClick={() => void cancelActiveRun()}>
+                {cancelling ? "Stopping…" : "■ Stop"}
+              </button>
+            ) : (
+              <button type="button" className="plat-btn primary" onClick={() => void runGraph()}>
+                ▸ Run
+              </button>
+            )}
             <button type="button" className="plat-btn" onClick={() => void validateNow()}>Validate</button>
             <button
               type="button"
@@ -397,6 +593,37 @@ export function Compositor({
               JSON
             </button>
           </div>
+
+          {(running || liveLogs.length > 0) && (
+            <div className="comp-live-bar" role="status" aria-live="polite">
+              <div className="comp-live-summary">
+                <span className={`comp-live-dot${running ? " live" : ""}`} aria-hidden="true" />
+                <span className="mono">
+                  {running
+                    ? `Wave ${waveProgress?.current ?? 1}/${waveProgress?.total ?? Math.max(1, runState?.waves_total ?? 1)} · ${runState?.nodes_done ?? 0}/${runState?.nodes_total ?? graph.nodes.length} nodes`
+                    : runState
+                      ? `${runState.run_id} · ${runState.state} · ${runState.nodes_done}/${runState.nodes_total} nodes · ${runState.elapsed_ms}ms`
+                      : "Execution log"}
+                </span>
+                {liveLogs.length > 0 && (
+                  <span className="comp-live-last cut">{liveLogs[liveLogs.length - 1]?.text}</span>
+                )}
+                <button type="button" className="plat-btn comp-live-toggle" onClick={() => setShowLiveLogs((v) => !v)}>
+                  {showLiveLogs ? "Hide log" : `Log (${liveLogs.length})`}
+                </button>
+              </div>
+              {showLiveLogs && liveLogs.length > 0 && (
+                <div className="comp-live-log">
+                  {liveLogs.map((line) => (
+                    <div key={line.id} className={`comp-live-line ${line.kind}`}>
+                      <span className="comp-live-at">{line.at}</span>
+                      <span>{line.text}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="comp-canvas comp-canvas-rf">
             <ErrorBoundary label="DAG Compositor Canvas" resetKey={graph.id}>

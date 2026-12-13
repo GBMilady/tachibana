@@ -30,6 +30,8 @@ import type {
 } from "./types";
 
 import {
+  cacheSlotReport,
+  hydrateSlotReports,
   loadPersistedSlots,
   parseRecipeDrafts,
   parseSlotsBundle,
@@ -767,8 +769,7 @@ export function saveToSlot(slot: number, customName?: string): void {
     summary: summarizeReport(s.report),
     report: s.report ?? undefined,
   };
-  if (s.report) slotReportCache.set(slot, s.report);
-  else slotReportCache.delete(slot);
+  cacheSlotReport(slot, s.report);
 
   explore.set((cur) => {
     const next = [...cur.slots];
@@ -824,7 +825,7 @@ export function renameSlot(slot: number, name: string): void {
 }
 
 export function clearSlot(slot: number): void {
-  slotReportCache.delete(slot);
+  cacheSlotReport(slot, null);
   explore.set((cur) => {
     const next = [...cur.slots];
     next[slot] = null;
@@ -901,4 +902,47 @@ export function importRecipeJson(raw: string): boolean {
     status(`Recipe JSON error: ${errorText(e)}`, "error");
     return false;
   }
+}
+
+/** Hydrate saved slot FlowReports from IndexedDB into live Observatory slots on boot. */
+export async function hydrateExploreSlotsFromIdb(): Promise<number> {
+  const hydrated = await hydrateSlotReports();
+  if (hydrated.size === 0) return 0;
+  explore.set((cur) => ({
+    ...cur,
+    slots: cur.slots.map((sl, i) => {
+      if (!sl) return null;
+      const rep = hydrated.get(i);
+      return rep ? { ...sl, report: rep } : sl;
+    }),
+  }));
+  return hydrated.size;
+}
+
+/** Load an external `trace_flow` FlowReport (e.g. from the Artifact Hub) straight into the Observatory. */
+export function loadExternalFlowReport(report: FlowReport, label?: string): void {
+  const cur = explore.get();
+  const snap: SnapshotRecord = {
+    id: uid("snap"),
+    label: label || `Artifact: ${report.model_id}`,
+    at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+    model: report.model_id,
+    quant: report.quant_label === "fp32" ? "fp32" : "n64",
+    prompt: cur.prompt,
+    interventions: [],
+    doses: [],
+    report,
+  };
+  explore.set((s) => ({
+    ...s,
+    model: report.model_id || s.model,
+    report,
+    step: Math.max(0, report.steps.length - 1),
+    traverseT: 1.0,
+    playing: false,
+    selected: null,
+    snapshots: [snap, ...s.snapshots].slice(0, 12),
+    activeSnapshotId: snap.id,
+  }));
+  status(`Loaded ${label || report.model_id} into 3D Observatory (${report.steps.length} steps).`);
 }

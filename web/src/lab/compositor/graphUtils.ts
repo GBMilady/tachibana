@@ -9,6 +9,9 @@ export interface WorkflowRunResult {
   run_id: string;
   state: string;
   elapsed_ms: number;
+  waves_total?: number;
+  current_wave?: number;
+  owner?: string | null;
   nodes_done: number;
   nodes_total: number;
   node_results: Record<string, NodeResult>;

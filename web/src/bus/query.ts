@@ -14,6 +14,8 @@ export const QKEY = {
   authKeys: ["security", "keys"] as const,
   auditLog: (deniedOnly: boolean) => ["security", "audit", deniedOnly] as const,
   schedules: ["lab", "schedules"] as const,
+  workflows: ["lab", "workflows"] as const,
+  notebooks: ["lab", "notebooks"] as const,
 };
 
 export function createTachibanaQueryClient(): QueryClient {
@@ -33,10 +35,11 @@ export const queryClient = createTachibanaQueryClient();
 
 /** Invalidate relevant TanStack Query caches when a live SSE topic fires. */
 export function invalidateFromTopic(topic: string): void {
-  if (topic.startsWith(TOPIC.job)) {
+  if (topic.startsWith(TOPIC.job) || topic.startsWith(TOPIC.workflow)) {
     void queryClient.invalidateQueries({ queryKey: QKEY.harnessRuns });
     void queryClient.invalidateQueries({ queryKey: QKEY.artifacts });
     void queryClient.invalidateQueries({ queryKey: QKEY.schedules });
+    void queryClient.invalidateQueries({ queryKey: QKEY.workflows });
   } else if (topic === TOPIC.models || topic === TOPIC.resources) {
     void queryClient.invalidateQueries({ queryKey: QKEY.clusterNodes });
   } else if (topic === TOPIC.settings) {
@@ -48,6 +51,7 @@ export function invalidateFromTopic(topic: string): void {
 export function followQueryCache(): () => void {
   const offs = [
     listen(TOPIC.job, (e) => invalidateFromTopic(e.topic)),
+    listen(TOPIC.workflow, (e) => invalidateFromTopic(e.topic)),
     listen(TOPIC.models, (e) => invalidateFromTopic(e.topic)),
     listen(TOPIC.resources, (e) => invalidateFromTopic(e.topic)),
     listen(TOPIC.settings, (e) => invalidateFromTopic(e.topic)),
