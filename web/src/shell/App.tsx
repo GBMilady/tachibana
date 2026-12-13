@@ -16,6 +16,7 @@ import { errorText } from "../bus/errors";
 import { startStream } from "../bus/events";
 import { followQueryCache, queryClient } from "../bus/query";
 import { parseDeepLink } from "./router";
+import { activeRouteOf, activeWebTabOf, getWorkbenchView, isWebRoute } from "./viewRegistry";
 import { SETTING, VIEW } from "../gen/ids";
 import type { ViewId } from "../gen/ids";
 import { followJobs, loadJobs } from "../store/jobs";
@@ -38,6 +39,8 @@ import { SecurityView } from "../views/SecurityView";
 import { Settings } from "../views/Settings";
 import { Balloon } from "./Balloon";
 import { CommandPalette } from "../components/ui/CommandPalette";
+import { ErrorBoundary } from "../components/ui/ErrorBoundary";
+import { ToastStack } from "../components/ui/ToastStack";
 import { Dialog } from "./Dialog";
 import { LoginGate } from "./LoginGate";
 import { Menu } from "./Menu";
@@ -94,8 +97,7 @@ export function startView(hash: string, d: Describe, got: SettingsGet): ViewId {
 
 function webTabOfAddress(hash: string): WebTab | null {
   const { route } = parseDeepLink(hash);
-  if (route === "explore" || route === "cluster" || route === "harness" || route === "security") return route;
-  return null;
+  return isWebRoute(route) ? route : null;
 }
 
 async function boot(): Promise<void> {
@@ -261,7 +263,8 @@ export function App() {
   const ready = useStore(ui, (u) => u.ready);
   const failed = useStore(ui, (u) => u.failed);
   const view = useStore(ui, (u) => u.view);
-  const webTab = useStore(ui, (u) => u.webTab ?? (u.exploreOpen ? "explore" : null));
+  const webTab = useStore(ui, activeWebTabOf);
+  const activeRoute = useStore(ui, activeRouteOf);
   const layoutMode = useLayoutStore((s) => s.mode);
   const sources = useSources();
 
@@ -337,18 +340,9 @@ export function App() {
   }
 
   const View = VIEWS[view];
-  const activeAreaLabel =
-    webTab === "explore"
-      ? "Observatory"
-      : webTab === "cluster"
-        ? "Cluster"
-        : webTab === "harness"
-          ? "Agent Harness"
-          : webTab === "security"
-            ? "Security"
-            : view;
+  const activeAreaLabel = getWorkbenchView(activeRoute)?.title ?? view;
 
-  const viewContent =
+  const rawViewContent =
     webTab === "explore" ? (
       <Suspense fallback={<p className="empty">Loading Observatory…</p>}>
         <LazyExplorer />
@@ -362,6 +356,16 @@ export function App() {
     ) : (
       <View />
     );
+
+  const viewContent = (
+    <ErrorBoundary
+      label={activeAreaLabel}
+      resetKey={activeRoute}
+      onHome={activeRoute !== VIEW.playground ? () => setView(VIEW.playground) : undefined}
+    >
+      {rawViewContent}
+    </ErrorBoundary>
+  );
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -386,6 +390,7 @@ export function App() {
           <Balloon sources={sources} />
           <Dialog sources={sources} />
           <CommandPalette />
+          <ToastStack />
         </div>
       </Tooltip.Provider>
     </QueryClientProvider>

@@ -8,9 +8,10 @@ import { ACTION } from "../gen/ids";
 import { ui, useStore, viewModules, webTabRunner } from "../store/store";
 import { viewDef } from "../store/tables";
 import type { Sources } from "./readout";
+import { activeWebTabOf } from "./viewRegistry";
 
 export function RunButton({ sources }: { sources: Sources }) {
-  const webTab = useStore(ui, (u) => u.webTab ?? (u.exploreOpen ? "explore" : null));
+  const webTab = useStore(ui, activeWebTabOf);
   const wtRunner = useStore(webTabRunner);
   const module = useStore(viewModules, (m) => m[sources.view]);
   const def = viewDef(sources.describe, sources.view);
