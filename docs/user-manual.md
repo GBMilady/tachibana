@@ -167,7 +167,8 @@ The Web UI ships with two switchable layout modes persisted per browser:
 - **Studio (default):** A modern research workbench with a collapsible left App Rail
   grouped into **Core**, **Research**, and **Platform**, a slim top Studio Bar showing
   the active model and its detected precision scheme badge, a compact Memory Guard
-  meter, and a `Studio | Classic` layout switcher.
+  meter, an 18-theme picker dropdown, a 1-click Copy Link button for shareable URLs,
+  and a `Studio | Classic` layout switcher.
 - **Classic:** The original five-band terminal-mirror layout (MenuBar, Tabs, Body,
   Strip, StatusLine) with quick `⌘K` and `Studio` toggles on the right of the bar.
 
@@ -249,16 +250,18 @@ The Lab is one generic front end for every operation, in four modes:
   can run in any number at once. Results open as a summary plus rendered sections
   (heatmaps, bars, tables, scatter plots, token strips, JSON trees) chosen from the
   result's schema. Forms can be saved and loaded as files.
-- **Compositor.** A visual DAG editor inside resizable, collapsible side docks. Drop
-  nodes (Input, any operation, Transform, Fanout, Script, Branch, Output), wire typed
-  output sockets to typed input sockets, configure each wire's source path and
-  destination argument, then validate and run. Independent nodes execute in parallel
-  waves. Workflows can be saved, loaded, exported and imported as syntax-highlighted
-  JSON.
-- **Notebook.** A Jupyter-style multi-cell editor for TachibanaScript with a
-  syntax-highlighted code editor (line numbers, Tab indentation, `Shift+Enter`
-  execution) and a persistent kernel: variables survive between cells. Notebooks can
-  be compiled to a DAG and a DAG decompiled back to script.
+- **Compositor.** A React Flow visual DAG editor inside resizable, collapsible side
+  docks with a MiniMap, zoom/fit controls, toggleable 16px snap-to-grid, box-select
+  (`Shift+drag`), keyboard deletion, and Undo/Redo (`Cmd+Z` / `Cmd+Shift+Z`). Drop
+  nodes (Input, any of the 128 operations, Transform, Fanout, Script, Branch, Output),
+  wire typed output sockets to typed input sockets, configure each wire's source path
+  and destination argument, then validate and run. Independent nodes execute in parallel
+  waves. Workflows can be saved, loaded, exported and imported as JSON.
+- **Notebook.** A Jupyter-style multi-cell editor for TachibanaScript powered by
+  CodeMirror 6 (line numbers, bracket matching, code folding, `Mod+F` search, live `@op`
+  autocomplete across all 128 operations, `Shift+Enter` / `Mod+Enter` execution) and a
+  persistent kernel: variables survive between cells. Notebooks can be compiled to a DAG
+  and a DAG decompiled back to script.
 - **Schedules.** Create cron, interval or one-shot timers that run a saved workflow,
   script, notebook, harness playbook or single operation. Each schedule shows its
   next run, run count and recent history, and can be enabled, disabled, run now or

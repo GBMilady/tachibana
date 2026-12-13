@@ -276,15 +276,18 @@ export function CommandPalette() {
   return (
     <Dialog.Root
       open={open}
+      modal={false}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) closeCommand();
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="cmdk-backdrop" />
+        {open ? <div className="cmdk-backdrop" aria-hidden="true" onClick={closeCommand} /> : null}
         <Dialog.Content
           className="cmdk-card cmdk-portal-card"
           aria-label="Command palette"
+          onPointerDownOutside={closeCommand}
+          onInteractOutside={closeCommand}
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             inputRef.current?.focus();

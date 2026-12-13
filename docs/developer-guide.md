@@ -289,24 +289,38 @@ The page is a client of the bus with no model logic of its own.
 - **Accessible by default.** Keyboard navigation, focus, labels and status text,
   not colour alone.
 
-### 4.2 Dual Layout Shells and Shared Workbench Primitives
+### 4.2 Dual Layout Shells, Stack & Shared Workbench Primitives
 
 - **Dual layout (`web/src/store/layout.ts`):** Persisted Zustand store switching
   between `StudioShell` (`web/src/shell/StudioShell.tsx`, modern workbench with
-  collapsible left App Rail and slim top bar) and the classic five-band chrome
-  (`MenuBar`, `Tabs`, `Strip`, `StatusLine`). Both shells share `CommandPalette`
-  (`⌘K` / `Ctrl+K`) and full keyboard accessibility.
-- **CSP-safe UI primitives (`web/src/components/ui/`):**
-  - `CommandPalette.tsx` — fuzzy jump across views, 128 Lab ops, models, 3D modes,
-    layouts, and themes.
+  collapsible left App Rail, slim top bar, Radix Theme Picker, and 1-click deep-link
+  copy) and the classic five-band chrome (`MenuBar`, `Tabs`, `Strip`, `StatusLine`).
+  Both shells share `CommandPalette` (`⌘K` / `Ctrl+K`) and full keyboard accessibility.
+- **Data, routing & accessibility stack:**
+  - **TanStack Query (`web/src/bus/query.ts`):** Shared `QueryClient` with SSE topic
+    invalidation (`followQueryCache`) backing Cluster, Harness, Security, and Schedules.
+  - **TanStack Table v9 + Virtual (`web/src/components/ui/DataTable.tsx`):** Tree-shakeable
+    sortable, searchable, virtualized high-density tables using CSS custom properties.
+  - **TanStack Router hash deep-links (`web/src/shell/router.ts`):** Hash history helpers
+    supporting `#/lab?tab=compositor&op=...`, `#/explore?model=...&mode=...`, and
+    `#/security?denied=1`.
+  - **Radix UI (`CommandPalette.tsx`, `ThemeDropdown.tsx`):** Accessible Dialog,
+    DropdownMenu, and Tooltip primitives styled purely with Tachibana's 18-theme CSS
+    variables.
+- **Lazy workbench engines:**
+  - `CodeEditor.tsx` / `CodeMirrorEditor.tsx` — lazy-loaded CodeMirror 6 IDE editor
+    (`codemirror` chunk) using per-request CSP style nonces (`web/src/bus/csp.ts`),
+    custom TachibanaScript highlighting, JSON mode, and live `@op` autocomplete for all
+    128 registry operations.
+  - `FlowCanvas.tsx` — lazy-loaded React Flow (`@xyflow/react`, `xyflow` chunk) visual
+    DAG canvas with typed port handles, MiniMap, Controls, snap-to-grid, box-select,
+    and undo/redo.
   - `ResizableSplit.tsx` — pointer-drag and keyboard resizable 2/3-pane docks using
     CSS custom properties via `vars(...)`.
-  - `CodeEditor.tsx` — syntax-highlighted TachibanaScript and JSON editor built from
-    pure React token spans (zero `innerHTML`, zero runtime `<style>` injection).
   - `MetricChart.tsx` — interactive pure-SVG `LineChart` and `HorizontalBarChart`.
-- **Pass-2 library & architecture notes:** See
-  [docs/webui-overhaul-pass2-notes.md](webui-overhaul-pass2-notes.md) for deferred
-  CSP / library decisions (CodeMirror 6 nonces, React Flow, TanStack Table/Query/Router).
+- **Architecture record:** See
+  [docs/webui-overhaul-pass2-notes.md](webui-overhaul-pass2-notes.md) for the full
+  Pass-1 and Pass-2 CSP, chunking, and library design record.
 
 ### 4.3 Adding a View
 
