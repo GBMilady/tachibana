@@ -216,6 +216,10 @@ fn llama_server_qwen4_dflash2_and_inkling2_mini_ops_end_to_end() {
                 "total_slots": 1,
                 "default_generation_settings": { "n_ctx": 262144 },
                 "modalities": { "vision": true, "audio": false, "video": false },
+                "chat_template_caps": {
+                    "reasoning_effort_levels": ["low", "high", "xhigh"],
+                    "reasoning_effort_rejected": ["minimal", "medium", "max"]
+                },
                 "build_info": "b-patched-dflash2-0022"
             })
             .to_string(),
@@ -325,6 +329,22 @@ fn llama_server_qwen4_dflash2_and_inkling2_mini_ops_end_to_end() {
     let minfo = ops::run_op(&ctx, "model_info", json!({"model": "llama:Qwen4-35B-A3B-Cyber"}), &ctl).unwrap();
     assert_eq!(minfo["family"], "qwen4");
     assert_eq!(minfo["context_length"], 262144);
+    assert_eq!(minfo["params"], 35_000_000_000u64);
+
+    // Pre-flight `chat_template_caps` guard rejects unsupported `reasoning_effort` before HTTP 500!
+    let bad_eff = ops::run_op(
+        &ctx,
+        "generate",
+        json!({
+            "model": "llama:Qwen4-35B-A3B-Cyber",
+            "prompt": "Test bad effort",
+            "chat": true,
+            "reasoning_effort": "medium"
+        }),
+        &ctl,
+    )
+    .unwrap_err();
+    assert!(bad_eff.to_string().contains("unsupported reasoning_effort"), "got: {bad_eff}");
 
     // 3. `tokenize` routes to llama-server `/tokenize` & `/detokenize`
     let tok = ops::run_op(&ctx, "tokenize", json!({"model": "llama:Qwen4-35B-A3B-Cyber", "text": "Present day, present time."}), &ctl).unwrap();
