@@ -18,6 +18,7 @@ use crate::providers::{
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -63,6 +64,9 @@ pub struct OpenAiHttpProvider {
     client: reqwest::blocking::Client,
     /// Cached `llama-server` `/props` response (populated lazily once during `discover`).
     cached_props: RwLock<Option<Option<Value>>>,
+    /// Cached `ModelDescriptor`s discovered from `/v1/models` so `load()` / `model_info`
+    /// preserve `params` and `/v1/models` `meta` fields instead of dropping them.
+    cached_descriptors: RwLock<HashMap<String, ModelDescriptor>>,
 }
 
 impl OpenAiHttpProvider {
@@ -72,7 +76,12 @@ impl OpenAiHttpProvider {
             .timeout(Duration::from_secs(cfg.timeout_secs.max(1)))
             .build()
             .context("building OpenAI HTTP client")?;
-        Ok(Self { cfg, client, cached_props: RwLock::new(None) })
+        Ok(Self {
+            cfg,
+            client,
+            cached_props: RwLock::new(None),
+            cached_descriptors: RwLock::new(HashMap::new()),
+        })
     }
 
     pub fn config(&self) -> &OpenAiProviderConfig {
@@ -161,14 +170,28 @@ impl OpenAiHttpProvider {
                 meta.insert("build_info".into(), json!(build));
             }
         }
+        if let Some(item_meta) = raw_item.and_then(|i| i.get("meta")).and_then(Value::as_object) {
+            if let Some(ftype) = item_meta.get("ftype").and_then(Value::as_str) {
+                meta.insert("ftype".into(), json!(ftype));
+            }
+            if let Some(n_vocab) = item_meta.get("n_vocab").and_then(Value::as_u64) {
+                meta.insert("n_vocab".into(), json!(n_vocab));
+            }
+            if let Some(size) = item_meta.get("size").and_then(Value::as_u64) {
+                meta.insert("file_bytes".into(), json!(size));
+            }
+        }
         if let Some(hints) = family_profile_hints(&family) {
             meta.insert("profile_hints".into(), hints);
         }
 
+        let raw_display = alias.filter(|a| !a.is_empty()).unwrap_or(model_id);
+        let display_name = clean_display_name(raw_display);
+
         ModelDescriptor {
             id: model_id.to_string(),
             provider_id: self.cfg.id.clone(),
-            display_name: alias.filter(|a| !a.is_empty()).unwrap_or(model_id).to_string(),
+            display_name,
             family,
             format: if props.is_some() { "llama-server".into() } else { "remote-http".into() },
             capabilities: self.capabilities(),
@@ -296,13 +319,29 @@ impl InferenceProvider for OpenAiHttpProvider {
                 out.push(self.descriptor_for(alias, Some("llamacpp"), props.as_ref(), None));
             }
         }
+        {
+            let mut cache = self.cached_descriptors.write().unwrap_or_else(|p| p.into_inner());
+            cache.clear();
+            for d in &out {
+                cache.insert(d.id.clone(), d.clone());
+            }
+        }
         Ok(out)
     }
 
     fn load(&self, model_id: &str) -> Result<Arc<dyn ProviderModel>> {
-        let props = self.cached_llama_props();
+        let descriptor = self
+            .cached_descriptors
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(model_id)
+            .cloned()
+            .unwrap_or_else(|| {
+                let props = self.cached_llama_props();
+                self.descriptor_for(model_id, None, props.as_ref(), None)
+            });
         Ok(Arc::new(OpenAiHttpModel {
-            descriptor: self.descriptor_for(model_id, None, props.as_ref(), None),
+            descriptor,
             cfg: self.cfg.clone(),
             client: self.client.clone(),
         }))
@@ -466,8 +505,12 @@ impl ProviderModel for OpenAiHttpModel {
             tmpl_kwargs.insert("enable_thinking".into(), json!(et));
         }
         if let Some(ref effort) = req.reasoning_effort {
-            if !effort.trim().is_empty() {
-                tmpl_kwargs.insert("reasoning_effort".into(), json!(effort.trim()));
+            let trimmed = effort.trim();
+            if !trimmed.is_empty() {
+                if use_chat {
+                    validate_reasoning_effort(trimmed, self.descriptor.metadata.get("chat_template_caps"))?;
+                }
+                tmpl_kwargs.insert("reasoning_effort".into(), json!(trimmed));
             }
         }
         if !tmpl_kwargs.is_empty() && use_chat {
@@ -704,6 +747,54 @@ fn join_endpoint(base_url: &str, suffix: &str) -> String {
 fn join_root_endpoint(base_url: &str, suffix: &str) -> String {
     let root = base_url.strip_suffix("/v1").unwrap_or(base_url);
     format!("{root}{suffix}")
+}
+
+/// Cleans a raw filesystem `.gguf` path (emitted by `llama-server` when `--alias` is unset)
+/// into a readable stem for UI/CLI display while leaving the canonical `id` untouched.
+fn clean_display_name(raw: &str) -> String {
+    if (raw.contains('/') || raw.contains('\\')) && raw.to_ascii_lowercase().ends_with(".gguf") {
+        let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+        let stem = &base[..base.len().saturating_sub(5)];
+        if !stem.is_empty() {
+            return stem.to_string();
+        }
+    }
+    raw.to_string()
+}
+
+/// Pre-flight validation of `reasoning_effort` against `llama-server`'s advertised
+/// `/props` `chat_template_caps`, preventing avoidable HTTP 500 Jinja template exceptions.
+fn validate_reasoning_effort(effort: &str, caps: Option<&Value>) -> Result<()> {
+    let Some(caps) = caps.and_then(Value::as_object) else {
+        return Ok(());
+    };
+    let rejected: Vec<&str> = caps
+        .get("reasoning_effort_rejected")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let allowed: Vec<&str> = caps
+        .get("reasoning_effort_levels")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let eff_lower = effort.to_ascii_lowercase();
+    let is_rejected = rejected.iter().any(|r| r.eq_ignore_ascii_case(&eff_lower));
+    let is_disallowed = !allowed.is_empty()
+        && !matches!(eff_lower.as_str(), "off" | "none")
+        && !allowed.iter().any(|a| a.eq_ignore_ascii_case(&eff_lower));
+    if is_rejected || is_disallowed {
+        let mut msg = format!("unsupported reasoning_effort {effort:?} for this server's chat template");
+        if !allowed.is_empty() {
+            msg.push_str(&format!(" (supported: {}", allowed.join(", ")));
+            if !rejected.is_empty() {
+                msg.push_str(&format!("; rejected: {}", rejected.join(", ")));
+            }
+            msg.push(')');
+        }
+        bail!("{msg}");
+    }
+    Ok(())
 }
 
 /// Infers canonical model family from model ID, `llama-server` `model_alias`, or `owned_by`.
