@@ -864,7 +864,7 @@ pub mod cuda {
     mod imp {
         use super::*;
         use std::collections::HashMap;
-        use std::ffi::{c_char, c_int, c_void, CStr};
+        use std::ffi::{c_int, c_void, CStr};
         use std::sync::Mutex;
 
         const CUDA_MEMCPY_HOST_TO_DEVICE: c_int = 1;
