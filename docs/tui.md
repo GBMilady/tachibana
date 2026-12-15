@@ -377,7 +377,7 @@ The fourth menu has the name of the view in front.
 | Entry | Key | What the app says about it |
 |---|---|---|
 | Send | `Enter` | Sends the message. While the reply streams this is Stop, and Esc does the same. |
-| Send as Lain (scripted reply) | `Ctrl-Y` | Sends the text as Lain's reply instead of generating one. It is processed exactly as model output: its tags are executed. |
+| Send as assistant (scripted reply) | `Ctrl-Y` | Sends the text as the assistant's reply instead of generating one. It is processed exactly as model output: its tags are executed. |
 | Regenerate the last reply | `Ctrl-R` | Generates the last reply again. Memory is first put back to what it was before that turn. |
 | Undo the last turn | `Ctrl-Z` | Takes the last turn back and puts its message into the message box. |
 | Token palette | `Ctrl-T` | A list of the 32 special tokens and the 26 moods. Enter puts the selected one into the message. |
@@ -589,7 +589,7 @@ What the status row offers in each pane (it shows as many as fit, in this order)
 | Arena | the panes | `Enter` run all · `←` `→` slot · `+` `-` add, remove · `Z` zoom · `F5` pick winner · `i` prompt · `a` to slot A · `b` to slot B · `<` move left · `>` move right · `Q` slot precision · `K` slot top-k · `R` reference · `y` pair / all slots · `r` rescan · `Esc` stop · `Home` top · `End` latest |
 | Arena | token table | `Enter` run all · `+` `-` add, remove · `Z` zoom · `F5` pick winner · `i` prompt · `Space` model actions · `a` to slot A · `b` to slot B · `<` move left · `>` move right · `Q` slot precision · `K` slot top-k · `R` reference · `y` pair / all slots · `r` rescan · `Esc` stop · `Home` top · `End` latest |
 | Arena | prompt (a text box) | `Enter` run · `Esc` done · `Ctrl-U` clear · `Ctrl-W` delete word |
-| Chat | message (a text box) | `Enter` send · `Ctrl-R` regenerate · `Ctrl-Z` undo · `Ctrl-T` tokens · `Ctrl-Y` send as Lain · `F5` flag good · `F6` flag bad · `F7` flag… · `Esc` keys / stop |
+| Chat | message (a text box) | `Enter` send · `Ctrl-R` regenerate · `Ctrl-Z` undo · `Ctrl-T` tokens · `Ctrl-Y` send as assistant · `F5` flag good · `F6` flag bad · `F7` flag… · `Esc` keys / stop |
 | Chat | transcript (key mode) | `i` message · `[` prev model · `]` next model · `v` raw · `x` context · `F5` flag good · `F6` flag bad · `F7` flag… · `Ctrl-L` new chat · `Home` top · `End` latest · `Esc` stop / back |
 | Chat | State panel | `↑` `↓` select · `←` less · `→` more · `Enter` edit / toggle · `a` add memory · `d` delete · `p` pin · `s` session to top |
 | Eval | table | `Enter` run · `↑` `↓` row · `o` sort · `f` add file · `Space` model actions · `x` clear files · `O` reverse · `r` rescan · `Esc` stop / back |
@@ -673,7 +673,7 @@ Opened from the playground it lists:
 
 | Keys | What the key reference says |
 |---|---|
-| `Ctrl-Y` | chat: Ctrl-Y sends the text as Lain's reply (scripted; runs the tag protocol) |
+| `Ctrl-Y` | chat: Ctrl-Y sends the text as the assistant's reply (scripted; runs the tag protocol) |
 | `Ctrl-R` | chat: Ctrl-R regenerates the last reply (memory restored first) |
 | `Ctrl-Z` | chat: Ctrl-Z undoes the last turn and puts its message back |
 | `Ctrl-T` | chat: Ctrl-T palette of the 32 specials and 26 moods |
@@ -876,12 +876,12 @@ A multi-turn conversation with the agent memory and the token protocol
  ▸ Message ───────────────────────────────────────────────────────────────┤
    ▌ type a message                                                       │
  temp 0.7   top-p 0.90   reply 64   seed random   precision N64-QAT   pace off
-             Enter send   Ctrl-R regenerate   Ctrl-Z undo   Ctrl-T tokens   Ctrl-Y send as Lain   F1 menus   F9 explain
+             Enter send   Ctrl-R regenerate   Ctrl-Z undo   Ctrl-T tokens   Ctrl-Y send as assistant   F1 menus   F9 explain
 ```
 <!-- /snapshot:frame-chat-120x36 -->
 
 - **Message**: the text box at the bottom has the keyboard when the view opens. `Enter`
-  sends; `Ctrl-Y` sends the text as Lain's reply (scripted: it runs the tag protocol and
+  sends; `Ctrl-Y` sends the text as the assistant's reply (scripted: it runs the tag protocol and
   replaces the last reply); `Ctrl-R` regenerates; `Ctrl-Z` undoes the last turn; `Ctrl-T`
   opens the token palette (the 32 specials and the 26 moods). `Esc` stops a reply, or
   gives the transcript the keyboard.
