@@ -844,6 +844,10 @@ kernel void tachibana_gemm_tiled(
             }
         }
 
+        fn gemm_ephemeral(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32], policy: ExecutionPolicy) {
+            self.cpu_fallback.gemm(a, rows, cols, x, batch, y, policy);
+        }
+
         fn exp_inplace(&self, x: &mut [f32]) {
             self.cpu_fallback.exp_inplace(x);
         }
@@ -1317,6 +1321,9 @@ pub mod cuda {
                     self.fallback.gemm(a, rows, cols, x, batch, y, policy);
                 }
             }
+            fn gemm_ephemeral(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32], policy: ExecutionPolicy) {
+                self.fallback.gemm(a, rows, cols, x, batch, y, policy);
+            }
             fn exp_inplace(&self, x: &mut [f32]) { self.fallback.exp_inplace(x); }
         }
     }
@@ -1340,6 +1347,7 @@ pub mod cuda {
             fn gemv_t(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], policy: ExecutionPolicy) { self.fallback.gemv_t(a, rows, cols, x, y, policy); }
             fn gemv_t_accum(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], policy: ExecutionPolicy) { self.fallback.gemv_t_accum(a, rows, cols, x, y, policy); }
             fn gemm(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32], policy: ExecutionPolicy) { self.fallback.gemm(a, rows, cols, x, batch, y, policy); }
+            fn gemm_ephemeral(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32], policy: ExecutionPolicy) { self.fallback.gemm(a, rows, cols, x, batch, y, policy); }
             fn exp_inplace(&self, x: &mut [f32]) { self.fallback.exp_inplace(x); }
         }
     }
@@ -1698,6 +1706,9 @@ pub mod rocm {
                     self.fallback.gemm(a, rows, cols, x, batch, y, policy);
                 }
             }
+            fn gemm_ephemeral(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32], policy: ExecutionPolicy) {
+                self.fallback.gemm(a, rows, cols, x, batch, y, policy);
+            }
             fn exp_inplace(&self, x: &mut [f32]) { self.fallback.exp_inplace(x); }
         }
     }
@@ -1721,6 +1732,7 @@ pub mod rocm {
             fn gemv_t(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], policy: ExecutionPolicy) { self.fallback.gemv_t(a, rows, cols, x, y, policy); }
             fn gemv_t_accum(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], policy: ExecutionPolicy) { self.fallback.gemv_t_accum(a, rows, cols, x, y, policy); }
             fn gemm(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32], policy: ExecutionPolicy) { self.fallback.gemm(a, rows, cols, x, batch, y, policy); }
+            fn gemm_ephemeral(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32], policy: ExecutionPolicy) { self.fallback.gemm(a, rows, cols, x, batch, y, policy); }
             fn exp_inplace(&self, x: &mut [f32]) { self.fallback.exp_inplace(x); }
         }
     }
@@ -2132,6 +2144,9 @@ fn tachibana_gemm(@builtin(workgroup_id) wgid: vec3<u32>, @builtin(local_invocat
                 self.fallback.gemm(a, rows, cols, x, batch, y, policy);
             }
         }
+        fn gemm_ephemeral(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32], policy: ExecutionPolicy) {
+            self.fallback.gemm(a, rows, cols, x, batch, y, policy);
+        }
         fn exp_inplace(&self, x: &mut [f32]) { self.fallback.exp_inplace(x); }
     }
 }
@@ -2163,6 +2178,38 @@ mod metal_tests {
         cpu.gemm(&a, rows, cols, &xb, batch, &mut mc, ExecutionPolicy::Fast);
         for (u, v) in mg.iter().zip(&mc) {
             assert!((u - v).abs() < 1e-4, "gemm mismatch {u} vs {v}");
+        }
+    }
+
+    #[test]
+    fn metal_gemm_ephemeral_bypasses_gpu_weight_cache() {
+        use crate::quant_kernels::{encode_q8_0, matmul_tensor};
+        use crate::tensor::{TensorStorage, WeightDtype, WeightTensor};
+        use std::sync::Arc;
+
+        let m = MetalBackend::try_new_force_gpu().expect("metal");
+        let cpu = CpuBackend::native();
+        let (rows, cols, batch) = (128, 96, 8);
+        let a: Vec<f32> = (0..rows * cols).map(|i| ((i as f32) * 0.013).sin()).collect();
+        let xb: Vec<f32> = (0..batch * cols).map(|i| ((i as f32) * 0.023).cos()).collect();
+        let (mut mg, mut mc) = (vec![0f32; batch * rows], vec![0f32; batch * rows]);
+        m.gemm_ephemeral(&a, rows, cols, &xb, batch, &mut mg, ExecutionPolicy::Fast);
+        assert_eq!(m.cached_weight_buffers(), 0);
+        cpu.gemm(&a, rows, cols, &xb, batch, &mut mc, ExecutionPolicy::Fast);
+        for (u, v) in mg.iter().zip(&mc) {
+            assert!((u - v).abs() < 1e-4, "gemm_ephemeral mismatch {u} vs {v}");
+        }
+
+        // Quantized matmul_tensor must also leave MetalBackend's weight cache untouched.
+        let q8 = encode_q8_0(&a);
+        let wt = WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(q8)), rows, cols, WeightDtype::Q8_0).unwrap();
+        let (mut qmg, mut qmc) = (vec![0f32; batch * rows], vec![0f32; batch * rows]);
+        let mut sbuf = Vec::new();
+        matmul_tensor(&m, &wt, &xb, batch, &mut qmg, ExecutionPolicy::Fast, &mut sbuf);
+        assert_eq!(m.cached_weight_buffers(), 0);
+        matmul_tensor(&cpu, &wt, &xb, batch, &mut qmc, ExecutionPolicy::Fast, &mut sbuf);
+        for (u, v) in qmg.iter().zip(&qmc) {
+            assert!((u - v).abs() < 1e-4, "quantized matmul_tensor mismatch {u} vs {v}");
         }
     }
 }

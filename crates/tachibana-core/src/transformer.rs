@@ -173,8 +173,17 @@ impl TransformerConfig {
         let dim = u("hidden_size").or_else(|| u("n_embd")).ok_or_else(|| anyhow!("HF config missing hidden_size"))?;
         let n_layers = u("num_hidden_layers").or_else(|| u("n_layer")).ok_or_else(|| anyhow!("HF config missing num_hidden_layers"))?;
         let n_heads = u("num_attention_heads").or_else(|| u("n_head")).ok_or_else(|| anyhow!("HF config missing num_attention_heads"))?;
+        if n_heads == 0 {
+            bail!("HF config has invalid num_attention_heads = 0");
+        }
         let n_kv_heads = u("num_key_value_heads").unwrap_or(n_heads);
-        let head_dim = u("head_dim").unwrap_or(dim / n_heads.max(1));
+        if n_kv_heads == 0 || n_kv_heads > n_heads || n_heads % n_kv_heads != 0 {
+            bail!("HF config has invalid attention head counts: n_heads={n_heads}, n_kv_heads={n_kv_heads}");
+        }
+        let head_dim = u("head_dim").unwrap_or(dim / n_heads);
+        if head_dim == 0 {
+            bail!("HF config has invalid head_dim = 0");
+        }
         let hidden_dim = u("intermediate_size").or_else(|| u("ffn_dim")).unwrap_or(dim * 4);
         let vocab_size = u("vocab_size").ok_or_else(|| anyhow!("HF config missing vocab_size"))?;
         let max_seq_len = u("max_position_embeddings").unwrap_or(4096);
@@ -186,7 +195,11 @@ impl TransformerConfig {
         let partial_rotary = f("partial_rotary_factor")
             .or_else(|| rope_params.and_then(|rp| rp.get("partial_rotary_factor")).and_then(Value::as_f64).map(|x| x as f32))
             .unwrap_or(1.0);
-        let rope_dim = (((head_dim as f32 * partial_rotary).round() as usize) & !1).clamp(2, head_dim);
+        let rope_dim = if head_dim < 2 {
+            head_dim
+        } else {
+            (((head_dim as f32 * partial_rotary).round() as usize) & !1).clamp(2, head_dim)
+        };
         let rope_scale = v
             .get("rope_scaling")
             .and_then(|rs| rs.get("factor"))
@@ -282,8 +295,17 @@ impl TransformerConfig {
         let dim = gu("embedding_length").ok_or_else(|| anyhow!("GGUF missing {arch}.embedding_length"))?;
         let n_layers = gu("block_count").ok_or_else(|| anyhow!("GGUF missing {arch}.block_count"))?;
         let n_heads = gu("attention.head_count").ok_or_else(|| anyhow!("GGUF missing {arch}.attention.head_count"))?;
+        if n_heads == 0 {
+            bail!("GGUF has invalid {arch}.attention.head_count = 0");
+        }
         let n_kv_heads = gu("attention.head_count_kv").unwrap_or(n_heads);
-        let head_dim = gu("attention.key_length").unwrap_or(dim / n_heads.max(1));
+        if n_kv_heads == 0 || n_kv_heads > n_heads || n_heads % n_kv_heads != 0 {
+            bail!("GGUF has invalid {arch} attention head counts: n_heads={n_heads}, n_kv_heads={n_kv_heads}");
+        }
+        let head_dim = gu("attention.key_length").unwrap_or(dim / n_heads);
+        if head_dim == 0 {
+            bail!("GGUF has invalid {arch} head_dim = 0");
+        }
         let hidden_dim = gu("feed_forward_length").unwrap_or(dim * 4);
         let emb_info = g.tensors.get("token_embd.weight").ok_or_else(|| anyhow!("GGUF missing token_embd.weight"))?;
         let vocab_size = *emb_info.dims.get(1).ok_or_else(|| anyhow!("token_embd.weight not 2D"))?;
@@ -708,6 +730,14 @@ impl StandardTransformerArch {
                         None
                     };
                     let downs = g.load_weight_3d_slices(&format!("{p}.ffn_down_exps.weight"))?;
+                    if gates.len() != downs.len() || ups.as_ref().is_some_and(|u| u.len() != gates.len()) {
+                        bail!(
+                            "layer {i} 3D MoE expert count mismatch: gates={}, ups={:?}, downs={}",
+                            gates.len(),
+                            ups.as_ref().map(|u| u.len()),
+                            downs.len()
+                        );
+                    }
                     for e in 0..gates.len() {
                         experts.push(DenseMlp {
                             w_gate: gates[e].clone(),
@@ -2214,5 +2244,73 @@ mod tests {
         // fork_b took a different token -> must have diverged from fork_a
         let div = fork_a.logits().iter().zip(fork_b.logits()).map(|(u, v)| (u - v).abs()).fold(0f32, f32::max);
         assert!(div > 1e-4, "fork_b should diverge from fork_a");
+    }
+
+    #[test]
+    fn transformer_config_and_moe_3d_validation_reject_invalid_shapes() {
+        let zero_heads = serde_json::json!({
+            "model_type": "llama",
+            "hidden_size": 32,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 0,
+            "vocab_size": 16
+        });
+        assert!(TransformerConfig::from_hf_json("bad", &zero_heads).is_err());
+
+        let bad_gqa = serde_json::json!({
+            "model_type": "llama",
+            "hidden_size": 32,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 3,
+            "vocab_size": 16
+        });
+        assert!(TransformerConfig::from_hf_json("bad", &bad_gqa).is_err());
+
+        let zero_hd = serde_json::json!({
+            "model_type": "llama",
+            "hidden_size": 32,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 4,
+            "head_dim": 0,
+            "vocab_size": 16
+        });
+        assert!(TransformerConfig::from_hf_json("bad", &zero_hd).is_err());
+
+        // GGUF 0-head rejection
+        let mut b0 = GgufBuilder::new();
+        b0.add_meta("general.architecture", GgufValue::String("llama".into()))
+            .add_meta("llama.embedding_length", GgufValue::U32(32))
+            .add_meta("llama.block_count", GgufValue::U32(1))
+            .add_meta("llama.attention.head_count", GgufValue::U32(0))
+            .add_tensor("token_embd.weight", vec![32, 16], GgmlType::F32, vec![0u8; 32 * 16 * 4]);
+        let g0 = GgufFile::from_bytes(b0.build()).unwrap();
+        assert!(TransformerConfig::from_gguf("bad", &g0).is_err());
+
+        // GGUF 3D MoE expert count mismatch rejection (gates=2 vs downs=3)
+        let (dim, hid, vocab, nh, nkv) = (32usize, 64usize, 16usize, 4usize, 2usize);
+        let mut bm = GgufBuilder::new();
+        bm.add_meta("general.architecture", GgufValue::String("mixtral".into()))
+            .add_meta("mixtral.embedding_length", GgufValue::U32(dim as u32))
+            .add_meta("mixtral.feed_forward_length", GgufValue::U32(hid as u32))
+            .add_meta("mixtral.block_count", GgufValue::U32(1))
+            .add_meta("mixtral.attention.head_count", GgufValue::U32(nh as u32))
+            .add_meta("mixtral.attention.head_count_kv", GgufValue::U32(nkv as u32))
+            .add_meta("mixtral.expert_count", GgufValue::U32(2))
+            .add_meta("mixtral.expert_used_count", GgufValue::U32(2));
+        bm.add_tensor("token_embd.weight", vec![dim, vocab], GgmlType::F32, vec![0u8; dim * vocab * 4]);
+        bm.add_tensor("output_norm.weight", vec![dim], GgmlType::F32, vec![0u8; dim * 4]);
+        bm.add_tensor("blk.0.attn_norm.weight", vec![dim], GgmlType::F32, vec![0u8; dim * 4]);
+        bm.add_tensor("blk.0.ffn_norm.weight", vec![dim], GgmlType::F32, vec![0u8; dim * 4]);
+        bm.add_tensor("blk.0.attn_q.weight", vec![dim, dim], GgmlType::F32, vec![0u8; dim * dim * 4]);
+        bm.add_tensor("blk.0.attn_k.weight", vec![dim, (dim / nh) * nkv], GgmlType::F32, vec![0u8; dim * (dim / nh) * nkv * 4]);
+        bm.add_tensor("blk.0.attn_v.weight", vec![dim, (dim / nh) * nkv], GgmlType::F32, vec![0u8; dim * (dim / nh) * nkv * 4]);
+        bm.add_tensor("blk.0.attn_output.weight", vec![dim, dim], GgmlType::F32, vec![0u8; dim * dim * 4]);
+        bm.add_tensor("blk.0.ffn_gate_inp.weight", vec![dim, 2], GgmlType::F32, vec![0u8; dim * 2 * 4]);
+        bm.add_tensor("blk.0.ffn_gate_exps.weight", vec![dim, hid, 2], GgmlType::F32, vec![0u8; dim * hid * 2 * 4]);
+        bm.add_tensor("blk.0.ffn_up_exps.weight", vec![dim, hid, 2], GgmlType::F32, vec![0u8; dim * hid * 2 * 4]);
+        bm.add_tensor("blk.0.ffn_down_exps.weight", vec![hid, dim, 3], GgmlType::F32, vec![0u8; hid * dim * 3 * 4]);
+        let gm = GgufFile::from_bytes(bm.build()).unwrap();
+        assert!(StandardTransformerArch::from_gguf("bad-moe", &gm).is_err());
     }
 }

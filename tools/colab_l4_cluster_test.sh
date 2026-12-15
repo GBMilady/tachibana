@@ -71,22 +71,36 @@ echo ""
 echo "ALL LINUX x86_64 + CUDA VERIFICATION & STRESS SUITES PASSED!"
 
 if [ "$SERVE_CLUSTER" -eq 1 ]; then
+  GPU_TAG="gpu"
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    GPU_RAW=$({ nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null || true; } | head -n1)
+    GPU_NAME_LC=$(printf '%s' "$GPU_RAW" | tr '[:upper:]' '[:lower:]')
+    case "$GPU_NAME_LC" in
+      *h100*) GPU_TAG="h100" ;;
+      *a100*) GPU_TAG="a100" ;;
+      *l4*)   GPU_TAG="l4" ;;
+      *t4*)   GPU_TAG="t4" ;;
+      *g4*)   GPU_TAG="g4" ;;
+      *)      GPU_TAG="gpu" ;;
+    esac
+  fi
+
   echo ""
   echo "========================================================================="
-  echo "  LAUNCHING TACHIBANA CLUSTER PEER (colab-l4) + CLOUDFLARE HTTPS TUNNEL"
+  echo "  LAUNCHING TACHIBANA CLUSTER PEER (colab-$GPU_TAG) + CLOUDFLARE HTTPS TUNNEL"
   echo "========================================================================="
   cargo build --release --features gpu-cuda --bin tachibana
   if ! command -v openssl >/dev/null 2>&1; then
     echo "ERROR: openssl is required to generate a strong random admin password before opening a public tunnel." >&2
     exit 1
   fi
-  WORK_DIR="${TMPDIR:-/tmp}/tachibana-colab-l4"
+  WORK_DIR="${TMPDIR:-/tmp}/tachibana-colab-$GPU_TAG"
   DATA_DIR="$WORK_DIR/data"
   AUTH_FILE="$WORK_DIR/auth.json"
   rm -rf "$WORK_DIR" && mkdir -p "$DATA_DIR"
   chmod 700 "$WORK_DIR"
 
-  ADMIN_PASS="colab-l4-$(openssl rand -hex 16)"
+  ADMIN_PASS="colab-$GPU_TAG-$(openssl rand -hex 16)"
   ./target/release/tachibana auth init \
     --auth-file "$AUTH_FILE" \
     --admin-user admin \
@@ -94,18 +108,18 @@ if [ "$SERVE_CLUSTER" -eq 1 ]; then
 
   PEER_KEY_JSON=$(./target/release/tachibana auth key create \
     --auth-file "$AUTH_FILE" \
-    --label colab-l4-peer \
-    --role operator --json 2>/dev/null || ./target/release/tachibana auth key create --auth-file "$AUTH_FILE" --label colab-l4-peer --role operator)
+    --label "colab-$GPU_TAG-peer" \
+    --role operator --json 2>/dev/null || ./target/release/tachibana auth key create --auth-file "$AUTH_FILE" --label "colab-$GPU_TAG-peer" --role operator)
   echo "Minted peer key output:"
   echo "$PEER_KEY_JSON"
 
   ./target/release/tachibana serve \
     --bind 127.0.0.1:7164 \
     --trust-proxy \
-    --node-name colab-l4 \
+    --node-name "colab-$GPU_TAG" \
     --node-tag x86_64 \
     --node-tag cuda \
-    --node-tag l4 \
+    --node-tag "$GPU_TAG" \
     --data-dir "$DATA_DIR" \
     --auth-file "$AUTH_FILE" \
     >"$WORK_DIR/serve.log" 2>&1 &

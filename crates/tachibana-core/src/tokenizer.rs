@@ -706,6 +706,7 @@ impl HfJsonTokenizer {
         let (pre_tok, mut byte_fallback) = detect_pre_tok(&v);
         let (byte_enc, byte_dec) = bytes_to_unicode_tables();
 
+        const MAX_VOCAB_TABLE: usize = 4_000_000;
         let mut token_to_id: HashMap<String, u32> = HashMap::new();
         let mut max_id = 0usize;
         let mut unigram_scores: Vec<f32> = Vec::new();
@@ -713,6 +714,9 @@ impl HfJsonTokenizer {
         match model_type {
             "Unigram" => {
                 let vocab = model.get("vocab").and_then(Value::as_array).ok_or_else(|| anyhow!("Unigram missing vocab array"))?;
+                if vocab.len() > MAX_VOCAB_TABLE {
+                    bail!("tokenizer vocabulary size {} exceeds maximum supported table size ({MAX_VOCAB_TABLE})", vocab.len());
+                }
                 max_id = vocab.len();
                 unigram_scores.reserve(vocab.len());
                 for (i, item) in vocab.iter().enumerate() {
@@ -726,7 +730,11 @@ impl HfJsonTokenizer {
             _ => {
                 let vocab = model.get("vocab").and_then(Value::as_object).ok_or_else(|| anyhow!("{model_type} missing vocab object"))?;
                 for (k, idv) in vocab {
-                    let id = idv.as_u64().ok_or_else(|| anyhow!("non-integer token id for {k:?}"))? as u32;
+                    let raw_id = idv.as_u64().ok_or_else(|| anyhow!("non-integer token id for {k:?}"))?;
+                    if raw_id > MAX_VOCAB_TABLE as u64 {
+                        bail!("tokenizer vocabulary id {raw_id} exceeds maximum supported table size ({MAX_VOCAB_TABLE})");
+                    }
+                    let id = raw_id as u32;
                     max_id = max_id.max(id as usize + 1);
                     token_to_id.insert(k.clone(), id);
                 }
@@ -737,7 +745,11 @@ impl HfJsonTokenizer {
         let mut special_matchers = Vec::new();
         if let Some(added) = v.get("added_tokens").and_then(Value::as_array) {
             for item in added {
-                let Some(id) = item.get("id").and_then(Value::as_u64).map(|x| x as u32) else { continue };
+                let Some(raw_id) = item.get("id").and_then(Value::as_u64) else { continue };
+                if raw_id > MAX_VOCAB_TABLE as u64 {
+                    bail!("tokenizer vocabulary id {raw_id} exceeds maximum supported table size ({MAX_VOCAB_TABLE})");
+                }
+                let id = raw_id as u32;
                 let Some(content) = item.get("content").and_then(Value::as_str) else { continue };
                 let is_spec = item.get("special").and_then(Value::as_bool).unwrap_or(false);
                 max_id = max_id.max(id as usize + 1);
@@ -751,7 +763,6 @@ impl HfJsonTokenizer {
             }
         }
 
-        const MAX_VOCAB_TABLE: usize = 4_000_000;
         if max_id > MAX_VOCAB_TABLE {
             bail!("tokenizer vocabulary id {max_id} exceeds maximum supported table size ({MAX_VOCAB_TABLE})");
         }
@@ -849,6 +860,9 @@ impl HfJsonTokenizer {
         let mut special_matchers = Vec::new();
         if let Some(types) = gguf.metadata.get("tokenizer.ggml.token_type").and_then(GgufValue::as_array) {
             for (i, t) in types.iter().enumerate() {
+                if i >= id_to_token.len() {
+                    break;
+                }
                 if matches!(t.as_u64(), Some(3 | 4)) {
                     let id = i as u32;
                     special_ids.insert(id);
@@ -1140,18 +1154,20 @@ impl HfJsonTokenizer {
                             let end = j + 1;
                             if let Some(id) = trie.nodes[node].token_id {
                                 let sc = best_score[i] + trie.nodes[node].score as f64;
-                                if sc > best_score[end] {
-                                    best_score[end] = sc;
-                                    back[end] = (i, id);
+                                if sc.is_finite() {
+                                    if sc > best_score[end] {
+                                        best_score[end] = sc;
+                                        back[end] = (i, id);
+                                    }
+                                    matched_any = true;
                                 }
-                                matched_any = true;
                             }
                         }
                         if !matched_any {
                             let ch = norm[i..].chars().next().unwrap();
                             let next = i + ch.len_utf8();
                             let sc = best_score[i] - 100.0;
-                            if sc > best_score[next] {
+                            if sc.is_finite() && sc > best_score[next] {
                                 best_score[next] = sc;
                                 back[next] = (i, *unk_id);
                             }
@@ -1530,5 +1546,64 @@ mod tests {
         assert_eq!(tok.kind(), "gguf");
         assert_eq!(tok.encode("lain 64", true, true), vec![0, 2, 3, 1]);
         assert_eq!(tok.decode(&[2, 3]), "lain 64");
+    }
+
+    #[test]
+    fn gguf_oob_token_type_u64_id_overflow_and_nan_unigram_scores_are_handled() {
+        // 1) OOB tokenizer.ggml.token_type entries past token count must not panic
+        let mut b = GgufBuilder::new();
+        b.add_meta("tokenizer.ggml.model", GgufValue::String("llama".into()))
+            .add_meta("tokenizer.ggml.unknown_token_id", GgufValue::U32(0))
+            .add_meta(
+                "tokenizer.ggml.tokens",
+                GgufValue::Array(vec![
+                    GgufValue::String("<unk>".into()),
+                    GgufValue::String("a".into()),
+                    GgufValue::String("b".into()),
+                ]),
+            )
+            .add_meta(
+                "tokenizer.ggml.scores",
+                GgufValue::Array(vec![
+                    GgufValue::F32(0.0),
+                    GgufValue::F32(f32::NAN),
+                    GgufValue::F32(-1.0),
+                ]),
+            )
+            .add_meta(
+                "tokenizer.ggml.token_type",
+                GgufValue::Array(vec![
+                    GgufValue::U32(2),
+                    GgufValue::U32(1),
+                    GgufValue::U32(1),
+                    GgufValue::U32(3),
+                    GgufValue::U32(4),
+                ]),
+            );
+        let g = GgufFile::from_bytes(b.build()).unwrap();
+        let tok = HfJsonTokenizer::from_gguf(&g).unwrap();
+        // 2) NaN score on "a" is skipped cleanly in Unigram Viterbi -> falls back to unk(0) for 'a', matches 'b'(2)
+        let ids = tok.encode("ab", false, false);
+        assert_eq!(ids, vec![0, 2]);
+
+        // 3) u64 token ID >= 2^32 in vocab or added_tokens must be rejected before narrowing `as u32`
+        let overflow_vocab = serde_json::json!({
+            "model": {
+                "type": "BPE",
+                "vocab": { "a": (1u64 << 32) }
+            }
+        });
+        assert!(HfJsonTokenizer::from_json_str(&overflow_vocab.to_string()).is_err());
+
+        let overflow_added = serde_json::json!({
+            "added_tokens": [
+                {"id": (1u64 << 32) + 1, "content": "<|boom|>", "special": true}
+            ],
+            "model": {
+                "type": "BPE",
+                "vocab": { "a": 0 }
+            }
+        });
+        assert!(HfJsonTokenizer::from_json_str(&overflow_added.to_string()).is_err());
     }
 }

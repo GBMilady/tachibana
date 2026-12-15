@@ -97,7 +97,7 @@ pub fn run(sides: &[Side], prompt: &[u32], params: &GenParams, cancel: &AtomicBo
     let mut live: Vec<Live> = Vec::with_capacity(sides.len());
     for (i, side) in sides.iter().enumerate() {
         let cap = side.model.capacity();
-        let dropped = prompt.len().saturating_sub(cap - 1);
+        let dropped = prompt.len().saturating_sub(cap.saturating_sub(1));
         let t0 = Instant::now();
         // Reuse primed KV pages in O(1) via CoW fork when an earlier side shares the exact model/quant/top_k.
         let reused = (!cancel.load(Ordering::Relaxed))

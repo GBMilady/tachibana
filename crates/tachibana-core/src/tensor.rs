@@ -541,14 +541,38 @@ impl SafeTensorsArchive {
     }
 
     fn open_sharded(index_path: &Path) -> Result<Self> {
-        let dir = index_path.parent().unwrap_or_else(|| Path::new("."));
+        let dir = match index_path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let canon_dir = std::fs::canonicalize(dir)
+            .with_context(|| format!("canonicalizing sharded index directory {}", dir.display()))?;
         let raw = std::fs::read_to_string(index_path).with_context(|| format!("reading {}", index_path.display()))?;
         let idx: ShardedIndex = serde_json::from_str(&raw).with_context(|| format!("parsing {}", index_path.display()))?;
-        let mut unique_files: Vec<PathBuf> = idx
-            .weight_map
-            .values()
-            .map(|rel| dir.join(rel))
-            .collect();
+        let mut unique_files: Vec<PathBuf> = Vec::new();
+        for rel in idx.weight_map.values() {
+            let rel_path = Path::new(rel);
+            if rel.is_empty() || rel_path.is_absolute() {
+                bail!("invalid shard path {rel:?} in {}", index_path.display());
+            }
+            for comp in rel_path.components() {
+                match comp {
+                    std::path::Component::Normal(_) | std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_) => {
+                        bail!("shard path {rel:?} escapes index directory in {}", index_path.display());
+                    }
+                }
+            }
+            let joined = dir.join(rel_path);
+            let canon_shard = std::fs::canonicalize(&joined)
+                .with_context(|| format!("resolving shard {} in {}", joined.display(), index_path.display()))?;
+            if !canon_shard.starts_with(&canon_dir) {
+                bail!("shard path {rel:?} escapes index directory {}", dir.display());
+            }
+            unique_files.push(canon_shard);
+        }
         unique_files.sort();
         unique_files.dedup();
         if unique_files.is_empty() {
@@ -670,5 +694,30 @@ mod tests {
         assert_eq!(fp8_e4m3_to_f32(0xB8), -1.0);
         assert_eq!(fp8_e4m3_to_f32(0x3C), 1.5);
         assert!(fp8_e4m3_to_f32(0x7F).is_nan());
+    }
+
+    #[test]
+    fn safetensors_open_sharded_rejects_parent_traversal_and_absolute_paths() {
+        let base = std::env::temp_dir().join(format!("tachibana_shard_test_{}", std::process::id()));
+        let sub = base.join("model");
+        std::fs::create_dir_all(&sub).unwrap();
+        let st_bytes = safetensors::serialize(
+            [("w", safetensors::tensor::TensorView::new(Dtype::F32, vec![1], &[0, 0, 0, 0]).unwrap())],
+            &None,
+        )
+        .unwrap();
+        std::fs::write(base.join("escape.safetensors"), &st_bytes).unwrap();
+
+        let idx_rel = sub.join("model.safetensors.index.json");
+        std::fs::write(&idx_rel, r#"{"weight_map":{"w":"../escape.safetensors"}}"#).unwrap();
+        assert!(SafeTensorsArchive::open(&idx_rel).is_err());
+
+        let abs_target = base.join("escape.safetensors");
+        let idx_abs = sub.join("abs.safetensors.index.json");
+        let abs_json = serde_json::json!({ "weight_map": { "w": abs_target.to_string_lossy() } }).to_string();
+        std::fs::write(&idx_abs, abs_json).unwrap();
+        assert!(SafeTensorsArchive::open(&idx_abs).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

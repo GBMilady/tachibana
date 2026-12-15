@@ -78,6 +78,12 @@ pub trait ComputeBackend: Send + Sync {
     /// - `y`: `[batch, rows]` row-major output activations
     fn gemm(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32], policy: ExecutionPolicy);
 
+    /// Batched matrix-matrix product `Y = X A^T` for ephemeral/scratch `a` buffers (e.g.
+    /// tile-dequantized quantized slabs) that must not be inserted into GPU weight caches.
+    fn gemm_ephemeral(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], batch: usize, y: &mut [f32], policy: ExecutionPolicy) {
+        self.gemm(a, rows, cols, x, batch, y, policy);
+    }
+
     /// In-place `x[i] = exp(x[i])`.
     fn exp_inplace(&self, x: &mut [f32]);
 
@@ -98,13 +104,25 @@ pub trait ComputeBackend: Send + Sync {
         if x.is_empty() {
             return;
         }
-        let m = x.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        if x.iter().any(|v| v.is_nan()) {
+            x.fill(f32::NAN);
+            return;
+        }
+        let max_v = x.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        if max_v == f32::NEG_INFINITY {
+            x.fill(1.0 / x.len() as f32);
+            return;
+        }
         for v in x.iter_mut() {
-            *v -= m;
+            *v -= max_v;
         }
         self.exp_inplace(x);
-        let s: f32 = x.iter().sum();
-        let inv = 1.0 / s;
+        let sum: f32 = x.iter().sum();
+        if sum == 0.0 {
+            x.fill(1.0 / x.len() as f32);
+            return;
+        }
+        let inv = 1.0 / sum;
         for v in x.iter_mut() {
             *v *= inv;
         }
@@ -236,9 +254,9 @@ mod accel {
             y[..batch * rows].fill(0.0);
             return;
         }
-        // Apple Accelerate's cblas_sgemm hits a skinny-M dispatch/packing cliff for batch <= 3
-        // when N (rows) is large; calling cblas_sgemv directly avoids packing and runs ~3x faster.
-        if batch <= 3 {
+        // Apple Accelerate's cblas_sgemm hits a skinny-M dispatch/packing cliff for batch <= 6
+        // when N (rows) is large; calling cblas_sgemv directly avoids packing and runs faster.
+        if batch <= 6 {
             for b in 0..batch {
                 gemv(a, rows, cols, &x[b * cols..(b + 1) * cols], &mut y[b * rows..(b + 1) * rows]);
             }
@@ -309,6 +327,22 @@ pub mod simd {
 
     pub fn gemv_t_f64(a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32]) {
         let mut acc = vec![0f64; cols];
+        for r in 0..rows {
+            let xr = x[r] as f64;
+            if xr != 0.0 {
+                let row = &a[r * cols..(r + 1) * cols];
+                for c in 0..cols {
+                    acc[c] += xr * (row[c] as f64);
+                }
+            }
+        }
+        for c in 0..cols {
+            y[c] = acc[c] as f32;
+        }
+    }
+
+    pub fn gemv_t_accum_f64(a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32]) {
+        let mut acc: Vec<f64> = y[..cols].iter().map(|&v| v as f64).collect();
         for r in 0..rows {
             let xr = x[r] as f64;
             if xr != 0.0 {
@@ -1127,7 +1161,7 @@ impl ComputeBackend for CpuBackend {
 
     fn dot(&self, x: &[f32], y: &[f32], policy: ExecutionPolicy) -> f32 {
         #[cfg(all(target_os = "macos", feature = "accelerate"))]
-        if self.use_accelerate {
+        if self.use_accelerate && policy != ExecutionPolicy::ParityStrict {
             return accel::dot(x, y);
         }
         if policy == ExecutionPolicy::ParityStrict {
@@ -1144,7 +1178,7 @@ impl ComputeBackend for CpuBackend {
             return;
         }
         #[cfg(all(target_os = "macos", feature = "accelerate"))]
-        if self.use_accelerate {
+        if self.use_accelerate && policy != ExecutionPolicy::ParityStrict {
             accel::gemv(a, rows, cols, x, y);
             return;
         }
@@ -1183,7 +1217,7 @@ impl ComputeBackend for CpuBackend {
             return;
         }
         #[cfg(all(target_os = "macos", feature = "accelerate"))]
-        if self.use_accelerate {
+        if self.use_accelerate && policy != ExecutionPolicy::ParityStrict {
             accel::gemv_t(a, rows, cols, x, y);
             return;
         }
@@ -1194,14 +1228,18 @@ impl ComputeBackend for CpuBackend {
         simd::gemv_t_serial(a, rows, cols, x, y);
     }
 
-    fn gemv_t_accum(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], _policy: ExecutionPolicy) {
+    fn gemv_t_accum(&self, a: &[f32], rows: usize, cols: usize, x: &[f32], y: &mut [f32], policy: ExecutionPolicy) {
         assert!(a.len() >= rows * cols && x.len() >= rows && y.len() >= cols);
         if rows == 0 || cols == 0 {
             return;
         }
         #[cfg(all(target_os = "macos", feature = "accelerate"))]
-        if self.use_accelerate {
+        if self.use_accelerate && policy != ExecutionPolicy::ParityStrict {
             accel::gemv_t_accum(a, rows, cols, x, y);
+            return;
+        }
+        if policy == ExecutionPolicy::ParityStrict {
+            simd::gemv_t_accum_f64(a, rows, cols, x, y);
             return;
         }
         simd::gemv_t_accum_serial(a, rows, cols, x, y);
@@ -1218,8 +1256,18 @@ impl ComputeBackend for CpuBackend {
             return;
         }
         #[cfg(all(target_os = "macos", feature = "accelerate"))]
-        if self.use_accelerate {
+        if self.use_accelerate && policy != ExecutionPolicy::ParityStrict {
             accel::gemm(a, rows, cols, x, batch, y);
+            return;
+        }
+        if policy == ExecutionPolicy::ParityStrict {
+            for b in 0..batch {
+                let xb = &x[b * cols..(b + 1) * cols];
+                let yb = &mut y[b * rows..(b + 1) * rows];
+                for r in 0..rows {
+                    yb[r] = simd::dot_f64(&a[r * cols..(r + 1) * cols], xb);
+                }
+            }
             return;
         }
 
@@ -1331,5 +1379,59 @@ mod tests {
             let norm_after: f32 = v.iter().map(|x| x * x).sum();
             assert!((norm_before - norm_after).abs() < 1e-4, "{style:?}: {norm_before} vs {norm_after}");
         }
+    }
+
+    #[test]
+    fn softmax_inplace_handles_all_neg_inf_and_preserves_nan() {
+        let b = CpuBackend::portable_simd();
+
+        let mut all_neg_inf = [f32::NEG_INFINITY; 4];
+        b.softmax_inplace(&mut all_neg_inf);
+        assert_eq!(all_neg_inf, [0.25; 4]);
+
+        let mut with_nan = [f32::NAN, f32::NEG_INFINITY, 1.0];
+        b.softmax_inplace(&mut with_nan);
+        assert!(with_nan.iter().all(|v| v.is_nan()));
+
+        let mut only_nan = [f32::NAN];
+        b.softmax_inplace(&mut only_nan);
+        assert!(only_nan[0].is_nan());
+    }
+
+    #[test]
+    fn parity_strict_bypasses_accelerate_and_matches_portable_bitwise() {
+        let native = CpuBackend::native();
+        let portable = CpuBackend::portable_simd();
+        let (rows, cols, batch) = (19, 17, 4);
+        let a = det_vec(rows * cols, 11);
+        let x = det_vec(cols, 12);
+        let xt = det_vec(rows, 13);
+        let xb = det_vec(batch * cols, 14);
+
+        assert_eq!(
+            native.dot(&x, &a[..cols], ExecutionPolicy::ParityStrict).to_bits(),
+            portable.dot(&x, &a[..cols], ExecutionPolicy::ParityStrict).to_bits()
+        );
+
+        let (mut y_nat, mut y_sim) = (vec![0f32; rows], vec![0f32; rows]);
+        native.gemv(&a, rows, cols, &x, &mut y_nat, ExecutionPolicy::ParityStrict);
+        portable.gemv(&a, rows, cols, &x, &mut y_sim, ExecutionPolicy::ParityStrict);
+        assert_eq!(y_nat.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), y_sim.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+
+        let (mut yt_nat, mut yt_sim) = (vec![0f32; cols], vec![0f32; cols]);
+        native.gemv_t(&a, rows, cols, &xt, &mut yt_nat, ExecutionPolicy::ParityStrict);
+        portable.gemv_t(&a, rows, cols, &xt, &mut yt_sim, ExecutionPolicy::ParityStrict);
+        assert_eq!(yt_nat.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), yt_sim.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+
+        let mut acc_nat = det_vec(cols, 15);
+        let mut acc_sim = acc_nat.clone();
+        native.gemv_t_accum(&a, rows, cols, &xt, &mut acc_nat, ExecutionPolicy::ParityStrict);
+        portable.gemv_t_accum(&a, rows, cols, &xt, &mut acc_sim, ExecutionPolicy::ParityStrict);
+        assert_eq!(acc_nat.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), acc_sim.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+
+        let (mut g_nat, mut g_sim) = (vec![0f32; batch * rows], vec![0f32; batch * rows]);
+        native.gemm(&a, rows, cols, &xb, batch, &mut g_nat, ExecutionPolicy::ParityStrict);
+        portable.gemm(&a, rows, cols, &xb, batch, &mut g_sim, ExecutionPolicy::ParityStrict);
+        assert_eq!(g_nat.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), g_sim.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
     }
 }

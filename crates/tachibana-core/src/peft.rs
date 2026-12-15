@@ -180,6 +180,9 @@ impl PeftAdapter {
 
     /// Constructs a PEFT adapter directly in memory (for tests and programmatic steering/adapters).
     pub fn from_pairs(name: impl Into<String>, rank: usize, alpha: f32, entries: Vec<(usize, String, Vec<f32>, Vec<f32>, usize, usize)>) -> Result<Self> {
+        if rank == 0 {
+            bail!("PEFT adapter rank must be >= 1");
+        }
         let mut pairs = BTreeMap::new();
         for (layer, target, a, b, in_dim, out_dim) in entries {
             if a.len() != rank * in_dim || b.len() != out_dim * rank {
@@ -372,5 +375,10 @@ mod tests {
         for (a, b) in y_stack.iter().zip(&y_merged) {
             assert!((a - b).abs() < 1e-5, "stack {a} vs merged {b}");
         }
+    }
+
+    #[test]
+    fn peft_from_pairs_rejects_zero_rank() {
+        assert!(PeftAdapter::from_pairs("bad", 0, 1.0, vec![]).is_err());
     }
 }
