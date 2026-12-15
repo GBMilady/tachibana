@@ -29,7 +29,7 @@
 //! Nothing here prints: stdout belongs to the MCP transport.
 
 use crate::ops::{self, guard, Ctx, JobCtl, OpDef, OpKind};
-use crate::resources::SessionScope;
+use crate::resources::{Overrides, SessionScope};
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -334,11 +334,11 @@ impl ManualClock {
     /// Returns how many events were delivered.
     pub fn advance(&self, by: Duration) -> usize {
         {
-            let mut now = self.now.lock().unwrap();
+            let mut now = self.now.lock().unwrap_or_else(|p| p.into_inner());
             *now += by;
         }
         let buses: Vec<Arc<Shared>> = {
-            let mut list = self.buses.lock().unwrap();
+            let mut list = self.buses.lock().unwrap_or_else(|p| p.into_inner());
             list.retain(|w| w.strong_count() > 0);
             list.iter().filter_map(|w| w.upgrade()).collect()
         };
@@ -346,13 +346,13 @@ impl ManualClock {
     }
 
     fn attach(&self, bus: &Arc<Shared>) {
-        self.buses.lock().unwrap().push(Arc::downgrade(bus));
+        self.buses.lock().unwrap_or_else(|p| p.into_inner()).push(Arc::downgrade(bus));
     }
 }
 
 impl Clock for ManualClock {
     fn now(&self) -> Duration {
-        *self.now.lock().unwrap()
+        *self.now.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn manual(&self) -> Option<&ManualClock> {
@@ -418,20 +418,25 @@ fn current_owner() -> Option<String> {
     CALLS.with(|c| c.borrow().last().map(|f| f.caller.principal.id.clone()))
 }
 
-/// A `&'static str` for an event kind that arrived as text. The set of kinds is small and
-/// fixed, so each distinct one is kept once for the life of the process.
+const MAX_INTERNED_KINDS: usize = 4096;
+const MAX_DRAINED_LANES: usize = 256;
+const DRAINED_LANE_TTL: Duration = Duration::from_secs(60);
+
+/// A `&'static str` for an event kind that arrived as text. Capped at `MAX_INTERNED_KINDS`
+/// distinct entries so untrusted topics/kinds cannot leak heap strings unboundedly.
 pub fn intern(kind: &str) -> &'static str {
     static KINDS: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
     let mut g = KINDS.lock().unwrap_or_else(|p| p.into_inner());
     let set = g.get_or_insert_with(HashSet::new);
-    match set.get(kind) {
-        Some(k) => k,
-        None => {
-            let k: &'static str = Box::leak(kind.to_string().into_boxed_str());
-            set.insert(k);
-            k
-        }
+    if let Some(k) = set.get(kind) {
+        return k;
     }
+    if set.len() >= MAX_INTERNED_KINDS {
+        return "custom";
+    }
+    let k: &'static str = Box::leak(kind.to_string().into_boxed_str());
+    set.insert(k);
+    k
 }
 
 /// Whether `topic` is wanted by a subscriber that named `topics`: a topic matches by
@@ -497,6 +502,31 @@ thread_local! {
     static DELIVERING: RefCell<bool> = const { RefCell::new(false) };
 }
 
+fn prune_last_due(p: &mut PacerState, now: Duration, keep_lane: Option<&str>) {
+    if p.last_due.is_empty() {
+        return;
+    }
+    let active: HashSet<&str> = p.queue.values().map(|t| t.lane.as_str()).collect();
+    p.last_due.retain(|lane, due| {
+        keep_lane == Some(lane.as_str())
+            || active.contains(lane.as_str())
+            || now.saturating_sub(*due) < DRAINED_LANE_TTL
+    });
+    if p.last_due.len() > MAX_DRAINED_LANES {
+        let mut drained: Vec<(Duration, String)> = p
+            .last_due
+            .iter()
+            .filter(|(lane, _)| keep_lane != Some(lane.as_str()) && !active.contains(lane.as_str()))
+            .map(|(lane, due)| (*due, lane.clone()))
+            .collect();
+        drained.sort_by_key(|(due, _)| *due);
+        let to_drop = p.last_due.len().saturating_sub(MAX_DRAINED_LANES);
+        for (_, lane) in drained.into_iter().take(to_drop) {
+            p.last_due.remove(&lane);
+        }
+    }
+}
+
 impl Shared {
     fn publish(&self, topic: &str, kind: &'static str, data: Value) -> Event {
         self.publish_owned(topic, kind, data, current_owner())
@@ -523,8 +553,15 @@ impl Shared {
         if DELIVERING.with(|d| *d.borrow()) {
             return 0;
         }
+        struct DeliveringGuard;
+        impl Drop for DeliveringGuard {
+            fn drop(&mut self) {
+                DELIVERING.with(|d| *d.borrow_mut() = false);
+            }
+        }
         let _one = self.delivering.lock().unwrap_or_else(|p| p.into_inner());
         DELIVERING.with(|d| *d.borrow_mut() = true);
+        let _delivering_guard = DeliveringGuard;
         let mut n = 0;
         loop {
             let next = {
@@ -541,6 +578,7 @@ impl Shared {
                                 o.insert(name.to_string(), json!(left));
                             }
                         }
+                        prune_last_due(&mut p, now, None);
                         next
                     }
                     _ => None,
@@ -549,11 +587,10 @@ impl Shared {
             let Some(t) = next else { break };
             let ev = self.publish_owned(&t.topic, t.kind, t.data, t.owner);
             if let Some(then) = t.then {
-                then(&ev);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| then(&ev)));
             }
             n += 1;
         }
-        DELIVERING.with(|d| *d.borrow_mut() = false);
         if n > 0 {
             // whoever waits for a lane to empty (`Bus::wait_lane`)
             self.pacer_wake.notify_all();
@@ -564,6 +601,14 @@ impl Shared {
 
 /// The pacer thread of a bus on a real clock: sleeps until the next due time, delivers.
 fn pacer_thread(shared: Arc<Shared>) {
+    struct ThreadGuard(Arc<Shared>);
+    impl Drop for ThreadGuard {
+        fn drop(&mut self) {
+            let mut p = self.0.pacer.lock().unwrap_or_else(|p| p.into_inner());
+            p.thread = false;
+        }
+    }
+    let _thread_guard = ThreadGuard(shared.clone());
     loop {
         {
             let mut p = shared.pacer.lock().unwrap_or_else(|p| p.into_inner());
@@ -873,22 +918,53 @@ impl Bus {
         self.queue_at(due, lane, topic, kind, data, Some(left), then)
     }
 
+    fn queue_at_locked(
+        shared: &Arc<Shared>,
+        p: &mut PacerState,
+        due: Duration,
+        lane: &str,
+        topic: &str,
+        kind: &'static str,
+        data: Value,
+        left: Option<&'static str>,
+        then: Option<Then>,
+    ) -> Duration {
+        let now = shared.clock.now();
+        prune_last_due(p, now, Some(lane));
+        let due = p.last_due.get(lane).map(|l| due.max(*l)).unwrap_or(due);
+        p.last_due.insert(lane.to_string(), due);
+        let order = p.next_order;
+        p.next_order += 1;
+        p.queue.insert(
+            (due, order),
+            Timed {
+                lane: lane.to_string(),
+                topic: topic.to_string(),
+                kind,
+                data,
+                owner: current_owner(),
+                left,
+                then,
+            },
+        );
+        if shared.clock.manual().is_none() && !p.thread {
+            p.thread = true;
+            let s = shared.clone();
+            if std::thread::Builder::new()
+                .name("bus pacer".into())
+                .spawn(move || pacer_thread(s))
+                .is_err()
+            {
+                p.thread = false;
+            }
+        }
+        due
+    }
+
     fn queue_at(&self, due: Duration, lane: &str, topic: &str, kind: &'static str, data: Value, left: Option<&'static str>, then: Option<Then>) -> Duration {
         let due = {
             let mut p = self.shared.pacer.lock().unwrap_or_else(|p| p.into_inner());
-            let due = p.last_due.get(lane).map(|l| due.max(*l)).unwrap_or(due);
-            p.last_due.insert(lane.to_string(), due);
-            let order = p.next_order;
-            p.next_order += 1;
-            p.queue.insert((due, order), Timed { lane: lane.to_string(), topic: topic.to_string(), kind, data, owner: current_owner(), left, then });
-            if self.shared.clock.manual().is_none() && !p.thread {
-                p.thread = true;
-                let shared = self.shared.clone();
-                if std::thread::Builder::new().name("bus pacer".into()).spawn(move || pacer_thread(shared)).is_err() {
-                    p.thread = false;
-                }
-            }
-            due
+            Self::queue_at_locked(&self.shared, &mut p, due, lane, topic, kind, data, left, then)
         };
         self.shared.pacer_wake.notify_all();
         due
@@ -898,12 +974,14 @@ impl Bus {
     /// idle: event `i` is due at `max(arrival_i, due_(i-1) + gap)`. A token stream paced at
     /// `tps` tokens a second uses `gap = 1 / tps`.
     pub fn pace(&self, lane: &str, gap: Duration, topic: &str, kind: &'static str, data: Value, then: Option<Then>) -> Duration {
-        let now = self.shared.clock.now();
         let due = {
-            let p = self.shared.pacer.lock().unwrap_or_else(|p| p.into_inner());
-            p.last_due.get(lane).map(|l| (*l + gap).max(now)).unwrap_or(now)
+            let mut p = self.shared.pacer.lock().unwrap_or_else(|p| p.into_inner());
+            let now = self.shared.clock.now();
+            let due = p.last_due.get(lane).map(|l| (*l + gap).max(now)).unwrap_or(now);
+            Self::queue_at_locked(&self.shared, &mut p, due, lane, topic, kind, data, None, then)
         };
-        self.publish_at(due, lane, topic, kind, data, then)
+        self.shared.pacer_wake.notify_all();
+        due
     }
 
     /// How many events of a lane are queued and not yet published.
@@ -997,7 +1075,6 @@ pub struct Call {
     def: &'static OpDef,
     caller: Caller,
     call_id: String,
-    scope: SessionScope,
     ctl: Arc<JobCtl>,
     /// Nothing is published on `call:` for it (`QUIET_OPS`).
     quiet: bool,
@@ -1041,13 +1118,15 @@ impl Call {
             self.ctx.bus.unregister(&self.ctl);
             return Err(e);
         }
+        let scope = self.ctx.scope_of(&self.caller);
+        self.ctl.set_overrides(Overrides::session(&scope));
         if !self.quiet {
             self.ctx.bus.publish(&topic, "started", json!({"op": self.def.name, "client": self.caller.client}));
             self.running = true;
         }
         let r = match self.def.kind {
             OpKind::Sync => ops::run_op(&self.ctx, self.def.name, arguments, &self.ctl),
-            OpKind::Job => self.ctx.call_job(self.def, arguments, &self.ctl, &self.scope),
+            OpKind::Job => self.ctx.call_job(self.def, arguments, &self.ctl, &scope),
         };
         let dur_ms = t0.elapsed().as_millis() as u64;
         self.ctx.auth.record_wall_ms(&self.caller.principal, dur_ms);
@@ -1105,15 +1184,14 @@ impl Ctx {
     /// this thread and before this returns. An op that does not exist is a `BadArgs`.
     pub fn open_call(self: &Arc<Self>, caller: &Caller, call_id: &str, op: &str) -> Result<Call> {
         let def = ops::find_op(op).ok_or_else(|| ops::bad(format!("unknown operation {op:?}")))?;
-        let scope = self.scope_of(caller);
         let quiet = QUIET_OPS.contains(&def.name);
         let mut ctl = JobCtl::new(call_id);
         if !quiet {
             ctl = ctl.on_bus(&self.bus, call_topic(call_id));
         }
-        let ctl = Arc::new(ctl.in_session(&scope));
+        let ctl = Arc::new(ctl);
         self.bus.register(CallInfo { call_id: call_id.to_string(), op: def.name, origin: caller.origin, client: caller.client.clone(), principal_id: caller.principal.id.clone(), started_ms: self.bus.clock().now().as_millis() as u64 }, &ctl);
-        Ok(Call { ctx: self.clone(), def, caller: caller.clone(), call_id: call_id.to_string(), scope, ctl, quiet, running: false })
+        Ok(Call { ctx: self.clone(), def, caller: caller.clone(), call_id: call_id.to_string(), ctl, quiet, running: false })
     }
 
     /// A job op through the door: queued, and its status returned, optionally after a wait.

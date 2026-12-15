@@ -1,6 +1,7 @@
 //! Autonomous Agent Harness & Structured Artifact Registry operations.
 
 use super::{args, bad, Ctx, JobCtl};
+use crate::auth::Role;
 use crate::bus::{self, Caller};
 use crate::harness::{builtin_templates, PlaybookSpec};
 use anyhow::Result;
@@ -93,9 +94,11 @@ pub fn harness_status_schema() -> Value {
 
 pub fn harness_status(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: HarnessStatusArgs = args(a)?;
+    let caller = current_caller();
+    let is_admin = caller.principal.role == Role::Admin;
     let mut view = ctx
         .harness
-        .get_run(&a.run_id)
+        .get_run_for(&a.run_id, &caller.principal.id, is_admin)?
         .ok_or_else(|| bad(format!("unknown harness run {:?}", a.run_id)))?;
     if !a.include_results {
         for step in &mut view.steps {
@@ -115,7 +118,9 @@ pub fn harness_list(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     if a.as_object().map(|o| !o.is_empty()).unwrap_or(!a.is_null()) {
         return Err(bad("harness_list takes no arguments (besides mem_guard)"));
     }
-    let mut runs = ctx.harness.list_runs();
+    let caller = current_caller();
+    let is_admin = caller.principal.role == Role::Admin;
+    let mut runs = ctx.harness.list_runs_for(&caller.principal.id, is_admin);
     for r in &mut runs {
         for s in &mut r.steps {
             s.result = None;
@@ -188,10 +193,14 @@ pub fn artifacts_list_schema() -> Value {
 
 pub fn artifacts_list(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: ArtifactsListArgs = args(a)?;
+    let caller = current_caller();
+    let is_admin = caller.principal.role == Role::Admin;
     let items: Vec<Value> = ctx
         .harness
-        .list_artifacts(a.limit.clamp(1, 512), a.op.as_deref())
-        .iter()
+        .list_artifacts_for(&caller.principal.id, is_admin)
+        .into_iter()
+        .filter(|r| a.op.as_deref().map(|o| r.op == o).unwrap_or(true))
+        .take(a.limit.clamp(1, 512))
         .map(|r| r.meta_json())
         .collect();
     Ok(ctx.finish("artifacts_list", json!({"count": items.len(), "artifacts": items}), &[]))
@@ -218,9 +227,11 @@ pub fn artifact_read_schema() -> Value {
 
 pub fn artifact_read(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: ArtifactReadArgs = args(a)?;
+    let caller = current_caller();
+    let is_admin = caller.principal.role == Role::Admin;
     let rec = ctx
         .harness
-        .get_artifact(&a.id)
+        .get_artifact_for(&a.id, &caller.principal.id, is_admin)?
         .ok_or_else(|| bad(format!("unknown artifact {:?}", a.id)))?;
     Ok(ctx.finish("artifact_read", json!({"artifact": rec}), &[]))
 }

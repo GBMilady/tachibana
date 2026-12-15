@@ -3,7 +3,7 @@
 
 use crate::arch::{load_architecture, Architecture};
 use crate::capabilities::{EngineCapabilities, ExecutionPolicy};
-use crate::chat_template::ChatTemplate;
+use crate::chat_template::{split_reasoning, ChatTemplate};
 use crate::gpu::env_backend;
 use crate::model::{LoadOptions, Probe, QuantMode, Trace};
 use crate::providers::ffi::compiled_ffi_backends;
@@ -39,24 +39,42 @@ impl NativeProvider {
 
     /// Registers an arbitrary local model directory (Lain64 or HuggingFace) or `.gguf` file under `model_id`.
     pub fn register_path(&self, model_id: impl Into<String>, path: PathBuf) {
-        self.extra_paths.write().unwrap().insert(model_id.into(), path);
+        self.extra_paths.write().unwrap_or_else(|p| p.into_inner()).insert(model_id.into(), path);
     }
 
     fn resolve_path(&self, model_id: &str) -> Option<PathBuf> {
-        if let Some(p) = self.extra_paths.read().unwrap().get(model_id) {
+        if let Some(p) = self.extra_paths.read().unwrap_or_else(|p| p.into_inner()).get(model_id) {
             return Some(p.clone());
         }
-        let dir = self.models_root.join("models").join(model_id);
+        let allowed_root = crate::auth::canonical_or_ancestor(&self.models_root);
+        let models_dir = allowed_root.join("models");
+        let dir = models_dir.join(model_id);
         if dir.is_dir() || dir.is_file() {
-            return Some(dir);
+            let canon = crate::auth::canonical_or_ancestor(&dir);
+            if canon.starts_with(&models_dir) {
+                return Some(canon);
+            }
         }
-        let gguf = self.models_root.join("models").join(format!("{model_id}.gguf"));
+        let gguf = models_dir.join(format!("{model_id}.gguf"));
         if gguf.is_file() {
-            return Some(gguf);
+            let canon = crate::auth::canonical_or_ancestor(&gguf);
+            if canon.starts_with(&models_dir) {
+                return Some(canon);
+            }
         }
         let direct = PathBuf::from(model_id);
         if direct.exists() {
-            return Some(direct);
+            let canon = crate::auth::canonical_or_ancestor(&direct);
+            let in_root = canon.starts_with(&allowed_root);
+            let in_extra = self
+                .extra_paths
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .values()
+                .any(|p| canon.starts_with(crate::auth::canonical_or_ancestor(p)));
+            if in_root || in_extra {
+                return Some(canon);
+            }
         }
         None
     }
@@ -164,7 +182,7 @@ impl InferenceProvider for NativeProvider {
     fn discover(&self) -> Result<Vec<ModelDescriptor>> {
         let mut out = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        for (id, p) in self.extra_paths.read().unwrap().iter() {
+        for (id, p) in self.extra_paths.read().unwrap_or_else(|p| p.into_inner()).iter() {
             if let Some(d) = self.describe_path(id.clone(), p) {
                 seen.insert(d.id.clone());
                 out.push(d);
@@ -194,7 +212,7 @@ impl InferenceProvider for NativeProvider {
     }
 
     fn load(&self, model_id: &str) -> Result<Arc<dyn ProviderModel>> {
-        if let Some(cached) = self.cache.read().unwrap().get(model_id) {
+        if let Some(cached) = self.cache.read().unwrap_or_else(|p| p.into_inner()).get(model_id) {
             return Ok(cached.clone());
         }
         let path = self.resolve_path(model_id).ok_or_else(|| anyhow!("native model `{model_id}` not found"))?;
@@ -227,7 +245,7 @@ impl InferenceProvider for NativeProvider {
             }),
         };
         let loaded = Arc::new(NativeProviderModel { descriptor: desc, arch, tokenizer: tok });
-        self.cache.write().unwrap().insert(model_id.to_string(), loaded.clone());
+        self.cache.write().unwrap_or_else(|p| p.into_inner()).insert(model_id.to_string(), loaded.clone());
         Ok(loaded)
     }
 }
@@ -284,13 +302,16 @@ impl ProviderModel for NativeProviderModel {
                 break;
             }
             let logits = session.logits();
+            if logits.is_empty() {
+                return Err(anyhow!("model `{}` returned empty logits", self.descriptor.id));
+            }
             let next_id = sampler.sample(logits, sp, &mut rng);
             let piece = tok.decode(&[next_id]);
             let lp_entry = if req.top_logprobs.is_some() {
                 let st = sampler.stat(logits, next_id);
                 let top_n = req.top_logprobs.unwrap_or(0).min(10);
                 let mut alts = Vec::new();
-                if top_n > 0 {
+                if top_n > 0 && !logits.is_empty() {
                     let mut idx: Vec<usize> = (0..logits.len()).collect();
                     idx.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]));
                     let m = logits[idx[0]];
@@ -334,9 +355,10 @@ impl ProviderModel for NativeProviderModel {
             session.step(next_id);
         }
 
+        let (reasoning, text) = split_reasoning(&assembled);
         Ok(GenerateResponse {
-            text: assembled,
-            reasoning: None,
+            text,
+            reasoning,
             finish_reason,
             prompt_tokens: Some(fed.len()),
             completion_tokens: Some(generated_ids.len()),
@@ -363,6 +385,7 @@ impl ProviderModel for NativeProviderModel {
     }
 
     fn logits_for_tokens(&self, tokens: &[u32]) -> Result<Vec<f32>> {
+        validate_tokens(tokens, self.arch.summary().vocab_size)?;
         let cap = self.arch.summary().capacity.max(tokens.len() + 1);
         let mut session = self
             .arch
@@ -372,6 +395,7 @@ impl ProviderModel for NativeProviderModel {
     }
 
     fn probe_step(&self, tokens: &[u32], probe: &Probe) -> Result<(Vec<f32>, Vec<Trace>)> {
+        validate_tokens(tokens, self.arch.summary().vocab_size)?;
         let cap = self.arch.summary().capacity.max(tokens.len() + 1);
         let mut session = self
             .arch
@@ -389,4 +413,16 @@ impl ProviderModel for NativeProviderModel {
     fn as_native_arch(&self) -> Option<Arc<dyn Architecture>> {
         Some(self.arch.clone())
     }
+}
+
+fn validate_tokens(tokens: &[u32], vocab_size: usize) -> Result<()> {
+    if tokens.is_empty() {
+        anyhow::bail!("tokens must not be empty");
+    }
+    for &t in tokens {
+        if (t as usize) >= vocab_size {
+            anyhow::bail!("token id {t} out of range for vocab_size {vocab_size}");
+        }
+    }
+    Ok(())
 }

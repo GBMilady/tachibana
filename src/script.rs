@@ -15,6 +15,7 @@
 //! artifact("token_counts", results)
 //! ```
 
+use crate::auth::Role;
 use crate::bus::Caller;
 use crate::ops::{self, Ctx};
 use crate::workflow::{GraphEdge, GraphNode, NodeKind, NodePos, WorkflowGraph, WORKFLOW_SCHEMA};
@@ -22,21 +23,32 @@ use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_STEPS: usize = 20_000;
 const MAX_KERNELS: usize = 64;
+const MAX_PARSE_DEPTH: usize = 64;
+const MAX_EVAL_DEPTH: usize = 64;
+const MAX_STR_CONCAT_BYTES: usize = 1_048_576;
+const MAX_ARR_CONCAT_ITEMS: usize = 10_000;
 
 fn now_utc() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// Syntax-checks TachibanaScript source without executing any operations.
 pub fn validate_source(source: &str) -> Result<()> {
-    let mut parser = Parser { toks: lex(source)?, pos: 0 };
+    let mut parser = Parser { toks: lex(source)?, pos: 0, depth: 0 };
     let _ = parser.parse_program()?;
     Ok(())
 }
@@ -243,9 +255,22 @@ enum Expr {
 struct Parser {
     toks: Vec<Tok>,
     pos: usize,
+    depth: usize,
 }
 
 impl Parser {
+    fn with_depth<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(ops::bad(format!(
+                "script exceeded maximum syntax nesting depth ({MAX_PARSE_DEPTH})"
+            )));
+        }
+        self.depth += 1;
+        let res = f(self);
+        self.depth -= 1;
+        res
+    }
+
     fn peek(&self) -> &Tok {
         self.toks.get(self.pos).unwrap_or(&Tok::Eof)
     }
@@ -281,59 +306,61 @@ impl Parser {
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>> {
-        self.skip_sep();
-        self.expect(Tok::LBrace)?;
-        let mut stmts = Vec::new();
-        self.skip_sep();
-        while self.peek() != &Tok::RBrace && self.peek() != &Tok::Eof {
-            stmts.push(self.parse_stmt()?);
-            self.skip_sep();
-        }
-        self.expect(Tok::RBrace)?;
-        Ok(stmts)
+        self.with_depth(|p| {
+            p.skip_sep();
+            p.expect(Tok::LBrace)?;
+            let mut stmts = Vec::new();
+            p.skip_sep();
+            while p.peek() != &Tok::RBrace && p.peek() != &Tok::Eof {
+                stmts.push(p.parse_stmt()?);
+                p.skip_sep();
+            }
+            p.expect(Tok::RBrace)?;
+            Ok(stmts)
+        })
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt> {
-        match self.peek().clone() {
+        self.with_depth(|p| match p.peek().clone() {
             Tok::Let => {
-                self.bump();
-                let Tok::Ident(name) = self.bump() else {
+                p.bump();
+                let Tok::Ident(name) = p.bump() else {
                     return Err(ops::bad("expected variable name after `let`"));
                 };
-                self.expect(Tok::Eq)?;
-                let expr = self.parse_expr()?;
+                p.expect(Tok::Eq)?;
+                let expr = p.parse_expr()?;
                 Ok(Stmt::Let(name, expr))
             }
             Tok::If => {
-                self.bump();
-                let cond = self.parse_expr()?;
-                let then_b = self.parse_block()?;
-                let else_b = if self.peek() == &Tok::Else {
-                    self.bump();
-                    self.parse_block()?
+                p.bump();
+                let cond = p.parse_expr()?;
+                let then_b = p.parse_block()?;
+                let else_b = if p.peek() == &Tok::Else {
+                    p.bump();
+                    p.parse_block()?
                 } else {
                     Vec::new()
                 };
                 Ok(Stmt::If(cond, then_b, else_b))
             }
             Tok::For => {
-                self.bump();
-                let Tok::Ident(var) = self.bump() else {
+                p.bump();
+                let Tok::Ident(var) = p.bump() else {
                     return Err(ops::bad("expected loop variable name after `for`"));
                 };
-                self.expect(Tok::In)?;
-                let iter = self.parse_expr()?;
-                let body = self.parse_block()?;
+                p.expect(Tok::In)?;
+                let iter = p.parse_expr()?;
+                let body = p.parse_block()?;
                 Ok(Stmt::For(var, iter, body))
             }
-            Tok::Ident(name) if self.toks.get(self.pos + 1) == Some(&Tok::Eq) => {
-                self.bump();
-                self.bump();
-                let expr = self.parse_expr()?;
+            Tok::Ident(name) if p.toks.get(p.pos + 1) == Some(&Tok::Eq) => {
+                p.bump();
+                p.bump();
+                let expr = p.parse_expr()?;
                 Ok(Stmt::Assign(name, expr))
             }
-            _ => Ok(Stmt::Expr(self.parse_expr()?)),
-        }
+            _ => Ok(Stmt::Expr(p.parse_expr()?)),
+        })
     }
 
     fn parse_expr(&mut self) -> Result<Expr> {
@@ -419,11 +446,11 @@ impl Parser {
         match self.peek() {
             Tok::Bang => {
                 self.bump();
-                Ok(Expr::Unary("!".into(), Box::new(self.parse_unary()?)))
+                self.with_depth(|p| Ok(Expr::Unary("!".into(), Box::new(p.parse_unary()?))))
             }
             Tok::Minus => {
                 self.bump();
-                Ok(Expr::Unary("-".into(), Box::new(self.parse_unary()?)))
+                self.with_depth(|p| Ok(Expr::Unary("-".into(), Box::new(p.parse_unary()?))))
             }
             _ => self.parse_postfix(),
         }
@@ -442,7 +469,7 @@ impl Parser {
                 }
                 Tok::LBracket => {
                     self.bump();
-                    let idx = self.parse_expr()?;
+                    let idx = self.with_depth(|p| p.parse_expr())?;
                     self.expect(Tok::RBracket)?;
                     expr = Expr::Index(Box::new(expr), Box::new(idx));
                 }
@@ -453,7 +480,7 @@ impl Parser {
     }
 
     fn parse_primary(&mut self) -> Result<Expr> {
-        match self.bump() {
+        self.with_depth(|p| match p.bump() {
             Tok::Null => Ok(Expr::Literal(Value::Null)),
             Tok::True => Ok(Expr::Literal(Value::Bool(true))),
             Tok::False => Ok(Expr::Literal(Value::Bool(false))),
@@ -472,61 +499,61 @@ impl Parser {
                 }
             }
             Tok::LParen => {
-                let e = self.parse_expr()?;
-                self.expect(Tok::RParen)?;
+                let e = p.parse_expr()?;
+                p.expect(Tok::RParen)?;
                 Ok(e)
             }
             Tok::LBracket => {
                 let mut items = Vec::new();
-                self.skip_sep();
-                while self.peek() != &Tok::RBracket && self.peek() != &Tok::Eof {
-                    items.push(self.parse_expr()?);
-                    self.skip_sep();
-                    if self.peek() == &Tok::Comma {
-                        self.bump();
-                        self.skip_sep();
+                p.skip_sep();
+                while p.peek() != &Tok::RBracket && p.peek() != &Tok::Eof {
+                    items.push(p.parse_expr()?);
+                    p.skip_sep();
+                    if p.peek() == &Tok::Comma {
+                        p.bump();
+                        p.skip_sep();
                     } else {
                         break;
                     }
                 }
-                self.expect(Tok::RBracket)?;
+                p.expect(Tok::RBracket)?;
                 Ok(Expr::Array(items))
             }
             Tok::LBrace => {
                 let mut pairs = Vec::new();
-                self.skip_sep();
-                while self.peek() != &Tok::RBrace && self.peek() != &Tok::Eof {
-                    let key = match self.bump() {
+                p.skip_sep();
+                while p.peek() != &Tok::RBrace && p.peek() != &Tok::Eof {
+                    let key = match p.bump() {
                         Tok::Ident(k) | Tok::Str(k) => k,
                         other => return Err(ops::bad(format!("expected object key, found {other:?}"))),
                     };
-                    self.expect(Tok::Colon)?;
-                    let val = self.parse_expr()?;
+                    p.expect(Tok::Colon)?;
+                    let val = p.parse_expr()?;
                     pairs.push((key, val));
-                    self.skip_sep();
-                    if self.peek() == &Tok::Comma {
-                        self.bump();
-                        self.skip_sep();
+                    p.skip_sep();
+                    if p.peek() == &Tok::Comma {
+                        p.bump();
+                        p.skip_sep();
                     } else {
                         break;
                     }
                 }
-                self.expect(Tok::RBrace)?;
+                p.expect(Tok::RBrace)?;
                 Ok(Expr::Object(pairs))
             }
             Tok::At => {
-                let Tok::Ident(op) = self.bump() else {
+                let Tok::Ident(op) = p.bump() else {
                     return Err(ops::bad("expected operation name after `@`"));
                 };
                 // Optional `@node-name` cluster target (allows `-` in peer name via Ident + Minus + Ident)
-                let node = if self.peek() == &Tok::At {
-                    self.bump();
+                let node = if p.peek() == &Tok::At {
+                    p.bump();
                     let mut name = String::new();
                     loop {
-                        match self.peek().clone() {
-                            Tok::Ident(s) => { self.bump(); name.push_str(&s); }
-                            Tok::Minus => { self.bump(); name.push('-'); }
-                            Tok::Number(n, true) => { self.bump(); name.push_str(&(n as i64).to_string()); }
+                        match p.peek().clone() {
+                            Tok::Ident(s) => { p.bump(); name.push_str(&s); }
+                            Tok::Minus => { p.bump(); name.push('-'); }
+                            Tok::Number(n, true) => { p.bump(); name.push_str(&(n as i64).to_string()); }
                             _ => break,
                         }
                     }
@@ -537,51 +564,51 @@ impl Parser {
                 } else {
                     None
                 };
-                self.expect(Tok::LParen)?;
+                p.expect(Tok::LParen)?;
                 let mut args = Vec::new();
-                self.skip_sep();
-                while self.peek() != &Tok::RParen && self.peek() != &Tok::Eof {
-                    let key = match self.bump() {
+                p.skip_sep();
+                while p.peek() != &Tok::RParen && p.peek() != &Tok::Eof {
+                    let key = match p.bump() {
                         Tok::Ident(k) | Tok::Str(k) => k,
                         other => return Err(ops::bad(format!("expected named argument key in @{op}(...), found {other:?}"))),
                     };
-                    self.expect(Tok::Colon)?;
-                    let val = self.parse_expr()?;
+                    p.expect(Tok::Colon)?;
+                    let val = p.parse_expr()?;
                     args.push((key, val));
-                    self.skip_sep();
-                    if self.peek() == &Tok::Comma {
-                        self.bump();
-                        self.skip_sep();
+                    p.skip_sep();
+                    if p.peek() == &Tok::Comma {
+                        p.bump();
+                        p.skip_sep();
                     } else {
                         break;
                     }
                 }
-                self.expect(Tok::RParen)?;
+                p.expect(Tok::RParen)?;
                 Ok(Expr::OpCall { op, node, args })
             }
             Tok::Ident(name) => {
-                if self.peek() == &Tok::LParen {
-                    self.bump();
+                if p.peek() == &Tok::LParen {
+                    p.bump();
                     let mut args = Vec::new();
-                    self.skip_sep();
-                    while self.peek() != &Tok::RParen && self.peek() != &Tok::Eof {
-                        args.push(self.parse_expr()?);
-                        self.skip_sep();
-                        if self.peek() == &Tok::Comma {
-                            self.bump();
-                            self.skip_sep();
+                    p.skip_sep();
+                    while p.peek() != &Tok::RParen && p.peek() != &Tok::Eof {
+                        args.push(p.parse_expr()?);
+                        p.skip_sep();
+                        if p.peek() == &Tok::Comma {
+                            p.bump();
+                            p.skip_sep();
                         } else {
                             break;
                         }
                     }
-                    self.expect(Tok::RParen)?;
+                    p.expect(Tok::RParen)?;
                     Ok(Expr::FnCall { name, args })
                 } else {
                     Ok(Expr::Var(name))
                 }
             }
             other => Err(ops::bad(format!("unexpected token {other:?} in expression"))),
-        }
+        })
     }
 }
 
@@ -597,6 +624,36 @@ pub struct ScriptEvalResult {
     pub variables: HashMap<String, Value>,
 }
 
+fn scan_template_expr_end(after: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in after.char_indices() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_quote = Some(ch),
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 struct EvalCtx<'a> {
     ctx: &'a Arc<Ctx>,
     caller: &'a Caller,
@@ -604,6 +661,7 @@ struct EvalCtx<'a> {
     outputs: Vec<Value>,
     artifacts: Vec<String>,
     steps: usize,
+    depth: usize,
 }
 
 impl<'a> EvalCtx<'a> {
@@ -615,45 +673,63 @@ impl<'a> EvalCtx<'a> {
         Ok(())
     }
 
+    fn with_depth<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth >= MAX_EVAL_DEPTH {
+            return Err(ops::bad(format!(
+                "script evaluation exceeded maximum depth ({MAX_EVAL_DEPTH})"
+            )));
+        }
+        self.depth += 1;
+        let res = f(self);
+        self.depth -= 1;
+        res
+    }
+
     fn exec_block(&mut self, stmts: &[Stmt]) -> Result<Value> {
-        let mut last = Value::Null;
-        for s in stmts {
-            self.tick()?;
-            match s {
-                Stmt::Let(name, expr) | Stmt::Assign(name, expr) => {
-                    let v = self.eval(expr)?;
-                    self.env.insert(name.clone(), v.clone());
-                    last = v;
-                }
-                Stmt::If(cond, then_b, else_b) => {
-                    if is_truthy(&self.eval(cond)?) {
-                        last = self.exec_block(then_b)?;
-                    } else if !else_b.is_empty() {
-                        last = self.exec_block(else_b)?;
+        self.with_depth(|ev| {
+            let mut last = Value::Null;
+            for s in stmts {
+                ev.tick()?;
+                match s {
+                    Stmt::Let(name, expr) | Stmt::Assign(name, expr) => {
+                        let v = ev.eval(expr)?;
+                        ev.env.insert(name.clone(), v.clone());
+                        last = v;
                     }
-                }
-                Stmt::For(var, iter_expr, body) => {
-                    let seq = self.eval(iter_expr)?;
-                    let items = seq
-                        .as_array()
-                        .cloned()
-                        .ok_or_else(|| ops::bad("`for ... in` requires an array"))?;
-                    for item in items {
-                        self.tick()?;
-                        self.env.insert(var.clone(), item);
-                        last = self.exec_block(body)?;
+                    Stmt::If(cond, then_b, else_b) => {
+                        if is_truthy(&ev.eval(cond)?) {
+                            last = ev.exec_block(then_b)?;
+                        } else if !else_b.is_empty() {
+                            last = ev.exec_block(else_b)?;
+                        }
                     }
-                }
-                Stmt::Expr(expr) => {
-                    last = self.eval(expr)?;
+                    Stmt::For(var, iter_expr, body) => {
+                        let seq = ev.eval(iter_expr)?;
+                        let items = seq
+                            .as_array()
+                            .cloned()
+                            .ok_or_else(|| ops::bad("`for ... in` requires an array"))?;
+                        for item in items {
+                            ev.tick()?;
+                            ev.env.insert(var.clone(), item);
+                            last = ev.exec_block(body)?;
+                        }
+                    }
+                    Stmt::Expr(expr) => {
+                        last = ev.eval(expr)?;
+                    }
                 }
             }
-        }
-        Ok(last)
+            Ok(last)
+        })
     }
 
     fn eval(&mut self, expr: &Expr) -> Result<Value> {
         self.tick()?;
+        self.with_depth(|ev| ev.eval_inner(expr))
+    }
+
+    fn eval_inner(&mut self, expr: &Expr) -> Result<Value> {
         match expr {
             Expr::Literal(v) => Ok(v.clone()),
             Expr::StrTemplate(raw) => {
@@ -662,18 +738,40 @@ impl<'a> EvalCtx<'a> {
                 while let Some(start) = rest.find("${") {
                     out.push_str(&rest[..start]);
                     let after = &rest[start + 2..];
-                    let Some(end) = after.find('}') else {
+                    let Some(end) = scan_template_expr_end(after) else {
                         return Err(ops::bad("unclosed `${...}` in string template"));
                     };
                     let inner = &after[..end];
-                    let mut p = Parser { toks: lex(inner)?, pos: 0 };
+                    let mut p = Parser { toks: lex(inner)?, pos: 0, depth: 0 };
                     let sub_expr = p.parse_expr()?;
+                    p.skip_sep();
+                    if p.peek() != &Tok::Eof {
+                        return Err(ops::bad(format!(
+                            "unexpected trailing token {:?} in `${{...}}` interpolation",
+                            p.peek()
+                        )));
+                    }
                     let v = self.eval(&sub_expr)?;
-                    match v {
-                        Value::String(s) => out.push_str(&s),
-                        other => out.push_str(&other.to_string()),
+                    let seg = match &v {
+                        Value::String(s) => s.as_str(),
+                        _ => "",
+                    };
+                    if v.is_string() {
+                        if out.len().saturating_add(seg.len()) > MAX_STR_CONCAT_BYTES {
+                            return Err(ops::bad("string template exceeded 1 MiB limit"));
+                        }
+                        out.push_str(seg);
+                    } else {
+                        let rep = v.to_string();
+                        if out.len().saturating_add(rep.len()) > MAX_STR_CONCAT_BYTES {
+                            return Err(ops::bad("string template exceeded 1 MiB limit"));
+                        }
+                        out.push_str(&rep);
                     }
                     rest = &after[end + 1..];
+                }
+                if out.len().saturating_add(rest.len()) > MAX_STR_CONCAT_BYTES {
+                    return Err(ops::bad("string template exceeded 1 MiB limit"));
                 }
                 out.push_str(rest);
                 Ok(Value::String(out))
@@ -718,7 +816,7 @@ impl<'a> EvalCtx<'a> {
                 let v = self.eval(inner)?;
                 match op.as_str() {
                     "!" => Ok(Value::Bool(!is_truthy(&v))),
-                    "-" => Ok(json!(-v.as_f64().unwrap_or(0.0))),
+                    "-" => checked_num_val(-v.as_f64().unwrap_or(0.0)),
                     _ => Err(ops::bad(format!("unknown unary op {op}"))),
                 }
             }
@@ -735,25 +833,45 @@ impl<'a> EvalCtx<'a> {
                 let rv = self.eval(r)?;
                 match op.as_str() {
                     "+" => match (&lv, &rv) {
-                        (Value::String(a), Value::String(b)) => Ok(Value::String(format!("{a}{b}"))),
-                        (Value::String(a), b) => Ok(Value::String(format!("{a}{b}"))),
-                        (a, Value::String(b)) => Ok(Value::String(format!("{a}{b}"))),
+                        (Value::String(a), Value::String(b)) => {
+                            if a.len().saturating_add(b.len()) > MAX_STR_CONCAT_BYTES {
+                                return Err(ops::bad("string concatenation exceeded 1 MiB limit"));
+                            }
+                            Ok(Value::String(format!("{a}{b}")))
+                        }
+                        (Value::String(a), b) => {
+                            let bs = b.to_string();
+                            if a.len().saturating_add(bs.len()) > MAX_STR_CONCAT_BYTES {
+                                return Err(ops::bad("string concatenation exceeded 1 MiB limit"));
+                            }
+                            Ok(Value::String(format!("{a}{bs}")))
+                        }
+                        (a, Value::String(b)) => {
+                            let as_ = a.to_string();
+                            if as_.len().saturating_add(b.len()) > MAX_STR_CONCAT_BYTES {
+                                return Err(ops::bad("string concatenation exceeded 1 MiB limit"));
+                            }
+                            Ok(Value::String(format!("{as_}{b}")))
+                        }
                         (Value::Array(a), Value::Array(b)) => {
+                            if a.len().saturating_add(b.len()) > MAX_ARR_CONCAT_ITEMS {
+                                return Err(ops::bad("array concatenation exceeded 10000 item limit"));
+                            }
                             let mut c = a.clone();
                             c.extend(b.clone());
                             Ok(Value::Array(c))
                         }
-                        _ => Ok(num_val(lv.as_f64().unwrap_or(0.0) + rv.as_f64().unwrap_or(0.0))),
+                        _ => checked_num_val(lv.as_f64().unwrap_or(0.0) + rv.as_f64().unwrap_or(0.0)),
                     },
-                    "-" => Ok(num_val(lv.as_f64().unwrap_or(0.0) - rv.as_f64().unwrap_or(0.0))),
-                    "*" => Ok(num_val(lv.as_f64().unwrap_or(0.0) * rv.as_f64().unwrap_or(0.0))),
+                    "-" => checked_num_val(lv.as_f64().unwrap_or(0.0) - rv.as_f64().unwrap_or(0.0)),
+                    "*" => checked_num_val(lv.as_f64().unwrap_or(0.0) * rv.as_f64().unwrap_or(0.0)),
                     "/" => {
                         let d = rv.as_f64().unwrap_or(0.0);
-                        Ok(num_val(if d.abs() > f64::EPSILON { lv.as_f64().unwrap_or(0.0) / d } else { 0.0 }))
+                        checked_num_val(if d.abs() > f64::EPSILON { lv.as_f64().unwrap_or(0.0) / d } else { 0.0 })
                     }
                     "%" => {
                         let d = rv.as_f64().unwrap_or(1.0);
-                        Ok(num_val(if d.abs() > f64::EPSILON { lv.as_f64().unwrap_or(0.0) % d } else { 0.0 }))
+                        checked_num_val(if d.abs() > f64::EPSILON { lv.as_f64().unwrap_or(0.0) % d } else { 0.0 })
                     }
                     "==" => Ok(Value::Bool(lv == rv)),
                     "!=" => Ok(Value::Bool(lv != rv)),
@@ -829,47 +947,67 @@ impl<'a> EvalCtx<'a> {
                 Some(v) => v.to_string(),
                 None => String::new(),
             })),
-            "num" => Ok(match args.first() {
-                Some(Value::Number(n)) => Value::Number(n.clone()),
-                Some(Value::String(s)) => num_val(s.trim().parse().unwrap_or(0.0)),
-                _ => json!(0),
-            }),
+            "num" => match args.first() {
+                Some(Value::Number(n)) => Ok(Value::Number(n.clone())),
+                Some(Value::String(s)) => match s.trim().parse::<f64>() {
+                    Ok(v) => checked_num_val(v),
+                    Err(_) => Ok(json!(0)),
+                },
+                _ => Ok(json!(0)),
+            },
             "json" => Ok(Value::String(serde_json::to_string_pretty(args.first().unwrap_or(&Value::Null)).unwrap_or_default())),
             "range" => {
                 let (start, end) = match args.len() {
-                    1 => (0i64, args[0].as_i64().unwrap_or(0)),
-                    _ => (args.first().and_then(|v| v.as_i64()).unwrap_or(0), args.get(1).and_then(|v| v.as_i64()).unwrap_or(0)),
+                    1 => (0i128, args[0].as_i64().unwrap_or(0) as i128),
+                    _ => (
+                        args.first().and_then(|v| v.as_i64()).unwrap_or(0) as i128,
+                        args.get(1).and_then(|v| v.as_i64()).unwrap_or(0) as i128,
+                    ),
                 };
                 let capped = (end - start).clamp(0, 1000);
-                Ok(Value::Array((0..capped).map(|i| json!(start + i)).collect()))
+                Ok(Value::Array((0..capped).map(|i| json!((start + i) as i64)).collect()))
             }
             "push" => {
                 let mut arr = args.first().and_then(|v| v.as_array()).cloned().unwrap_or_default();
                 if let Some(item) = args.get(1) {
+                    if arr.len() >= MAX_ARR_CONCAT_ITEMS {
+                        return Err(ops::bad("array exceeded 10000 item limit"));
+                    }
                     arr.push(item.clone());
                 }
                 Ok(Value::Array(arr))
             }
-            "min" => Ok(num_val(args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).min(args.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0)))),
-            "max" => Ok(num_val(args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).max(args.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0)))),
-            "abs" => Ok(num_val(args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).abs())),
+            "min" => checked_num_val(args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).min(args.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0))),
+            "max" => checked_num_val(args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).max(args.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0))),
+            "abs" => checked_num_val(args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).abs()),
             "round" => {
                 let x = args.first().and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let places = args.get(1).and_then(|v| v.as_u64()).unwrap_or(0) as i32;
+                if !x.is_finite() {
+                    return Err(ops::bad("round() requires a finite number"));
+                }
+                let places = args.get(1).and_then(|v| v.as_u64()).unwrap_or(0).min(15) as i32;
                 let f = 10f64.powi(places);
-                Ok(num_val((x * f).round() / f))
+                let rounded = (x * f).round() / f;
+                if !rounded.is_finite() {
+                    return Err(ops::bad("round() produced a non-finite float"));
+                }
+                checked_num_val(rounded)
             }
-            "floor" => Ok(num_val(args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).floor())),
-            "ceil" => Ok(num_val(args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).ceil())),
+            "floor" => checked_num_val(args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).floor()),
+            "ceil" => checked_num_val(args.first().and_then(|v| v.as_f64()).unwrap_or(0.0).ceil()),
             "sum" => {
                 let arr = args.first().and_then(|v| v.as_array()).cloned().unwrap_or_default();
                 let s: f64 = arr.iter().filter_map(|v| v.as_f64()).sum();
-                Ok(num_val(s))
+                checked_num_val(s)
             }
             "mean" => {
                 let arr = args.first().and_then(|v| v.as_array()).cloned().unwrap_or_default();
                 let nums: Vec<f64> = arr.iter().filter_map(|v| v.as_f64()).collect();
-                Ok(if nums.is_empty() { json!(0.0) } else { num_val(nums.iter().sum::<f64>() / nums.len() as f64) })
+                if nums.is_empty() {
+                    Ok(json!(0.0))
+                } else {
+                    checked_num_val(nums.iter().sum::<f64>() / nums.len() as f64)
+                }
             }
             "slice" => {
                 let arr = args.first().and_then(|v| v.as_array()).cloned().unwrap_or_default();
@@ -993,22 +1131,102 @@ fn is_truthy(v: &Value) -> bool {
     }
 }
 
-fn num_val(x: f64) -> Value {
+fn checked_num_val(x: f64) -> Result<Value> {
+    if !x.is_finite() {
+        return Err(ops::bad("numeric operation produced non-finite float"));
+    }
     if x.fract() == 0.0 && x.abs() < 1e15 {
-        json!(x as i64)
+        Ok(json!(x as i64))
     } else {
-        json!(x)
+        Ok(json!(x))
     }
 }
 
 // ---- Bi-directional Compiler: TachibanaScript <-> WorkflowGraph ----------------------------
+
+enum ArgTree {
+    Static(Value),
+    Expr(String),
+    Obj(BTreeMap<String, ArgTree>),
+}
+
+impl ArgTree {
+    fn from_value(v: &Value) -> Self {
+        match v {
+            Value::Object(map) => {
+                let mut out = BTreeMap::new();
+                for (k, child) in map {
+                    out.insert(k.clone(), Self::from_value(child));
+                }
+                Self::Obj(out)
+            }
+            other => Self::Static(other.clone()),
+        }
+    }
+
+    fn insert_path(&mut self, path: &str, expr: String) {
+        let segs: Vec<&str> = path
+            .trim()
+            .trim_start_matches('/')
+            .split(['.', '/'])
+            .filter(|s| !s.is_empty())
+            .collect();
+        if segs.is_empty() {
+            return;
+        }
+        if !matches!(self, Self::Obj(_)) {
+            *self = Self::Obj(BTreeMap::new());
+        }
+        let mut cur = self;
+        for seg in &segs[..segs.len() - 1] {
+            if let Self::Obj(map) = cur {
+                if !matches!(map.get(*seg), Some(Self::Obj(_))) {
+                    map.insert((*seg).to_string(), Self::Obj(BTreeMap::new()));
+                }
+                let Some(next) = map.get_mut(*seg) else {
+                    return;
+                };
+                cur = next;
+            }
+        }
+        if let Self::Obj(map) = cur {
+            map.insert(segs[segs.len() - 1].to_string(), Self::Expr(expr));
+        }
+    }
+
+    fn render_entries(&self) -> Vec<String> {
+        let Self::Obj(map) = self else {
+            return Vec::new();
+        };
+        map.iter()
+            .map(|(k, v)| format!("{k}: {}", v.render_value()))
+            .collect()
+    }
+
+    fn render_value(&self) -> String {
+        match self {
+            Self::Static(v) => serde_json::to_string(v).unwrap_or_else(|_| "null".into()),
+            Self::Expr(e) => e.clone(),
+            Self::Obj(_) => format!("{{{}}}", self.render_entries().join(", ")),
+        }
+    }
+}
+
+fn edge_source_expr(e: &GraphEdge) -> String {
+    let src_var = e.from_node.replace('-', "_");
+    if e.from_path.trim().is_empty() {
+        src_var
+    } else {
+        format!("{src_var}.{}", e.from_path.trim_start_matches('/').replace('/', "."))
+    }
+}
 
 /// Compiles a `TachibanaScript` into a Lab Visual DAG `WorkflowGraph`.
 /// Top-level `let x = <literal>` statements become `Input` nodes, `let y = @op(...)` become
 /// `Op` nodes with automatic wires from referenced variables, and `emit(...)` / `artifact(...)`
 /// become `Output` nodes!
 pub fn script_to_workflow(id: &str, name: &str, source: &str) -> Result<WorkflowGraph> {
-    let mut parser = Parser { toks: lex(source)?, pos: 0 };
+    let mut parser = Parser { toks: lex(source)?, pos: 0, depth: 0 };
     let stmts = parser.parse_program()?;
     let mut nodes: Vec<GraphNode> = Vec::new();
     let mut edges: Vec<GraphEdge> = Vec::new();
@@ -1053,6 +1271,46 @@ pub fn script_to_workflow(id: &str, name: &str, source: &str) -> Result<Workflow
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn collect_arg_expr(
+        prefix: &str,
+        expr: &Expr,
+        to_node: &str,
+        static_val: &mut Value,
+        var_to_node: &HashMap<String, String>,
+        edges: &mut Vec<GraphEdge>,
+        edge_seq: &mut usize,
+    ) {
+        if let Some(lit) = literal_value(expr) {
+            crate::workflow::set_path(static_val, prefix, lit);
+        } else if let Some((src_var, sub_path)) = var_path(expr) {
+            if let Some(from_node) = var_to_node.get(&src_var) {
+                let from_path = if from_node == "in_params" {
+                    if sub_path.is_empty() { src_var } else { format!("{src_var}.{sub_path}") }
+                } else {
+                    sub_path
+                };
+                edges.push(GraphEdge {
+                    id: format!("e{}", *edge_seq),
+                    from_node: from_node.clone(),
+                    from_path,
+                    to_node: to_node.to_string(),
+                    to_arg: prefix.to_string(),
+                });
+                *edge_seq += 1;
+            }
+        } else if let Expr::Object(pairs) = expr {
+            for (ck, cv) in pairs {
+                let child_path = if prefix.is_empty() {
+                    ck.clone()
+                } else {
+                    format!("{prefix}.{ck}")
+                };
+                collect_arg_expr(&child_path, cv, to_node, static_val, var_to_node, edges, edge_seq);
+            }
+        }
+    }
+
     let mut op_idx = 0usize;
     for stmt in &stmts {
         match stmt {
@@ -1062,27 +1320,9 @@ pub fn script_to_workflow(id: &str, name: &str, source: &str) -> Result<Workflow
                     var_to_node.insert(var.clone(), "in_params".into());
                 } else if let Expr::OpCall { op, node, args } = expr {
                     let nid = var.clone();
-                    let mut static_args = Map::new();
+                    let mut static_val = json!({});
                     for (k, v) in args {
-                        if let Some(lit) = literal_value(v) {
-                            static_args.insert(k.clone(), lit);
-                        } else if let Some((src_var, sub_path)) = var_path(v) {
-                            if let Some(from_node) = var_to_node.get(&src_var) {
-                                let from_path = if from_node == "in_params" {
-                                    if sub_path.is_empty() { src_var.clone() } else { format!("{src_var}.{sub_path}") }
-                                } else {
-                                    sub_path
-                                };
-                                edges.push(GraphEdge {
-                                    id: format!("e{edge_seq}"),
-                                    from_node: from_node.clone(),
-                                    from_path,
-                                    to_node: nid.clone(),
-                                    to_arg: k.clone(),
-                                });
-                                edge_seq += 1;
-                            }
-                        }
+                        collect_arg_expr(k, v, &nid, &mut static_val, &var_to_node, &mut edges, &mut edge_seq);
                     }
                     let col = (op_idx / 3) as f64;
                     let row = (op_idx % 3) as f64;
@@ -1092,7 +1332,7 @@ pub fn script_to_workflow(id: &str, name: &str, source: &str) -> Result<Workflow
                         kind: NodeKind::Op,
                         op: Some(op.clone()),
                         node: node.clone().or_else(|| Some("local".into())),
-                        arguments: Value::Object(static_args),
+                        arguments: static_val,
                         position: NodePos { x: 320.0 + col * 300.0, y: 60.0 + row * 155.0 },
                         continue_on_error: false,
                     });
@@ -1107,24 +1347,17 @@ pub fn script_to_workflow(id: &str, name: &str, source: &str) -> Result<Workflow
                 } else {
                     out_id.clone()
                 };
+                let mut out_args = json!({"name": out_name});
                 let target_arg = if name == "artifact" { args.get(1) } else { args.first() };
                 if let Some(arg_expr) = target_arg {
-                    if let Some((src_var, sub_path)) = var_path(arg_expr) {
-                        if let Some(from_node) = var_to_node.get(&src_var) {
-                            let from_path = if from_node == "in_params" {
-                                if sub_path.is_empty() { src_var } else { format!("{src_var}.{sub_path}") }
-                            } else {
-                                sub_path
-                            };
-                            edges.push(GraphEdge {
-                                id: format!("e{edge_seq}"),
-                                from_node: from_node.clone(),
-                                from_path,
-                                to_node: out_id.clone(),
-                                to_arg: "value".into(),
-                            });
-                            edge_seq += 1;
+                    if let Expr::Object(pairs) = arg_expr {
+                        for (k, v) in pairs {
+                            if k != "name" {
+                                collect_arg_expr(k, v, &out_id, &mut out_args, &var_to_node, &mut edges, &mut edge_seq);
+                            }
                         }
+                    } else {
+                        collect_arg_expr("value", arg_expr, &out_id, &mut out_args, &var_to_node, &mut edges, &mut edge_seq);
                     }
                 }
                 nodes.push(GraphNode {
@@ -1133,7 +1366,7 @@ pub fn script_to_workflow(id: &str, name: &str, source: &str) -> Result<Workflow
                     kind: NodeKind::Output,
                     op: None,
                     node: None,
-                    arguments: json!({"name": out_name}),
+                    arguments: out_args,
                     position: NodePos { x: 320.0 + ((op_idx / 3) as f64 + 1.0) * 300.0, y: 140.0 },
                     continue_on_error: false,
                 });
@@ -1200,49 +1433,35 @@ pub fn workflow_to_script(graph: &WorkflowGraph) -> String {
                     .filter(|n| !n.is_empty() && *n != "local")
                     .map(|n| format!("@{n}"))
                     .unwrap_or_default();
-                let mut arg_parts: Vec<String> = Vec::new();
-                if let Some(map) = node.arguments.as_object() {
-                    for (k, v) in map {
-                        if !incoming.iter().any(|e| e.to_arg == *k) {
-                            arg_parts.push(format!("{k}: {}", serde_json::to_string(v).unwrap_or_else(|_| "null".into())));
-                        }
-                    }
-                }
+                let mut tree = if node.arguments.is_object() {
+                    ArgTree::from_value(&node.arguments)
+                } else {
+                    ArgTree::Obj(BTreeMap::new())
+                };
                 for e in &incoming {
-                    let src_var = e.from_node.replace('-', "_");
-                    let expr = if e.from_path.trim().is_empty() {
-                        src_var
-                    } else {
-                        format!("{src_var}.{}", e.from_path.trim_start_matches('/').replace('/', "."))
-                    };
-                    let key = if e.to_arg.is_empty() { "value" } else { &e.to_arg };
-                    if !key.contains('.') {
-                        arg_parts.push(format!("{key}: {expr}"));
-                    }
+                    let key = if e.to_arg.trim().is_empty() { "value" } else { e.to_arg.trim() };
+                    tree.insert_path(key, edge_source_expr(e));
                 }
-                lines.push(format!("let {safe_var} = @{op}{target_suffix}({})", arg_parts.join(", ")));
+                lines.push(format!("let {safe_var} = @{op}{target_suffix}({})", tree.render_entries().join(", ")));
             }
             NodeKind::Transform => {
                 let mode = node.arguments.get("mode").and_then(|v| v.as_str()).unwrap_or("merge");
-                let mut cfg_parts: Vec<String> = Vec::new();
-                if let Some(map) = node.arguments.as_object() {
+                let mut tree = if let Some(map) = node.arguments.as_object() {
+                    let mut m = BTreeMap::new();
                     for (k, v) in map {
                         if k != "mode" {
-                            cfg_parts.push(format!("{k}: {}", serde_json::to_string(v).unwrap_or_else(|_| "null".into())));
+                            m.insert(k.clone(), ArgTree::from_value(v));
                         }
                     }
-                }
+                    ArgTree::Obj(m)
+                } else {
+                    ArgTree::Obj(BTreeMap::new())
+                };
                 for e in &incoming {
-                    let src_var = e.from_node.replace('-', "_");
-                    let expr = if e.from_path.trim().is_empty() {
-                        src_var
-                    } else {
-                        format!("{src_var}.{}", e.from_path.trim_start_matches('/').replace('/', "."))
-                    };
-                    let key = if e.to_arg.is_empty() { "input" } else { &e.to_arg };
-                    cfg_parts.push(format!("{key}: {expr}"));
+                    let key = if e.to_arg.trim().is_empty() { "input" } else { e.to_arg.trim() };
+                    tree.insert_path(key, edge_source_expr(e));
                 }
-                lines.push(format!("let {safe_var} = @data_transform(mode: \"{mode}\", config: {{{}}}).output", cfg_parts.join(", ")));
+                lines.push(format!("let {safe_var} = @data_transform(mode: \"{mode}\", config: {{{}}}).output", tree.render_entries().join(", ")));
             }
             NodeKind::Fanout => {
                 let op = node.op.as_deref().unwrap_or("tokenize");
@@ -1250,14 +1469,7 @@ pub fn workflow_to_script(graph: &WorkflowGraph) -> String {
                 let items_expr = incoming
                     .iter()
                     .find(|e| e.to_arg == "items")
-                    .map(|e| {
-                        let src_var = e.from_node.replace('-', "_");
-                        if e.from_path.trim().is_empty() {
-                            src_var
-                        } else {
-                            format!("{src_var}.{}", e.from_path.trim_start_matches('/').replace('/', "."))
-                        }
-                    })
+                    .map(|e| edge_source_expr(e))
                     .unwrap_or_else(|| {
                         serde_json::to_string(node.arguments.get("items").unwrap_or(&json!([]))).unwrap_or_else(|_| "[]".into())
                     });
@@ -1270,12 +1482,7 @@ pub fn workflow_to_script(graph: &WorkflowGraph) -> String {
                 let src = node.arguments.get("source").and_then(|v| v.as_str()).unwrap_or("null");
                 lines.push(format!("# Script node: {}", node.label));
                 for e in &incoming {
-                    let src_var = e.from_node.replace('-', "_");
-                    let expr = if e.from_path.trim().is_empty() {
-                        src_var
-                    } else {
-                        format!("{src_var}.{}", e.from_path.trim_start_matches('/').replace('/', "."))
-                    };
+                    let expr = edge_source_expr(e);
                     let key = if e.to_arg.is_empty() { "input" } else { &e.to_arg };
                     if !key.contains('.') {
                         lines.push(format!("let {key} = {expr}"));
@@ -1292,14 +1499,7 @@ pub fn workflow_to_script(graph: &WorkflowGraph) -> String {
                 let val_expr = incoming
                     .iter()
                     .find(|e| e.to_arg == "value" || e.to_arg.is_empty())
-                    .map(|e| {
-                        let src_var = e.from_node.replace('-', "_");
-                        if e.from_path.trim().is_empty() {
-                            src_var
-                        } else {
-                            format!("{src_var}.{}", e.from_path.trim_start_matches('/').replace('/', "."))
-                        }
-                    })
+                    .map(|e| edge_source_expr(e))
                     .unwrap_or_else(|| "null".into());
                 let cond = match op {
                     "eq" => format!("{val_expr} == {cmp}"),
@@ -1315,15 +1515,38 @@ pub fn workflow_to_script(graph: &WorkflowGraph) -> String {
             }
             NodeKind::Output => {
                 let out_name = node.arguments.get("name").and_then(|v| v.as_str()).unwrap_or(&nid);
-                if let Some(e) = incoming.first() {
-                    let src_var = e.from_node.replace('-', "_");
-                    let expr = if e.from_path.trim().is_empty() {
-                        src_var
-                    } else {
-                        format!("{src_var}.{}", e.from_path.trim_start_matches('/').replace('/', "."))
-                    };
+                let has_extra_static = node
+                    .arguments
+                    .as_object()
+                    .map(|m| m.keys().any(|k| k != "name"))
+                    .unwrap_or(false);
+                if incoming.len() == 1
+                    && !has_extra_static
+                    && (incoming[0].to_arg.trim().is_empty() || incoming[0].to_arg.trim() == "value")
+                {
+                    let expr = edge_source_expr(incoming[0]);
                     lines.push(format!("emit({expr})"));
                     lines.push(format!("artifact(\"{out_name}\", {expr})"));
+                } else if !incoming.is_empty() || has_extra_static {
+                    let mut tree = if let Some(map) = node.arguments.as_object() {
+                        let mut m = BTreeMap::new();
+                        for (k, v) in map {
+                            if k != "name" {
+                                m.insert(k.clone(), ArgTree::from_value(v));
+                            }
+                        }
+                        ArgTree::Obj(m)
+                    } else {
+                        ArgTree::Obj(BTreeMap::new())
+                    };
+                    for e in &incoming {
+                        let key = if e.to_arg.trim().is_empty() { "value" } else { e.to_arg.trim() };
+                        tree.insert_path(key, edge_source_expr(e));
+                    }
+                    let obj_expr = tree.render_value();
+                    lines.push(format!("let {safe_var} = {obj_expr}"));
+                    lines.push(format!("emit({safe_var})"));
+                    lines.push(format!("artifact(\"{out_name}\", {safe_var})"));
                 }
             }
         }
@@ -1464,10 +1687,30 @@ pub fn builtin_notebooks() -> Vec<NotebookDoc> {
     ]
 }
 
+fn validate_notebook_id(id: &str) -> Result<String> {
+    let id = id.trim().to_string();
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+        return Err(ops::bad("notebook id must be non-empty ASCII letters, digits, '-' or '_'"));
+    }
+    Ok(id)
+}
+
+fn is_builtin_notebook_id(id: &str) -> bool {
+    id.starts_with("nb-") || builtin_notebooks().iter().any(|n| n.id == id)
+}
+
+struct KernelEntry {
+    owner_id: String,
+    last_used_ms: u64,
+    last_used_seq: u64,
+    vars: HashMap<String, Value>,
+}
+
 struct ScriptState {
     dir: Option<PathBuf>,
     saved: HashMap<String, NotebookDoc>,
-    kernels: HashMap<String, HashMap<String, Value>>,
+    kernels: HashMap<String, KernelEntry>,
+    use_seq: u64,
 }
 
 pub struct ScriptManager {
@@ -1481,6 +1724,7 @@ impl Default for ScriptManager {
                 dir: default_notebooks_dir(),
                 saved: HashMap::new(),
                 kernels: HashMap::new(),
+                use_seq: 0,
             }),
         }
     }
@@ -1506,21 +1750,34 @@ impl ScriptManager {
         initial_vars: Option<Map<String, Value>>,
     ) -> Result<ScriptEvalResult> {
         let t0 = Instant::now();
-        let kid = kernel_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let clean_kid = kernel_id.map(str::trim).filter(|s| !s.is_empty());
+        let persistent = clean_kid.is_some();
+        let kid = clean_kid
             .map(str::to_string)
             .unwrap_or_else(|| format!("ephemeral-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
-        let persistent = kernel_id.is_some();
+        let is_admin = caller.principal.role == Role::Admin;
 
-        let mut env = if persistent && !reset_kernel {
-            self.state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .kernels
-                .get(&kid)
-                .cloned()
-                .unwrap_or_default()
+        let mut env = if persistent {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let next_seq = st.use_seq + 1;
+            if let Some(entry) = st.kernels.get_mut(&kid) {
+                if !is_admin && entry.owner_id != caller.principal.id {
+                    return Err(ops::forbidden(format!(
+                        "kernel {kid:?} belongs to another principal"
+                    )));
+                }
+                entry.last_used_ms = now_epoch_ms();
+                entry.last_used_seq = next_seq;
+                let vars = if reset_kernel {
+                    HashMap::new()
+                } else {
+                    entry.vars.clone()
+                };
+                st.use_seq = next_seq;
+                vars
+            } else {
+                HashMap::new()
+            }
         } else {
             HashMap::new()
         };
@@ -1530,7 +1787,7 @@ impl ScriptManager {
             }
         }
 
-        let mut parser = Parser { toks: lex(source)?, pos: 0 };
+        let mut parser = Parser { toks: lex(source)?, pos: 0, depth: 0 };
         let stmts = parser.parse_program()?;
         let mut ev = EvalCtx {
             ctx,
@@ -1539,17 +1796,45 @@ impl ScriptManager {
             outputs: Vec::new(),
             artifacts: Vec::new(),
             steps: 0,
+            depth: 0,
         };
         let value = ev.exec_block(&stmts)?;
 
         if persistent {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if st.kernels.len() >= MAX_KERNELS && !st.kernels.contains_key(&kid) {
-                if let Some(first) = st.kernels.keys().next().cloned() {
-                    st.kernels.remove(&first);
+            st.use_seq += 1;
+            let seq = st.use_seq;
+            let now_ms = now_epoch_ms();
+            if let Some(existing) = st.kernels.get_mut(&kid) {
+                if !is_admin && existing.owner_id != caller.principal.id {
+                    return Err(ops::forbidden(format!(
+                        "kernel {kid:?} belongs to another principal"
+                    )));
                 }
+                existing.vars = ev.env.clone();
+                existing.last_used_ms = now_ms;
+                existing.last_used_seq = seq;
+            } else {
+                if st.kernels.len() >= MAX_KERNELS {
+                    if let Some(lru_key) = st
+                        .kernels
+                        .iter()
+                        .min_by_key(|(_, e)| (e.last_used_ms, e.last_used_seq))
+                        .map(|(k, _)| k.clone())
+                    {
+                        st.kernels.remove(&lru_key);
+                    }
+                }
+                st.kernels.insert(
+                    kid.clone(),
+                    KernelEntry {
+                        owner_id: caller.principal.id.clone(),
+                        last_used_ms: now_ms,
+                        last_used_seq: seq,
+                        vars: ev.env.clone(),
+                    },
+                );
             }
-            st.kernels.insert(kid.clone(), ev.env.clone());
         }
 
         Ok(ScriptEvalResult {
@@ -1562,11 +1847,14 @@ impl ScriptManager {
         })
     }
 
-    pub fn save_notebook(&self, mut nb: NotebookDoc) -> Result<NotebookDoc> {
-        let id = nb.id.trim().to_string();
-        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
-            return Err(ops::bad("notebook id must be non-empty ASCII letters, digits, '-' or '_'"));
+    pub fn save_notebook(&self, caller: &Caller, mut nb: NotebookDoc) -> Result<NotebookDoc> {
+        let id = validate_notebook_id(&nb.id)?;
+        if is_builtin_notebook_id(&id) && caller.principal.role != Role::Admin {
+            return Err(ops::forbidden(format!(
+                "only admin may overwrite built-in notebook {id:?}"
+            )));
         }
+        nb.id = id.clone();
         nb.schema = default_nb_schema();
         nb.updated_utc = Some(now_utc());
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -1579,9 +1867,10 @@ impl ScriptManager {
     }
 
     pub fn load_notebook(&self, id: &str) -> Result<NotebookDoc> {
+        let id = validate_notebook_id(id)?;
         {
             let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(n) = st.saved.get(id) {
+            if let Some(n) = st.saved.get(&id) {
                 return Ok(n.clone());
             }
             if let Some(dir) = &st.dir {
@@ -1600,6 +1889,10 @@ impl ScriptManager {
     }
 
     pub fn list_notebooks(&self) -> (Vec<Value>, Vec<String>) {
+        self.list_notebooks_for("", true)
+    }
+
+    pub fn list_notebooks_for(&self, principal_id: &str, is_admin: bool) -> (Vec<Value>, Vec<String>) {
         let mut by_id: HashMap<String, (NotebookDoc, bool)> = HashMap::new();
         for b in builtin_notebooks() {
             by_id.insert(b.id.clone(), (b, true));
@@ -1637,7 +1930,13 @@ impl ScriptManager {
             })
             .collect();
         rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-        let kernels: Vec<String> = st.kernels.keys().cloned().collect();
+        let mut kernels: Vec<String> = st
+            .kernels
+            .iter()
+            .filter(|(_, e)| is_admin || e.owner_id == principal_id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        kernels.sort();
         (rows, kernels)
     }
 }
@@ -1660,5 +1959,32 @@ mod tests {
         let back = workflow_to_script(&wf);
         assert!(back.contains("@tokenize"));
         assert!(back.contains("emit("));
+    }
+
+    #[test]
+    fn parser_depth_limit_and_template_scanner_work() {
+        let deep = "(".repeat(80) + "1" + &")".repeat(80);
+        assert!(validate_source(&deep).is_err());
+
+        assert!(scan_template_expr_end(" {a: 1}.a } rest") == Some(10));
+        assert!(scan_template_expr_end(" \"}\" } rest") == Some(5));
+        assert!(scan_template_expr_end(" \"unclosed") .is_none());
+
+        assert!(validate_notebook_id("../etc/passwd").is_err());
+        assert!(validate_notebook_id("nb-valid_1").is_ok());
+    }
+
+    #[test]
+    fn workflow_to_script_preserves_nested_args_and_multi_edge_outputs() {
+        let cluster = crate::workflow::builtin_workflows()
+            .into_iter()
+            .find(|g| g.id == "tpl-cluster-fanout")
+            .unwrap();
+        let code = workflow_to_script(&cluster);
+        assert!(code.contains("model: in_cfg.model"));
+        assert!(code.contains("prompt: in_cfg.prompt"));
+        assert!(code.contains("ranked: rank"));
+        assert!(code.contains("aggregate: mesh.aggregate"));
+        assert!(validate_source(&code).is_ok(), "generated script should parse cleanly:\n{code}");
     }
 }

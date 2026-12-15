@@ -116,6 +116,12 @@ impl Conn {
             }
         }
         let msg: Value = serde_json::from_str(resp_line.trim()).with_context(|| format!("invalid JSON-RPC response from sidecar for `{method}`"))?;
+        if msg.get("id").and_then(Value::as_u64) != Some(id) {
+            bail!(
+                "sidecar JSON-RPC id mismatch for `{method}`: expected {id}, got {:?}",
+                msg.get("id")
+            );
+        }
         if let Some(err) = msg.get("error") {
             let emsg = err.get("message").and_then(Value::as_str).unwrap_or("sidecar RPC error");
             bail!("sidecar `{method}` error: {emsg}");
@@ -134,7 +140,7 @@ struct SidecarClient {
 impl SidecarClient {
     fn rpc(&self, method: &str, params: Value) -> Result<Value> {
         let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.conn.lock().unwrap().call(req_id, method, params)
+        self.conn.lock().unwrap_or_else(|p| p.into_inner()).call(req_id, method, params)
     }
 }
 
@@ -236,7 +242,7 @@ impl InferenceProvider for SidecarProvider {
     }
 
     fn load(&self, model_id: &str) -> Result<Arc<dyn ProviderModel>> {
-        let discovered = self.discover().unwrap_or_default();
+        let discovered = self.discover()?;
         let desc = discovered.into_iter().find(|m| m.id == model_id).unwrap_or(ModelDescriptor {
             id: model_id.to_string(),
             provider_id: self.client.id.clone(),
