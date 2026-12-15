@@ -117,6 +117,7 @@ struct Inner {
     stopping: AtomicBool,
     /// Set by `POST /api/quit`: the stop was asked for by the page.
     quit: AtomicBool,
+    listener_closed: (Mutex<bool>, Condvar),
     ended: (Mutex<bool>, Condvar),
     conns: Mutex<HashMap<u64, TcpStream>>,
     next_conn: AtomicU64,
@@ -214,6 +215,7 @@ fn start_on(ctx: Arc<Ctx>, options: Options, owns_ctx: bool) -> Result<Server> {
         grace: options.client_grace,
         stopping: AtomicBool::new(false),
         quit: AtomicBool::new(false),
+        listener_closed: (Mutex::new(false), Condvar::new()),
         ended: (Mutex::new(false), Condvar::new()),
         conns: Mutex::new(HashMap::new()),
         next_conn: AtomicU64::new(1),
@@ -381,9 +383,12 @@ impl Inner {
                 self.conns.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
             }
         }
-        // (the listener closes here; `stop` says when the server has ended, after the
-        // answers that were being written have gone out)
+        // (the listener closes here; `stop` waits for this before marking the server ended,
+        // so `server.wait_for` never observes an open listening socket on a busy runner)
         drop(listener);
+        let (lock, cv) = &self.listener_closed;
+        *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        cv.notify_all();
     }
 
     /// A connection over the limit: 503, written so that it arrives, on a thread of its
@@ -496,6 +501,21 @@ impl Inner {
         }
         for (_, s) in self.conns.lock().unwrap_or_else(|p| p.into_inner()).drain() {
             let _ = s.shutdown(Shutdown::Both);
+        }
+        // ensure the accept thread has dropped the listening socket before notifying `ended`
+        let (l_lock, l_cv) = &self.listener_closed;
+        let l_t0 = Instant::now();
+        loop {
+            let guard = l_lock.lock().unwrap_or_else(|p| p.into_inner());
+            if *guard || l_t0.elapsed() >= STOP_PATIENCE {
+                break;
+            }
+            let (guard, _) = l_cv.wait_timeout(guard, Duration::from_millis(25)).unwrap_or_else(|p| p.into_inner());
+            if *guard {
+                break;
+            }
+            drop(guard);
+            let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(100));
         }
         // only now has it ended: whoever waits for that (the process, about to exit) must
         // not overtake an answer
