@@ -1,5 +1,5 @@
 // Global Cmd+K / Ctrl+K Command Palette (available in both Studio and Classic layouts).
-// Fuzzy-searches views, all 128 Lab operations, loaded models (with precision capability badges),
+// Fuzzy-searches views, registered Lab operations, loaded models (with precision capability badges),
 // 3D Observatory modes, layout switching, and all 18 themes.
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -337,7 +337,7 @@ export function CommandPalette() {
         >
           <Dialog.Title className="sr-only">Command Palette</Dialog.Title>
           <Dialog.Description className="sr-only">
-            Search views, models, 128 Lab operations, 3D Observatory modes, layouts, and themes.
+            Search views, models, {describe?.ops.length ? `${describe.ops.length} ` : ""}Lab operations, 3D Observatory modes, layouts, and themes.
           </Dialog.Description>
           <div className="cmdk-search">
             <Search size={15} className="cmdk-search-icon" aria-hidden="true" />
@@ -345,7 +345,7 @@ export function CommandPalette() {
               ref={inputRef}
               type="text"
               className="cmdk-input"
-              placeholder="Jump to view, model, 128 Lab ops, 3D mode, layout, or theme…"
+              placeholder={`Jump to view, model, ${describe?.ops.length ? `${describe.ops.length} ` : ""}Lab ops, 3D mode, layout, or theme…`}
               aria-label="Command search"
               value={query}
               onChange={(e) => {

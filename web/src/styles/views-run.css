@@ -5,7 +5,7 @@
 /* ----------------------------------------------------------------------------- playground */
 
 .detail-pane { max-height: 46%; }
-.title .meta { display: inline-flex; gap: var(--s3); min-width: 0; align-items: baseline; }
+.title .meta { display: flex; flex: 1 1 0; gap: var(--s3); min-width: 0; align-items: baseline; overflow: hidden; }
 .title .variant { white-space: nowrap; flex: none; }
 .statsrow .warn { color: var(--warn); }
 .statsrow .warn b { color: var(--warn); }
@@ -89,7 +89,9 @@
 .turn { margin-bottom: var(--s3); }
 /* the speaker hangs at the left and what was said wraps under itself */
 .said-row { display: grid; grid-template-columns: 7ch minmax(0, 1fr); font-family: var(--mono); font-size: var(--t-read); line-height: 1.6; }
+.said-wrap { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .said { white-space: pre-wrap; overflow-wrap: anywhere; }
+.said-wrap .mood,
 .said .special { color: var(--faint); }
 .said .cursor { display: inline-block; width: 0.55em; height: 1.05em; vertical-align: -0.15em; background: var(--busy); animation: lamp 0.8s steps(2, jump-none) infinite; }
 .under { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s3); margin-left: 7ch; min-height: 20px; font-size: var(--t-small); color: var(--muted); }

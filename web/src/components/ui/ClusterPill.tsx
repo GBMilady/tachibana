@@ -12,12 +12,52 @@ import { QKEY } from "../../bus/query";
 import { OP } from "../../gen/ids";
 import { status, useStore } from "../../store/store";
 
-interface PeerSummary {
+export interface ClusterNode {
   id: string;
   name: string;
+  url: string;
   is_local: boolean;
+  tags: string[];
   status: string;
   latency_ms?: number | null;
+  models: string[];
+  loaded_models: string[];
+  total_bytes?: number | null;
+  available_bytes?: number | null;
+  cores?: number | null;
+  version?: string | null;
+  error?: string | null;
+}
+
+export interface ClusterReply {
+  count: number;
+  online: number;
+  aggregate: { total_bytes: number; available_bytes: number; cores: number };
+  nodes: ClusterNode[];
+}
+
+export const EMPTY_CLUSTER_REPLY: ClusterReply = {
+  count: 0,
+  online: 0,
+  aggregate: { total_bytes: 0, available_bytes: 0, cores: 0 },
+  nodes: [],
+};
+
+export function normalizeClusterReply(raw: unknown): ClusterReply {
+  if (!raw || typeof raw !== "object") return EMPTY_CLUSTER_REPLY;
+  const r = raw as Partial<ClusterReply>;
+  const nodes = Array.isArray(r.nodes) ? r.nodes : [];
+  const agg = r.aggregate;
+  return {
+    count: typeof r.count === "number" ? r.count : nodes.length,
+    online: typeof r.online === "number" ? r.online : nodes.filter((n) => n.status === "online").length,
+    aggregate: {
+      total_bytes: typeof agg?.total_bytes === "number" ? agg.total_bytes : 0,
+      available_bytes: typeof agg?.available_bytes === "number" ? agg.available_bytes : 0,
+      cores: typeof agg?.cores === "number" ? agg.cores : 0,
+    },
+    nodes,
+  };
 }
 
 export function ClusterPill() {
@@ -26,19 +66,19 @@ export function ClusterPill() {
 
   const nodesQ = useQuery({
     queryKey: QKEY.clusterNodes,
-    queryFn: async () => {
+    queryFn: async (): Promise<ClusterReply> => {
       try {
-        const res = (await call(OP.cluster_nodes, { refresh: false }, { node: "local" })) as { nodes?: PeerSummary[] };
-        return res.nodes ?? [];
+        const res = await call(OP.cluster_nodes, { refresh: false }, { node: "local" });
+        return normalizeClusterReply(res);
       } catch {
-        return [] as PeerSummary[];
+        return EMPTY_CLUSTER_REPLY;
       }
     },
     staleTime: 30_000,
     retry: false,
   });
 
-  const peers = (nodesQ.data ?? []).filter((n) => !n.is_local);
+  const peers = (nodesQ.data?.nodes ?? []).filter((n) => !n.is_local);
   const label = current === "" ? "local" : current;
 
   const pick = (target: string, note: string) => {

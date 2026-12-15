@@ -96,7 +96,7 @@
             {
               "ce": 6.458,
               "id": "wired",
-              "ppl": 637.8023,
+              "ppl": 637.8022,
               "tokens_scored": 32,
               "windows": 1
             },
@@ -110,7 +110,7 @@
             {
               "ce": 7.2167,
               "id": "navi_chat",
-              "ppl": 1361.9335,
+              "ppl": 1361.9336,
               "tokens_scored": 22,
               "windows": 1
             }
@@ -205,7 +205,7 @@
           "model_id": "tiny-dense",
           "n64_tps": 30.0,
           "params": 180803,
-          "ppl": 795.7855,
+          "ppl": 795.7856,
           "prompts": [
             {
               "ce": 6.4302,
@@ -224,7 +224,7 @@
             {
               "ce": 7.2844,
               "id": "navi_chat",
-              "ppl": 1457.4225,
+              "ppl": 1457.4227,
               "tokens_scored": 22,
               "windows": 1
             }
@@ -357,7 +357,7 @@
               {
                 "ce": 6.458,
                 "id": "wired",
-                "ppl": 637.8023,
+                "ppl": 637.8022,
                 "tokens_scored": 32,
                 "windows": 1
               },
@@ -371,7 +371,7 @@
               {
                 "ce": 7.2167,
                 "id": "navi_chat",
-                "ppl": 1361.9335,
+                "ppl": 1361.9336,
                 "tokens_scored": 22,
                 "windows": 1
               }
@@ -402,7 +402,7 @@
             "model_id": "tiny-dense",
             "n64_tps": 30.0,
             "params": 180803,
-            "ppl": 795.7855,
+            "ppl": 795.7856,
             "prompts": [
               {
                 "ce": 6.4302,
@@ -421,7 +421,7 @@
               {
                 "ce": 7.2844,
                 "id": "navi_chat",
-                "ppl": 1457.4225,
+                "ppl": 1457.4227,
                 "tokens_scored": 22,
                 "windows": 1
               }
@@ -536,7 +536,7 @@
               {
                 "ce": 6.458,
                 "id": "wired",
-                "ppl": 637.8023,
+                "ppl": 637.8022,
                 "tokens_scored": 32,
                 "windows": 1
               },
@@ -550,7 +550,7 @@
               {
                 "ce": 7.2167,
                 "id": "navi_chat",
-                "ppl": 1361.9335,
+                "ppl": 1361.9336,
                 "tokens_scored": 22,
                 "windows": 1
               }
@@ -581,7 +581,7 @@
             "model_id": "tiny-dense",
             "n64_tps": 30.0,
             "params": 180803,
-            "ppl": 795.7855,
+            "ppl": 795.7856,
             "prompts": [
               {
                 "ce": 6.4302,
@@ -600,7 +600,7 @@
               {
                 "ce": 7.2844,
                 "id": "navi_chat",
-                "ppl": 1457.4225,
+                "ppl": 1457.4227,
                 "tokens_scored": 22,
                 "windows": 1
               }
@@ -827,7 +827,7 @@
               },
               {
                 "role": "text",
-                "text": "[{\"ce\":6.458028390192353,\"id\":\"wired\",\"ppl\":637.8023188003522,\"tokens_scored\":32,\"windows\":1},{\"ce\":6.52527184768889,\"id\":\"memory\",\"ppl\":682.1651934778656,\"tokens_scored\":27,\"windows\":1},{\"ce\":7.216660625513095,\"id\":\"navi_chat\",\"ppl\":1361.9334526763578,\"tokens_scored\":22,\"windows\":1}]"
+                "text": "[{\"ce\":6.4580282328815715,\"id\":\"wired\",\"ppl\":637.802218467179,\"tokens_scored\":32,\"windows\":1},{\"ce\":6.52527191909499,\"id\":\"memory\",\"ppl\":682.1652421886238,\"tokens_scored\":27,\"windows\":1},{\"ce\":7.216660754204536,\"id\":\"navi_chat\",\"ppl\":1361.9336279455483,\"tokens_scored\":22,\"windows\":1}]"
               }
             ],
             [
@@ -849,7 +849,7 @@
               },
               {
                 "role": "text",
-                "text": "[{\"ce\":6.430236148223617,\"id\":\"wired\",\"ppl\":620.3204182825363,\"tokens_scored\":32,\"windows\":1},{\"ce\":6.481511386144446,\"id\":\"memory\",\"ppl\":652.9570711459681,\"tokens_scored\":27,\"windows\":1},{\"ce\":7.284424731829412,\"id\":\"navi_chat\",\"ppl\":1457.42248289039,\"tokens_scored\":22,\"windows\":1}]"
+                "text": "[{\"ce\":6.430236192857469,\"id\":\"wired\",\"ppl\":620.3204459698267,\"tokens_scored\":32,\"windows\":1},{\"ce\":6.481511424185328,\"id\":\"memory\",\"ppl\":652.9570959850313,\"tokens_scored\":27,\"windows\":1},{\"ce\":7.284424858300358,\"id\":\"navi_chat\",\"ppl\":1457.4226672120028,\"tokens_scored\":22,\"windows\":1}]"
               }
             ],
             [
@@ -906,7 +906,7 @@
             null,
             null,
             180803,
-            795.7855,
+            795.7856,
             0.5,
             50.725,
             null,
@@ -954,7 +954,7 @@
             null,
             null,
             "180803",
-            "795.7855",
+            "795.7856",
             "0.5000",
             "50.7250",
             null,

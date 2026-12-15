@@ -67,7 +67,7 @@ describe("Studio workbench shell, layout switcher & Cmd+K palette", () => {
     expect(document.querySelector(".app-studio")).toBeTruthy();
   });
 
-  it("opens Cmd+K Command Palette, fuzzy-searches 128 Lab ops, and jumps straight to the op", async () => {
+  it("opens Cmd+K Command Palette, fuzzy-searches Lab ops, and jumps straight to the op", async () => {
     const user = userEvent.setup();
     render(<App />);
     await screen.findByRole("tablist");

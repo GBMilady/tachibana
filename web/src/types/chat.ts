@@ -131,7 +131,7 @@ export interface Panel {
   /** The turns the latest prompt held (places in `transcript`). */
   window: number[];
   flags: { turn: number; label: string }[];
-  /** A reply that "Send as Lain" replaced and that can still be recorded as a pair. */
+  /** A reply that "Send as assistant" replaced and that can still be recorded as a pair. */
   replaced?: { turn: number };
   /** The reply in flight: its call (what Stop cancels), its priming, what is queued. */
   reply?: { turn: number; seed: number; call_id: string; pace: boolean; prime?: { done: number; total: number; reused: number } | null; queued: number; mac_tps?: number };

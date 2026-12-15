@@ -12,10 +12,12 @@ import type { ChatMirror } from "../../store/chat";
 
 function Reply({ text, mood, raw, streaming }: { text: string; mood: string; raw: boolean; streaming: boolean }) {
   return (
-    <span className="said">
-      {!raw && mood ? <span className="special">[{mood}] </span> : null}
-      {text}
-      {streaming ? <span className="cursor" /> : null}
+    <span className="said-wrap">
+      {!raw && mood ? <span className="mood">[{mood}] </span> : null}
+      <span className="said">
+        {text}
+        {streaming ? <span className="cursor" /> : null}
+      </span>
     </span>
   );
 }

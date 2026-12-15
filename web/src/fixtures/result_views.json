@@ -855,7 +855,7 @@
             0.0079,
             0.0649,
             0.0056,
-            -0.0511,
+            -0.051,
             0.1906,
             0.0174,
             0.2337,
@@ -997,8 +997,8 @@
           0.0,
           0.0,
           0.0,
-          0.0,
-          0.0,
+          -0.0,
+          -0.0,
           -0.0,
           -0.0,
           -0.0,
@@ -3706,7 +3706,7 @@
             {
               "entropy": 2.1392,
               "kl_to_final": 2.3739,
-              "target_logprob": -7.5274,
+              "target_logprob": -7.5273,
               "target_rank": 167,
               "top": [
                 {
@@ -5915,12 +5915,12 @@
             },
             {
               "detail": [
-                "KL to the final layer 2.3739   entropy 2.1392   target logprob -7.5274  rank 167",
+                "KL to the final layer 2.3739   entropy 2.1392   target logprob -7.5273  rank 167",
                 "ly -0.31   ; -5.01   ights -5.46"
               ],
-              "num": "-7.5274",
+              "num": "-7.5273",
               "text": "ly",
-              "v": -7.5274
+              "v": -7.5273
             },
             {
               "detail": [

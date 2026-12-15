@@ -5,8 +5,9 @@
 import { perform } from "../actions/effects";
 import { platform, shownKeys } from "../actions/keys";
 import { link } from "../bus/client";
-import { LOCAL, PANE } from "../gen/ids";
+import { LOCAL, PANE, VIEW } from "../gen/ids";
 import type { PaneId } from "../gen/ids";
+import { lab } from "../store/lab";
 import { ui, useStore } from "../store/store";
 import { hintsFor, viewDef } from "../store/tables";
 import type { Action } from "../types/common";
@@ -24,13 +25,33 @@ export function StatusLine({ sources }: { sources: Sources }) {
   const kind = useStore(ui, (u) => u.messageKind);
   const focused = useStore(ui, (u) => u.pane);
   const webTab = useStore(ui, activeWebTabOf);
+  const labMode = useStore(lab, (s) => s.mode);
   const menu = useStore(ui, (u) => u.menu !== null);
   const keys = useStore(ui, (u) => u.dialog !== null && "builtin" in u.dialog && u.dialog.builtin === "keys");
   const online = useStore(link);
   const def = viewDef(sources.describe, sources.view);
   const pane: PaneId | undefined = menu ? PANE.menubar : keys ? PANE.keyref : (focused ?? def.panes[0]?.id);
   const hints = pane ? hintsFor(sources.describe, sources.view, pane) : [];
-  const webHints = webTab ? hintsForWebView(webTab) : null;
+  const labSubHints: [string, string][] | null =
+    !webTab && !menu && !keys && sources.view === VIEW.lab && labMode !== "form"
+      ? labMode === "compositor"
+        ? [
+            ["Click", "inspect node"],
+            ["Del", "remove"],
+            ["F1", "menus"],
+          ]
+        : labMode === "notebook"
+          ? [
+              ["Shift+Enter", "run cell"],
+              ["@", "insert op"],
+              ["F1", "menus"],
+            ]
+          : [
+              ["Enter", "edit/trigger"],
+              ["F1", "menus"],
+            ]
+      : null;
+  const webHints = webTab ? hintsForWebView(webTab) : labSubHints;
   const on = platform();
   const shown = online.online ? { text: message, kind } : { text: online.reason, kind: "error" as const };
   return (

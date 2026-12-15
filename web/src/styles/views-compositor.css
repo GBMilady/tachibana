@@ -9,6 +9,8 @@
   min-width: 0;
   min-height: 0;
   grid-column: 1 / -1;
+  grid-row: 1 / -1;
+  overflow: hidden;
 }
 
 .lab-modebar {
@@ -58,7 +60,8 @@
 
 .lab-classic-grid {
   display: grid;
-  grid-template-columns: var(--pick) minmax(0, 1fr) minmax(0, 1.1fr);
+  grid-template-columns: 280px minmax(260px, 5fr) minmax(0, 6fr);
+  position: relative;
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -70,17 +73,53 @@
   }
 }
 
-@media (max-width: 820px) {
+@media (max-width: 899px) {
   .lab-classic-grid {
-    grid-template-columns: 185px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
   }
-  .lab-classic-grid > :nth-child(3) {
-    grid-column: 1 / -1;
+  .lab-classic-grid > .lab-ops {
+    display: flex;
+    position: absolute;
+    z-index: 5;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(320px, 86%);
+    background: var(--surface);
+    border-right: 1px solid var(--float-edge);
+    box-shadow: var(--float-shadow);
+  }
+  .lab-classic-grid > .lab-ops:not(:focus-within) {
+    opacity: 0;
+    pointer-events: none;
+    box-shadow: none;
+  }
+  .lab-classic-grid > .lab-ops + .col {
     border-left: 0;
-    border-top: 1px solid var(--rule);
-    max-height: 36vh;
   }
   .lab-modebar .plat-sub {
+    display: none;
+  }
+}
+
+@media (max-width: 699px) {
+  .lab-classic-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .lab-classic-grid > .lab-result {
+    border-left: 0;
+    border-top: 1px solid var(--rule);
+  }
+  .lab-args .pane > .title {
+    height: auto;
+    min-height: 28px;
+    line-height: 22px;
+    padding-block: 3px;
+    flex-wrap: wrap;
+    gap: 2px var(--s2);
+  }
+  .lab-args .pane > .title .meta .cut {
     display: none;
   }
 }
@@ -211,6 +250,7 @@
   border-bottom: 1px solid var(--rule);
   background: var(--raised);
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .comp-toolbar .plat-select,
@@ -220,14 +260,30 @@
   height: var(--ctl-h-sm);
   padding: 0 9px;
   margin: 0;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.comp-toolbar .plat-select,
+.comp-toolbar .plat-input {
+  flex: 0 1 auto;
 }
 
 .comp-shell .doc-tabbar {
   padding-right: 92px;
 }
 
+@media (max-width: 699px) {
+  .comp-shell .comp-toolbar,
+  .comp-shell .doc-tabbar {
+    padding-right: var(--s3);
+  }
+}
+
 .comp-name-input {
   width: 190px;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .comp-zoom-grp {
@@ -599,9 +655,9 @@
 @media (max-width: 860px) {
   .nb-shell {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) 210px;
+    grid-template-rows: minmax(0, 1fr) minmax(120px, 170px);
   }
-  .nb-side {
+  .nb-vars {
     border-left: 0;
     border-top: 1px solid var(--rule);
   }
@@ -611,11 +667,13 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
 }
 
 .nb-cells {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: var(--s3);
   display: flex;
@@ -629,6 +687,7 @@
   border-radius: 5px;
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
 }
 
 .nb-cell.active {
@@ -641,8 +700,10 @@
 
 .nb-cell-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 4px;
   min-height: 32px;
   padding: 4px 8px;
   border-bottom: 1px solid var(--rule);

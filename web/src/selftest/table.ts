@@ -94,7 +94,7 @@ export const tableSteps: SelftestStep[] = [
   {
     name: "lab: a sync op runs from its form and its result is shown as its view",
     run: async () => {
-      await runInLab(OP.tokenize, { text: "The Wired is <b>not</b> markup" });
+      await runInLab(OP.tokenize, { text: "Signal processing is <b>not</b> markup" });
       await until(() => lab.get().shown?.view.op === OP.tokenize && lab.get().calls.length === 0, "the result of tokenize");
       check(text('[aria-label="Parts of the result"]').startsWith("summaryjson"), "the result has its summary and its JSON");
       check(document.querySelector(`[data-pane="${PANE.result}"] b`) === null, "markup in an argument stays text in the result");

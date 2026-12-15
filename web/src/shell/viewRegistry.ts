@@ -77,7 +77,7 @@ const BUILTIN_VIEWS: WorkbenchViewEntry[] = [
     group: "research",
     kind: "core",
     tipTitle: "Lab",
-    tipBody: "129 typed operations, React Flow DAG compositor, CodeMirror 6 notebook and timers (5).",
+    tipBody: "Typed operations, React Flow DAG compositor, CodeMirror 6 notebook and timers (5).",
     defaultInfo: "",
   },
   {

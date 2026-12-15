@@ -349,7 +349,9 @@ export function StudioShell({
             <div className="rail-auth">
               {!railCollapsed ? (
                 <span className="rail-auth-id cut" title={`${auth.principal.name} (${auth.principal.role})`}>
-                  {auth.principal.name} · {auth.principal.role}
+                  {auth.principal.role && auth.principal.role !== auth.principal.name
+                    ? `${auth.principal.name} · ${auth.principal.role}`
+                    : auth.principal.name}
                 </span>
               ) : null}
               <button type="button" className="rail-signout" title="Sign out" aria-label="Sign out" onClick={() => void signOut()}>

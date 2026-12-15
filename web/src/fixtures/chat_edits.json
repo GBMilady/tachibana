@@ -1215,7 +1215,7 @@
         "entropy": 5.7723,
         "id": 328,
         "index": 5,
-        "logprob": -4.0828,
+        "logprob": -4.0827,
         "piece": "ot",
         "rank": 3,
         "special": false
@@ -1307,7 +1307,7 @@
         "entropy": 5.7642,
         "id": 220,
         "index": 9,
-        "logprob": -3.9526,
+        "logprob": -3.9527,
         "piece": "�",
         "rank": 0,
         "special": false

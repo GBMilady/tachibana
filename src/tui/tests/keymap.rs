@@ -305,7 +305,7 @@ fn mouse_menu_opens_by_click_and_key_and_runs_entries() {
     key(&mut a, KeyCode::F(1));
     assert_eq!(a.menu_open, Some(OWN_MENU));
     let labels: Vec<String> = a.menu_entries(OWN_MENU).into_iter().map(|i| i.label).collect();
-    assert_eq!(labels, ["Send", "Send as Lain (scripted reply)", "Regenerate the last reply", "Undo the last turn", "Token palette", "State panel", "New conversation"]);
+    assert_eq!(labels, ["Send", "Send as assistant (scripted reply)", "Regenerate the last reply", "Undo the last turn", "Token palette", "State panel", "New conversation"]);
     key(&mut a, KeyCode::Esc);
     choose(&mut a, OWN_MENU, "chat.palette");
     assert_eq!(a.focus, Focus::Palette);
@@ -974,7 +974,7 @@ fn hints_rank_the_keys_of_the_pane_and_always_end_with_the_menus_and_explain() {
     assert_eq!(a.focus, Focus::Output, "the arena opens on its panes");
     assert_eq!(texts(&a)[..5], ["Enter run all", "← → slot", "+ - add, remove", "Z zoom", "F5 pick winner"]);
     a.switch_view(View::Chat);
-    assert_eq!(texts(&a)[..5], ["Enter send", "Ctrl-R regenerate", "Ctrl-Z undo", "Ctrl-T tokens", "Ctrl-Y send as Lain"]);
+    assert_eq!(texts(&a)[..5], ["Enter send", "Ctrl-R regenerate", "Ctrl-Z undo", "Ctrl-T tokens", "Ctrl-Y send as assistant"]);
     a.switch_view(View::Eval);
     assert_eq!(texts(&a)[..6], ["Enter run", "↑↓ row", "o sort", "f add file", "Space model actions", "Tab next pane"]);
     a.switch_view(View::Lab);

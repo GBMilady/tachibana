@@ -1,5 +1,5 @@
 // CodeEditor: lazy-loads CodeMirror 6 (`CodeMirrorEditor`, code-split into the `codemirror`
-// chunk with per-request CSP style nonces and live 128-op `@op` autocomplete) while keeping a
+// chunk with per-request CSP style nonces and live `@op` autocomplete) while keeping a
 // zero-latency pure-React fallback inside `<Suspense>` during chunk load.
 
 import { lazy, Suspense, useMemo, useRef } from "react";

@@ -2,7 +2,7 @@
 // - Per-request CSP style nonce via `EditorView.cspNonce.of(cspNonce())` (zero unsafe-inline scripts)
 // - Full 18-theme CSS-variable styling (`var(--*)` / `color-mix(...)`, zero raw colors)
 // - Custom TachibanaScript StreamLanguage tokenizer (`@op`, keywords, builtins, comments, strings, numbers)
-// - Live `@op` autocomplete backed by the 128-op registry (`tables.get()?.ops`)
+// - Live `@op` autocomplete backed by the typed operation registry (`tables.get()?.ops`)
 // - Shift+Enter / Cmd+Enter execution keymap, Tab indentation, bracket matching, code folding, Mod+F search
 
 import { useEffect, useRef } from "react";
@@ -19,6 +19,7 @@ import { dropCursor, drawSelection, EditorView, highlightActiveLine, highlightAc
 import { tags } from "@lezer/highlight";
 import { cspNonce } from "../../bus/csp";
 import { vars } from "../../controls/vars";
+import { useStore } from "../../store/store";
 import { tables } from "../../store/tables";
 import type { CodeEditorProps, CodeLanguage } from "./CodeEditor";
 
@@ -91,7 +92,7 @@ const tachibanaStreamParser: StreamParser<null> = {
 
     // @op_name invocation
     if (stream.match(/^@[A-Za-z_][A-Za-z0-9_]*/)) {
-      return "special";
+      return "variableName.special";
     }
 
     // Numbers
@@ -120,7 +121,7 @@ const tachibanaStreamParser: StreamParser<null> = {
 
 export const tachibanaScriptLanguage = StreamLanguage.define(tachibanaStreamParser);
 
-/** Live autocomplete source for all 128 Tachibana `@ops` + TachibanaScript built-ins. */
+/** Live autocomplete source for Tachibana `@ops` + TachibanaScript built-ins. */
 export function tachibanaCompletions(context: CompletionContext): CompletionResult | null {
   // Match `@op_prefix` first (highest priority, auto-triggers immediately after `@`)
   const opMatch = context.matchBefore(/@[A-Za-z0-9_]*/);
@@ -423,6 +424,7 @@ export default function CodeMirrorEditor({
   }, [ariaLabel]);
 
   const rowCount = Math.max(minRows, value.split("\n").length);
+  const opCount = useStore(tables)?.ops.length ?? 0;
 
   return (
     <div
@@ -434,7 +436,7 @@ export default function CodeMirrorEditor({
       <div ref={hostRef} className="codeed-cm-host" />
       {onRunShortcut ? (
         <span className="codeed-hint" aria-hidden="true">
-          {language === "tachibanascript" ? "@ for 128 ops · " : ""}Shift+Enter to run
+          {language === "tachibanascript" ? (opCount > 0 ? `@ for ${opCount} ops · ` : "@ for ops · ") : ""}Shift+Enter to run
         </span>
       ) : null}
     </div>

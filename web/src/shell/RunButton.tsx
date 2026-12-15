@@ -4,7 +4,8 @@
 
 import { runStop } from "../actions/effects";
 import { tip } from "../controls/tip";
-import { ACTION } from "../gen/ids";
+import { ACTION, VIEW } from "../gen/ids";
+import { lab, labSubmodeRunner } from "../store/lab";
 import { ui, useStore, viewModules, webTabRunner } from "../store/store";
 import { viewDef } from "../store/tables";
 import type { Sources } from "./readout";
@@ -13,6 +14,8 @@ import { activeWebTabOf } from "./viewRegistry";
 export function RunButton({ sources }: { sources: Sources }) {
   const webTab = useStore(ui, activeWebTabOf);
   const wtRunner = useStore(webTabRunner);
+  const labMode = useStore(lab, (s) => s.mode);
+  const labSub = useStore(labSubmodeRunner, (r) => r[labMode]);
   const module = useStore(viewModules, (m) => m[sources.view]);
   const def = viewDef(sources.describe, sources.view);
 
@@ -40,13 +43,23 @@ export function RunButton({ sources }: { sources: Sources }) {
   }
 
   const { running, canRun, two } = sources.shell;
+  const subLab = sources.view === VIEW.lab && labMode !== "form";
   const able = running ? !!module?.stop : !!module?.run && canRun;
+  const label = subLab
+    ? running
+      ? (labSub?.stopLabel ?? def.stop_label)
+      : (labSub?.runLabel ?? "Run")
+    : running
+      ? def.stop_label
+      : two && def.run_label_two
+        ? def.run_label_two
+        : def.run_label;
   return (
     <button type="button" className="primary" disabled={!able} data-tip={tip.action(ACTION.run)} onClick={runStop}>
       <span className="glyph" aria-hidden="true">
         {running ? "■" : "▸"}
       </span>
-      {running ? def.stop_label : two && def.run_label_two ? def.run_label_two : def.run_label}
+      {label}
     </button>
   );
 }

@@ -1,4 +1,4 @@
-// Left Node Palette sidebar for the Lab Visual DAG Compositor (flow control nodes + 128 ops).
+// Left Node Palette sidebar for the Lab Visual DAG Compositor (flow control nodes + typed ops).
 
 import { useMemo, useState } from "react";
 import type { NodeDescriptor } from "../catalog";

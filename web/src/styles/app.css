@@ -92,7 +92,7 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 .app {
   height: 100%;
   display: grid;
-  grid-template-rows: var(--bar-h) auto minmax(0, 1fr) var(--bar-h) 26px;
+  grid-template-rows: var(--bar-h) auto minmax(0, 1fr) var(--bar-h) minmax(26px, auto);
 }
 
 /* menu bar: lamp, wordmark, the menus, then the one filled control, then its live readout */
@@ -101,8 +101,11 @@ kbd { font-size: var(--t-key); color: var(--faint); }
   padding: 0 var(--s3) 0 var(--s2);
   background: var(--raised);
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
+.menubar::-webkit-scrollbar { display: none; }
 .lamp { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); margin: 0 var(--s2) 0 var(--s1); flex: none; }
 .lamp[data-on="true"] { background: var(--busy); animation: lamp 1s steps(2, jump-none) infinite; }
 @keyframes lamp { 50% { opacity: 0.35; } }
@@ -212,7 +215,8 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 /* status: the message at the left, the keys of the focused pane at the right */
 .status {
   display: flex; align-items: center; gap: var(--s4);
-  padding: 0 var(--s3);
+  padding: 2px var(--s3);
+  min-height: 26px;
   background: var(--raised);
   font-size: var(--t-small);
   min-width: 0; white-space: nowrap;
@@ -220,8 +224,8 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 .status .message { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; color: var(--text); }
 .status .message[data-kind="warn"] { color: var(--warn); font-weight: 600; }
 .status .message[data-kind="error"] { color: var(--error); font-weight: 600; }
-/* the message is read first: where both do not fit, the keys give way */
-.hints { display: flex; gap: var(--s4); flex: 0 1000 auto; margin-left: auto; min-width: 0; overflow: hidden; }
+/* the message is read first: whole-word hint items wrap cleanly when medium width is tight */
+.hints { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px var(--s4); flex: 0 1 auto; margin-left: auto; min-width: 0; }
 .hint { flex: none; }
 .hint { color: var(--muted); }
 .hint kbd { color: var(--text); margin-right: 5px; font-size: var(--t-key); }
@@ -250,7 +254,12 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 .title .name, .ruled .name { font-weight: 600; }
 .pane:focus .name, .pane:focus-within > .title .name, .pane:focus-within > .ruled .name { color: var(--focus); }
 .title .meta, .ruled .meta { color: var(--muted); }
-.title .actions { margin-left: auto; display: flex; gap: var(--s1); }
+.title .meta {
+  display: flex; align-items: baseline; gap: var(--s3);
+  flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.title .meta > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title .actions { margin-left: auto; display: flex; gap: var(--s1); flex: none; }
 
 /* a rule with a title on it: for a section that stands below another */
 .ruled {
@@ -466,6 +475,14 @@ kbd { font-size: var(--t-key); color: var(--faint); }
   .btn.when-fold { display: inline-flex; }
   .body > .col.pick { display: none; }
   .body > .col.pick[data-open="true"] { display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: min(320px, 86%); background: var(--surface); border-right: 1px solid var(--float-edge); box-shadow: var(--float-shadow); }
+  .menubar { padding: 0 var(--s2); gap: var(--s1); }
+  .lamp { margin: 0 var(--s1); }
+  .wordmark { margin-right: var(--s1); letter-spacing: 0.04em; font-size: var(--t-small); }
+  .menu-name { padding: 0 6px; }
+  .menubar .primary { margin-left: var(--s1); padding: 0 10px 0 8px; }
+  .bar-util { padding: 0 6px; }
+  .hints { display: none; }
+  .status .message { flex: 1 1 auto; }
 }
 /* short windows give the tab info line back to the view, as the terminal does below 30 rows */
 @media (max-height: 560px) {

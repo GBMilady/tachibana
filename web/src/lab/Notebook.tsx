@@ -1,6 +1,6 @@
-// Stateful TachibanaScript Notebook reconciled with Lab's 128-op registry.
+// Stateful TachibanaScript Notebook reconciled with Lab's typed operation registry.
 // Supports Code & Markdown cells, persistent kernel scope, execution counts, rich table/JSON/
-// artifact output rendering, Run Cell / Run Above / Run Below / Run All, 128-op snippet drawer,
+// artifact output rendering, Run Cell / Run Above / Run Below / Run All, op snippet drawer,
 // bi-directional DAG compilation, and 1-click handoff to Lab Result, 3D Observatory, & Schedules.
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -10,6 +10,7 @@ import { call, cancel } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { CodeEditor } from "../components/ui/CodeEditor";
 import { OP } from "../gen/ids";
+import { setLabSubmodeRunner } from "../store/lab";
 import { status, useStore } from "../store/store";
 import { tables } from "../store/tables";
 import { loadNodeCatalog, snippetForDescriptor } from "./catalog";
@@ -173,6 +174,8 @@ export function Notebook({
   const [opQuery, setOpQuery] = useState("");
   const stopSliceRef = useRef(false);
   const activeCallIdRef = useRef<string | null>(null);
+  const runAllRef = useRef<() => void>(() => undefined);
+  const stopRunRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     void refreshLibrary();
@@ -294,6 +297,31 @@ export function Notebook({
     }
     setSliceProgress(null);
   }
+
+  runAllRef.current = () => void runSlice(doc.cells, true);
+  stopRunRef.current = stopNotebookRun;
+
+  useEffect(() => {
+    const codeCount = doc.cells.filter((c) => c.kind === "code").length;
+    const isRunning = runningCell !== null;
+    const readout = isRunning
+      ? sliceProgress
+        ? `cell ${sliceProgress.done}/${sliceProgress.total} · ${doc.name}`
+        : `running cell · ${doc.name}`
+      : `${codeCount} code cell${codeCount === 1 ? "" : "s"} · ${doc.name}`;
+    setLabSubmodeRunner("notebook", {
+      running: isRunning,
+      canRun: codeCount > 0,
+      readout,
+      info: isRunning ? "running script" : `${doc.cells.length} cells`,
+      runLabel: "Run all",
+      stopLabel: "Stop",
+      run: () => runAllRef.current(),
+      stop: () => stopRunRef.current(),
+    });
+  }, [runningCell, sliceProgress, doc.cells, doc.name]);
+
+  useEffect(() => () => setLabSubmodeRunner("notebook", null), []);
 
   async function resetKernel(): Promise<void> {
     try {
@@ -448,15 +476,17 @@ export function Notebook({
                         <button type="button" className="plat-btn primary" disabled={runningCell !== null} onClick={() => void runCell(cell)}>
                           {busy ? "…" : "▸ Run"}
                         </button>
-                        <button
-                          type="button"
-                          className="plat-btn"
-                          title="Run this cell and all cells below"
-                          disabled={runningCell !== null}
-                          onClick={() => void runSlice(doc.cells.slice(idx), false)}
-                        >
-                          ▾ Below
-                        </button>
+                        {idx < doc.cells.length - 1 ? (
+                          <button
+                            type="button"
+                            className="plat-btn"
+                            title="Run this cell and all cells below"
+                            disabled={runningCell !== null}
+                            onClick={() => void runSlice(doc.cells.slice(idx), false)}
+                          >
+                            ▾ Below
+                          </button>
+                        ) : null}
                       </>
                     ) : (
                       <button
@@ -548,7 +578,7 @@ export function Notebook({
         </div>
       </div>
 
-      {/* Right Sidebar: Kernel Scope | 128-Op Inserter | Language Reference */}
+      {/* Right Sidebar: Kernel Scope | Op Inserter | Language Reference */}
       <aside className="nb-vars">
         <div className="nb-side-tabs" role="group" aria-label="Notebook inspector">
           <button type="button" aria-pressed={sideTab === "scope"} className={`lab-mode-tab${sideTab === "scope" ? " active" : ""}`} onClick={() => setSideTab("scope")}>

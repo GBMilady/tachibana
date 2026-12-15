@@ -624,14 +624,14 @@
         "kind": "op",
         "op": "chat_edit"
       },
-      "help": "chat: Ctrl-Y sends the text as Lain's reply (scripted; runs the tag protocol)",
+      "help": "chat: Ctrl-Y sends the text as the assistant's reply (scripted; runs the tag protocol)",
       "here": false,
-      "hint": "send as Lain",
+      "hint": "send as assistant",
       "id": "chat.script",
       "keys": [
         "Ctrl-Y"
       ],
-      "label": "Send as Lain (scripted reply)",
+      "label": "Send as assistant (scripted reply)",
       "menu": "Own",
       "panes": [
         "prompt"
@@ -640,7 +640,7 @@
       "sep": false,
       "shown": "Ctrl-Y",
       "strip_first": false,
-      "tip": "Sends the text as Lain's reply instead of generating one. It is processed exactly as model output: its tags are executed.",
+      "tip": "Sends the text as the assistant's reply instead of generating one. It is processed exactly as model output: its tags are executed.",
       "views": [
         "chat"
       ]

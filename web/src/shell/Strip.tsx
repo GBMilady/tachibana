@@ -11,7 +11,8 @@ import { Stepper } from "../controls/Stepper";
 import { TextButton } from "../controls/TextButton";
 import { tip } from "../controls/tip";
 import { Toggle } from "../controls/Toggle";
-import { PANE, VALUE } from "../gen/ids";
+import { PANE, VALUE, VIEW } from "../gen/ids";
+import { lab } from "../store/lab";
 import { currentModel, models } from "../store/models";
 import { rowOf, sameValue, shownValue, stepped } from "../store/settings";
 import { useStore } from "../store/store";
@@ -52,12 +53,14 @@ export function ActionControl({ action, sources, className, row }: ActionControl
 
 export function Strip({ sources }: { sources: Sources }) {
   const model = useStore(models, currentModel);
+  const labMode = useStore(lab, (s) => s.mode);
   const { describe, view, shell } = sources;
   const def = viewDef(describe, view);
-  // MoE top-k is a control only where a MoE model is in play
-  const controls = stripControls(describe, view).filter((a) => a.value !== VALUE.top_k || shell.moe || model?.is_moe === true);
-  const lead = def.strip_lead ? rowOf(sources.settings, def.strip_lead.setting) : undefined;
-  const note = shell.note || def.strip_note || "";
+  const subLab = view === VIEW.lab && labMode !== "form";
+  // MoE top-k is a control only where a MoE model is in play; Lab non-form submodes manage their own toolbars
+  const controls = subLab ? [] : stripControls(describe, view).filter((a) => a.value !== VALUE.top_k || shell.moe || model?.is_moe === true);
+  const lead = subLab || !def.strip_lead ? undefined : rowOf(sources.settings, def.strip_lead.setting);
+  const note = shell.note || (subLab ? "" : def.strip_note) || "";
 
   const key = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;

@@ -31,15 +31,20 @@ export function ScrollCue({
   stepPx = 180,
 }: ScrollCueProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const [edges, setEdges] = useState({ left: false, right: false });
+  const [edges, setEdges] = useState({ left: false, right: false, overflow: false });
 
   const measure = useCallback(() => {
     const el = trackRef.current;
     if (!el) return;
     const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const overflow = maxScroll > 2;
     const left = el.scrollLeft > 2;
     const right = maxScroll - el.scrollLeft > 2;
-    setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+    setEdges((prev) =>
+      prev.left === left && prev.right === right && prev.overflow === overflow
+        ? prev
+        : { left, right, overflow },
+    );
   }, []);
 
   useEffect(() => {
@@ -76,6 +81,7 @@ export function ScrollCue({
     <div
       className={`scroll-cue-wrap ${className}`.trim()}
       data-surface={surface}
+      data-overflow={edges.overflow ? "true" : undefined}
       data-can-left={String(edges.left)}
       data-can-right={String(edges.right)}
     >
