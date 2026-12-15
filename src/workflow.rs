@@ -13,15 +13,47 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub const WORKFLOW_SCHEMA: &str = "tachibana/workflow/v1";
 pub const TOPIC_WORKFLOW_PREFIX: &str = "workflow:";
+pub const MAX_FANOUT_ITEMS: usize = 512;
+pub const MAX_FANOUT_CONCURRENCY: usize = 16;
+pub const MAX_WORKFLOW_DEPTH: usize = 4;
 const MAX_WF_RUNS: usize = 128;
+
+thread_local! {
+    static WF_STACK: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct WorkflowDepthGuard {
+    prev: Vec<String>,
+}
+
+impl Drop for WorkflowDepthGuard {
+    fn drop(&mut self) {
+        WF_STACK.with(|s| {
+            *s.borrow_mut() = std::mem::take(&mut self.prev);
+        });
+    }
+}
+
+pub fn current_workflow_stack() -> Vec<String> {
+    WF_STACK.with(|s| s.borrow().clone())
+}
+
+pub fn with_workflow_stack<F, R>(stack: Vec<String>, f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    let prev = WF_STACK.with(|s| std::mem::replace(&mut *s.borrow_mut(), stack));
+    let _guard = WorkflowDepthGuard { prev };
+    f()
+}
 
 pub fn workflow_topic(run_id: &str) -> String {
     format!("{TOPIC_WORKFLOW_PREFIX}{run_id}")
@@ -204,10 +236,15 @@ pub fn extract_path(src: &Value, path: &str) -> Option<Value> {
     Some(cur.clone())
 }
 
-/// Inserts `val` into `root` along a dot-separated path (`"spec.prompt"`, `"model"`, etc.).
+/// Inserts `val` into `root` along a dot-separated path (`"spec.prompt"`, `"model"`, `"items.0.name"`, etc.).
 pub fn set_path(root: &mut Value, path: &str, val: Value) {
     let p = path.trim().trim_start_matches('/').replace('/', ".");
     if p.is_empty() {
+        if !root.is_object() {
+            if let Value::Object(_) = &val {
+                *root = json!({});
+            }
+        }
         if let (Some(dst), Value::Object(src)) = (root.as_object_mut(), val.clone()) {
             for (k, v) in src {
                 dst.insert(k, v);
@@ -223,20 +260,93 @@ pub fn set_path(root: &mut Value, path: &str, val: Value) {
     if parts.is_empty() {
         return;
     }
-    if !root.is_object() {
+    let root_is_indexed_array = root.is_array() && parts[0].parse::<usize>().is_ok();
+    if !root.is_object() && !root_is_indexed_array {
         *root = json!({});
     }
     let mut cur = root;
-    for seg in &parts[..parts.len() - 1] {
-        let obj = cur.as_object_mut().unwrap();
-        if !obj.get(*seg).map(|v| v.is_object()).unwrap_or(false) {
-            obj.insert((*seg).to_string(), json!({}));
+    for idx in 0..(parts.len() - 1) {
+        let seg = parts[idx];
+        let next_seg = parts[idx + 1];
+        let next_is_index = next_seg.parse::<usize>().is_ok();
+        match cur {
+            Value::Object(obj) => {
+                let keep_existing = obj
+                    .get(seg)
+                    .map(|v| v.is_object() || (v.is_array() && next_is_index))
+                    .unwrap_or(false);
+                if !keep_existing {
+                    obj.insert(seg.to_string(), json!({}));
+                }
+                let Some(next) = obj.get_mut(seg) else {
+                    return;
+                };
+                cur = next;
+            }
+            Value::Array(arr) => {
+                let Ok(arr_idx) = seg.parse::<usize>() else {
+                    return;
+                };
+                if arr_idx >= arr.len() {
+                    return;
+                }
+                let keep_existing = arr[arr_idx].is_object() || (arr[arr_idx].is_array() && next_is_index);
+                if !keep_existing {
+                    arr[arr_idx] = if next_is_index { json!([]) } else { json!({}) };
+                }
+                cur = &mut arr[arr_idx];
+            }
+            _ => return,
         }
-        cur = obj.get_mut(*seg).unwrap();
     }
-    if let Some(obj) = cur.as_object_mut() {
-        obj.insert(parts[parts.len() - 1].to_string(), val);
+    let last = parts[parts.len() - 1];
+    match cur {
+        Value::Object(obj) => {
+            obj.insert(last.to_string(), val);
+        }
+        Value::Array(arr) => {
+            if let Ok(arr_idx) = last.parse::<usize>() {
+                if arr_idx < arr.len() {
+                    arr[arr_idx] = val;
+                } else if arr_idx == arr.len() && arr.len() < 4096 {
+                    arr.push(val);
+                }
+            }
+        }
+        _ => {}
     }
+}
+
+fn json_eq(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// Single-pass `{{key}}` template substitution (never re-expands substituted values).
+pub fn render_template(template: &str, vars: &Map<String, Value>) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 2..];
+        if let Some(close) = after_open.find("}}") {
+            let key = &after_open[..close];
+            if let Some(v) = vars.get(key) {
+                match v {
+                    Value::String(s) => out.push_str(s),
+                    other => out.push_str(&other.to_string()),
+                }
+                rest = &after_open[close + 2..];
+                continue;
+            }
+        }
+        out.push('{');
+        rest = &rest[open + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Evaluates pure data transformations (`extract`, `merge`, `template`, `math`, `filter`, `sort_top`, `diff_json`, `switch`).
@@ -268,37 +378,32 @@ pub fn eval_transform(mode: &str, cfg: &Value) -> Result<Value> {
             Ok(Value::Object(out))
         }
         "template" => {
-            let mut text = cfg
+            let template = cfg
                 .get("template")
                 .and_then(|v| v.as_str())
-                .ok_or_else(|| ops::bad("transform mode 'template' requires string field `template`"))?
-                .to_string();
-            let vars = cfg.get("vars").and_then(|v| v.as_object());
-            let mut replace_kv = |k: &str, v: &Value| {
-                let rep = match v {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
-                text = text.replace(&format!("{{{{{k}}}}}"), &rep);
-            };
-            if let Some(m) = vars {
-                for (k, v) in m {
-                    replace_kv(k, v);
-                }
-            }
+                .ok_or_else(|| ops::bad("transform mode 'template' requires string field `template`"))?;
+            let mut merged_vars = Map::new();
             if let Some(m) = cfg.as_object() {
                 for (k, v) in m {
                     if !matches!(k.as_str(), "mode" | "template" | "vars") {
-                        replace_kv(k, v);
+                        merged_vars.insert(k.clone(), v.clone());
                     }
                 }
             }
-            Ok(json!({"text": text}))
+            if let Some(m) = cfg.get("vars").and_then(|v| v.as_object()) {
+                for (k, v) in m {
+                    merged_vars.insert(k.clone(), v.clone());
+                }
+            }
+            Ok(json!({"text": render_template(template, &merged_vars)}))
         }
         "math" => {
             let a = cfg.get("a").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let b = cfg.get("b").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let op = cfg.get("op").and_then(|v| v.as_str()).unwrap_or("sub");
+            if !a.is_finite() || !b.is_finite() {
+                return Err(ops::bad("math operands must be finite numbers"));
+            }
             let value = match op {
                 "add" => a + b,
                 "sub" => a - b,
@@ -309,6 +414,9 @@ pub fn eval_transform(mode: &str, cfg: &Value) -> Result<Value> {
                 "max" => a.max(b),
                 other => return Err(ops::bad(format!("unknown math op {other:?}"))),
             };
+            if !value.is_finite() {
+                return Err(ops::bad(format!("math op {op:?} produced non-finite result")));
+            }
             Ok(json!({"value": value, "a": a, "b": b, "op": op}))
         }
         "filter" => {
@@ -318,6 +426,11 @@ pub fn eval_transform(mode: &str, cfg: &Value) -> Result<Value> {
                 .ok_or_else(|| ops::bad("transform mode 'filter' requires array `items`"))?;
             let field = cfg.get("field").and_then(|v| v.as_str()).unwrap_or("");
             let op = cfg.get("op").and_then(|v| v.as_str()).unwrap_or("exists");
+            if !matches!(op, "exists" | "eq" | "ne" | "gt" | "lt" | "contains") {
+                return Err(ops::bad(format!(
+                    "unknown filter op {op:?} (expected exists, eq, ne, gt, lt, or contains)"
+                )));
+            }
             let target = cfg.get("value").unwrap_or(&Value::Null);
             let kept: Vec<Value> = arr
                 .iter()
@@ -325,8 +438,8 @@ pub fn eval_transform(mode: &str, cfg: &Value) -> Result<Value> {
                     let val = extract_path(item, field);
                     match op {
                         "exists" => val.as_ref().map(|v| !v.is_null()).unwrap_or(false),
-                        "eq" => val.as_ref().map(|v| v == target).unwrap_or(false),
-                        "ne" => val.as_ref().map(|v| v != target).unwrap_or(true),
+                        "eq" => val.as_ref().map(|v| json_eq(v, target)).unwrap_or(false),
+                        "ne" => val.as_ref().map(|v| !json_eq(v, target)).unwrap_or(true),
                         "gt" => match (val.and_then(|v| v.as_f64()), target.as_f64()) {
                             (Some(x), Some(y)) => x > y,
                             _ => false,
@@ -339,7 +452,7 @@ pub fn eval_transform(mode: &str, cfg: &Value) -> Result<Value> {
                             (Some(hay), Some(needle)) => hay.contains(needle),
                             _ => false,
                         },
-                        _ => true,
+                        _ => false,
                     }
                 })
                 .cloned()
@@ -356,12 +469,16 @@ pub fn eval_transform(mode: &str, cfg: &Value) -> Result<Value> {
             let desc = cfg.get("descending").and_then(|v| v.as_bool()).unwrap_or(true);
             let limit = cfg.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
             arr.sort_by(|a, b| {
-                let va = extract_path(a, field).and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
-                let vb = extract_path(b, field).and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
-                if desc {
-                    vb.partial_cmp(&va).unwrap_or(std::cmp::Ordering::Equal)
-                } else {
-                    va.partial_cmp(&vb).unwrap_or(std::cmp::Ordering::Equal)
+                let va = extract_path(a, field).and_then(|v| v.as_f64()).filter(|x| x.is_finite());
+                let vb = extract_path(b, field).and_then(|v| v.as_f64()).filter(|x| x.is_finite());
+                match (va, vb) {
+                    (Some(x), Some(y)) => {
+                        let cmp = x.total_cmp(&y);
+                        if desc { cmp.reverse() } else { cmp }
+                    }
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
                 }
             });
             arr.truncate(limit);
@@ -372,7 +489,7 @@ pub fn eval_transform(mode: &str, cfg: &Value) -> Result<Value> {
             let b = cfg.get("b").unwrap_or(&Value::Null);
             let mut changed = Vec::new();
             if let (Some(oa), Some(ob)) = (a.as_object(), b.as_object()) {
-                let mut keys: HashSet<&String> = oa.keys().collect();
+                let mut keys: BTreeSet<&String> = oa.keys().collect();
                 keys.extend(ob.keys());
                 for k in keys {
                     let va = oa.get(k);
@@ -385,6 +502,25 @@ pub fn eval_transform(mode: &str, cfg: &Value) -> Result<Value> {
                         changed.push(json!({"key": k, "a": va, "b": vb, "delta": delta}));
                     }
                 }
+            } else if let (Some(aa), Some(ab)) = (a.as_array(), b.as_array()) {
+                let n = aa.len().max(ab.len());
+                for idx in 0..n {
+                    let va = aa.get(idx);
+                    let vb = ab.get(idx);
+                    if va != vb {
+                        let delta = match (va.and_then(|v| v.as_f64()), vb.and_then(|v| v.as_f64())) {
+                            (Some(x), Some(y)) => Some(y - x),
+                            _ => None,
+                        };
+                        changed.push(json!({"key": idx.to_string(), "a": va, "b": vb, "delta": delta}));
+                    }
+                }
+            } else if a != b {
+                let delta = match (a.as_f64(), b.as_f64()) {
+                    (Some(x), Some(y)) => Some(y - x),
+                    _ => None,
+                };
+                changed.push(json!({"key": "$", "a": a, "b": b, "delta": delta}));
             }
             Ok(json!({"equal": a == b, "diff_count": changed.len(), "changes": changed}))
         }
@@ -1495,21 +1631,36 @@ pub fn default_workflows_dir() -> Option<PathBuf> {
     crate::settings::user_path().and_then(|p| p.parent().map(|d| d.join("workflows")))
 }
 
+fn validate_wf_id(id: &str) -> Result<String> {
+    let id = id.trim().to_string();
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+        return Err(ops::bad("workflow id must be non-empty ASCII letters, digits, '-' or '_'"));
+    }
+    Ok(id)
+}
+
+fn is_builtin_wf_id(id: &str) -> bool {
+    id.starts_with("tpl-") || builtin_workflows().iter().any(|b| b.id == id)
+}
+
 impl WorkflowManager {
     pub fn set_dir(&self, dir: Option<PathBuf>) {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.dir = dir;
     }
 
-    pub fn save(&self, mut graph: WorkflowGraph) -> Result<WorkflowGraph> {
+    pub fn save(&self, caller: &Caller, mut graph: WorkflowGraph) -> Result<WorkflowGraph> {
         let rep = validate_graph(&graph);
         if !rep.valid {
             return Err(ops::bad(format!("invalid workflow: {}", rep.errors.join("; "))));
         }
-        let id = graph.id.trim().to_string();
-        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
-            return Err(ops::bad("workflow id must be non-empty ASCII letters, digits, '-' or '_'"));
+        let id = validate_wf_id(&graph.id)?;
+        if is_builtin_wf_id(&id) && caller.principal.role != Role::Admin {
+            return Err(ops::forbidden(format!(
+                "only admin may overwrite built-in workflow template {id:?}"
+            )));
         }
+        graph.id = id.clone();
         graph.schema = WORKFLOW_SCHEMA.into();
         graph.updated_utc = Some(now_utc());
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -1523,9 +1674,10 @@ impl WorkflowManager {
     }
 
     pub fn load(&self, id: &str) -> Result<WorkflowGraph> {
+        let id = validate_wf_id(id)?;
         {
             let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(g) = st.saved.get(id) {
+            if let Some(g) = st.saved.get(&id) {
                 return Ok(g.clone());
             }
             if let Some(dir) = &st.dir {
@@ -1544,9 +1696,15 @@ impl WorkflowManager {
             .ok_or_else(|| ops::bad(format!("unknown workflow {id:?}")))
     }
 
-    pub fn delete(&self, id: &str) -> Result<bool> {
+    pub fn delete(&self, caller: &Caller, id: &str) -> Result<bool> {
+        let id = validate_wf_id(id)?;
+        if is_builtin_wf_id(&id) && caller.principal.role != Role::Admin {
+            return Err(ops::forbidden(format!(
+                "only admin may delete built-in workflow template {id:?}"
+            )));
+        }
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let mut removed = st.saved.remove(id).is_some();
+        let mut removed = st.saved.remove(&id).is_some();
         if let Some(dir) = &st.dir {
             let path = dir.join(format!("{id}.json"));
             if path.exists() {
@@ -1608,6 +1766,25 @@ impl WorkflowManager {
         Some(v)
     }
 
+    pub fn get_run_for(&self, run_id: &str, principal_id: &str, is_admin: bool) -> Result<Option<WorkflowRunView>> {
+        let Some((owner, arc)) = ({
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.runs
+                .iter()
+                .find(|r| r.run_id == run_id)
+                .map(|r| (r.owner.clone(), r.view.clone()))
+        }) else {
+            return Ok(None);
+        };
+        if !is_admin && owner != principal_id {
+            return Err(ops::forbidden(format!(
+                "permission denied: workflow run {run_id:?} belongs to another principal"
+            )));
+        }
+        let v = arc.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Ok(Some(v))
+    }
+
     /// Cancels a running workflow DAG mid-flight (stops launching further waves and marks
     /// the run cancelled). Fail-closed: only the run owner or an Admin may cancel.
     pub fn cancel_run(&self, ctx: &Ctx, run_id: &str, caller: &Caller) -> Result<WorkflowRunView> {
@@ -1621,9 +1798,9 @@ impl WorkflowManager {
             (entry.owner.clone(), entry.cancel.clone(), entry.view.clone())
         };
         if caller.principal.role != Role::Admin && caller.principal.id != owner {
-            return Err(anyhow::anyhow!(
+            return Err(ops::forbidden(format!(
                 "permission denied: workflow run {run_id:?} belongs to another principal"
-            ));
+            )));
         }
         cancel_flag.store(true, Ordering::SeqCst);
         let mut view = view_arc.lock().unwrap_or_else(|p| p.into_inner());
@@ -1669,6 +1846,17 @@ impl WorkflowManager {
         if !validation.valid {
             return Err(ops::bad(format!("workflow validation failed: {}", validation.errors.join("; "))));
         }
+        let mut child_stack = current_workflow_stack();
+        if !graph.id.trim().is_empty() && child_stack.iter().any(|x| x == &graph.id) {
+            return Err(ops::bad(format!("recursive workflow cycle detected for {:?}", graph.id)));
+        }
+        if child_stack.len() >= MAX_WORKFLOW_DEPTH {
+            return Err(ops::bad(format!(
+                "workflow nesting exceeded maximum depth ({MAX_WORKFLOW_DEPTH})"
+            )));
+        }
+        child_stack.push(graph.id.clone());
+
         let run_id = format!("wf-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let owner_id = caller.principal.id.clone();
         let initial = WorkflowRunView {
@@ -1709,12 +1897,19 @@ impl WorkflowManager {
         let cancel_bg = cancel_flag.clone();
         let waves = validation.waves;
         let run_id_bg = run_id.clone();
+        let (hop, visited) = crate::cluster::current_hop_ctx();
 
-        let handle = std::thread::Builder::new()
-            .name(format!("workflow-{run_id_bg}"))
-            .spawn(move || {
-                execute_waves(ctx_bg, caller, graph, waves, runtime_inputs, arc_bg, cancel_bg);
-            })?;
+        let handle = with_workflow_stack(child_stack.clone(), || {
+            std::thread::Builder::new()
+                .name(format!("workflow-{run_id_bg}"))
+                .spawn(move || {
+                    crate::cluster::with_hop_guard(hop, visited, || {
+                        with_workflow_stack(child_stack, || {
+                            execute_waves(ctx_bg, caller, graph, waves, runtime_inputs, arc_bg, cancel_bg);
+                        });
+                    });
+                })
+        })?;
 
         if sync_wait {
             let _ = handle.join();
@@ -1722,6 +1917,112 @@ impl WorkflowManager {
         let view = state_arc.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Ok(view)
     }
+}
+
+enum IncomingEdgeState {
+    Active(GraphEdge, Value),
+    Untaken,
+    Missing,
+}
+
+fn classify_incoming_edge(
+    edge: &GraphEdge,
+    outputs_by_node: &HashMap<String, Value>,
+    skipped_nodes: &HashSet<String>,
+    branch_results: &HashMap<String, bool>,
+) -> IncomingEdgeState {
+    if skipped_nodes.contains(&edge.from_node) {
+        return IncomingEdgeState::Untaken;
+    }
+    if let Some(&matched) = branch_results.get(&edge.from_node) {
+        let fp = edge.from_path.trim().trim_start_matches('/');
+        let is_true_port = fp == "true_out" || fp.starts_with("true_out.") || fp.starts_with("true_out/");
+        let is_false_port = fp == "false_out" || fp.starts_with("false_out.") || fp.starts_with("false_out/");
+        if (is_true_port && !matched) || (is_false_port && matched) {
+            return IncomingEdgeState::Untaken;
+        }
+    }
+    match outputs_by_node.get(&edge.from_node) {
+        Some(v) => IncomingEdgeState::Active(edge.clone(), v.clone()),
+        None => IncomingEdgeState::Missing,
+    }
+}
+
+pub fn execute_fanout(
+    ctx: &Arc<Ctx>,
+    caller: &Caller,
+    target: &str,
+    op_name: &str,
+    items: Vec<Value>,
+    item_arg: &str,
+    base_args: &Value,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<Value>> {
+    if items.len() > MAX_FANOUT_ITEMS {
+        return Err(ops::bad(format!(
+            "fanout exceeds maximum of {MAX_FANOUT_ITEMS} items (got {})",
+            items.len()
+        )));
+    }
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parent_frame = CallFrame::current();
+    let wf_stack = current_workflow_stack();
+    let (hop, visited) = crate::cluster::current_hop_ctx();
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<Value>>> = (0..items.len()).map(|_| Mutex::new(None)).collect();
+    let n_workers = items.len().min(MAX_FANOUT_CONCURRENCY);
+
+    std::thread::scope(|scope| {
+        for _ in 0..n_workers {
+            let next_ref = &next;
+            let items_ref = &items;
+            let slots_ref = &slots;
+            let base_ref = base_args;
+            let frame_ref = &parent_frame;
+            let wf_ref = &wf_stack;
+            let visited_ref = &visited;
+            scope.spawn(move || {
+                let _bus_guard = frame_ref.as_ref().map(|f| f.enter());
+                crate::cluster::with_hop_guard(hop, visited_ref.clone(), || {
+                    with_workflow_stack(wf_ref.clone(), || {
+                        loop {
+                            let idx = next_ref.fetch_add(1, Ordering::SeqCst);
+                            let Some(item) = items_ref.get(idx) else { break };
+                            let row = if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
+                                json!({"item": item, "ok": false, "error": "cancelled"})
+                            } else {
+                                let mut call_args = if base_ref.is_object() {
+                                    base_ref.clone()
+                                } else {
+                                    json!({})
+                                };
+                                set_path(&mut call_args, item_arg, item.clone());
+                                match ctx.cluster.dispatch(ctx, caller, target, op_name, call_args, 120) {
+                                    Ok((resolved, result)) => {
+                                        json!({"item": item, "node": resolved, "ok": true, "result": result})
+                                    }
+                                    Err(e) => {
+                                        json!({"item": item, "ok": false, "error": format!("{e:#}")})
+                                    }
+                                }
+                            };
+                            *slots_ref[idx].lock().unwrap_or_else(|p| p.into_inner()) = Some(row);
+                        }
+                    });
+                });
+            });
+        }
+    });
+
+    let mut results = Vec::with_capacity(items.len());
+    for slot in slots {
+        if let Some(v) = slot.into_inner().unwrap_or_else(|p| p.into_inner()) {
+            results.push(v);
+        }
+    }
+    Ok(results)
 }
 
 fn execute_waves(
@@ -1753,6 +2054,8 @@ fn execute_waves(
 
     let node_map: HashMap<String, GraphNode> = graph.nodes.iter().cloned().map(|n| (n.id.clone(), n)).collect();
     let mut outputs_by_node: HashMap<String, Value> = HashMap::new();
+    let mut skipped_nodes: HashSet<String> = HashSet::new();
+    let mut branch_results: HashMap<String, bool> = HashMap::new();
     let mut fatal_err: Option<String> = None;
     let mut was_cancelled = false;
 
@@ -1780,16 +2083,60 @@ fn execute_waves(
             }),
         );
 
-        // Execute every node in this topological wave concurrently
+        // Execute every active node in this topological wave concurrently; skip nodes whose
+        // incoming edges originate solely from untaken branch ports or skipped ancestors.
+        let wf_stack_wave = current_workflow_stack();
+        let (hop_wave, visited_wave) = crate::cluster::current_hop_ctx();
         let mut handles = Vec::with_capacity(wave.len());
         for node_id in wave {
             let Some(node) = node_map.get(&node_id).cloned() else { continue };
-            let incoming: Vec<(GraphEdge, Value)> = graph
-                .edges
-                .iter()
-                .filter(|e| e.to_node == node_id)
-                .filter_map(|e| outputs_by_node.get(&e.from_node).cloned().map(|v| (e.clone(), v)))
-                .collect();
+            let all_incoming: Vec<&GraphEdge> = graph.edges.iter().filter(|e| e.to_node == node_id).collect();
+            let mut incoming: Vec<(GraphEdge, Value)> = Vec::new();
+            let mut has_untaken = false;
+            let mut has_live_or_missing = false;
+            for edge in &all_incoming {
+                match classify_incoming_edge(edge, &outputs_by_node, &skipped_nodes, &branch_results) {
+                    IncomingEdgeState::Active(e, v) => {
+                        has_live_or_missing = true;
+                        incoming.push((e, v));
+                    }
+                    IncomingEdgeState::Missing => {
+                        has_live_or_missing = true;
+                    }
+                    IncomingEdgeState::Untaken => {
+                        has_untaken = true;
+                    }
+                }
+            }
+            if !all_incoming.is_empty() && has_untaken && !has_live_or_missing {
+                skipped_nodes.insert(node.id.clone());
+                let target = node.node.clone().unwrap_or_else(|| "local".into());
+                let label = if node.label.is_empty() { node.id.clone() } else { node.label.clone() };
+                ctx.bus.publish(
+                    &topic,
+                    "node_skipped",
+                    json!({"run_id": run_id, "node_id": node.id, "label": label, "kind": node.kind}),
+                );
+                let mut view = state_arc.lock().unwrap_or_else(|p| p.into_inner());
+                view.nodes_done += 1;
+                view.elapsed_ms = started.elapsed().as_millis() as u64;
+                view.node_results.insert(
+                    node.id.clone(),
+                    NodeExecResult {
+                        node_id: node.id,
+                        label,
+                        kind: node.kind,
+                        op: node.op,
+                        target_node: target,
+                        status: "skipped".into(),
+                        duration_ms: 0,
+                        artifact_uri: None,
+                        error: None,
+                        output: None,
+                    },
+                );
+                continue;
+            }
 
             let ctx_n = ctx.clone();
             let caller_n = caller.clone();
@@ -1798,10 +2145,16 @@ fn execute_waves(
             let topic_n = topic.clone();
             let frame_n = frame.clone();
             let cancel_n = cancel.clone();
+            let wf_stack_n = wf_stack_wave.clone();
+            let visited_n = visited_wave.clone();
 
             handles.push(std::thread::spawn(move || {
                 let _node_guard = frame_n.enter();
-                run_single_node(&ctx_n, &caller_n, &run_id_n, &topic_n, &node, &incoming, &runtime_in, &cancel_n)
+                crate::cluster::with_hop_guard(hop_wave, visited_n, || {
+                    with_workflow_stack(wf_stack_n, || {
+                        run_single_node(&ctx_n, &caller_n, &run_id_n, &topic_n, &node, &incoming, &runtime_in, &cancel_n)
+                    })
+                })
             }));
         }
 
@@ -1817,6 +2170,11 @@ fn execute_waves(
             }
             if res.status == "done" {
                 if let Some(out) = &res.output {
+                    if res.kind == NodeKind::Branch {
+                        if let Some(matched) = out.get("matched").and_then(|v| v.as_bool()) {
+                            branch_results.insert(res.node_id.clone(), matched);
+                        }
+                    }
                     outputs_by_node.insert(res.node_id.clone(), out.clone());
                     if res.kind == NodeKind::Output {
                         let out_name = node_map
@@ -2049,8 +2407,8 @@ fn run_single_node(
                     Value::Array(a) => !a.is_empty(),
                     Value::Object(o) => !o.is_empty(),
                 }),
-                "eq" => Ok(&val == cmp),
-                "ne" => Ok(&val != cmp),
+                "eq" => Ok(json_eq(&val, cmp)),
+                "ne" => Ok(!json_eq(&val, cmp)),
                 "gt" => Ok(val.as_f64().zip(cmp.as_f64()).map(|(a, b)| a > b).unwrap_or(false)),
                 "gte" => Ok(val.as_f64().zip(cmp.as_f64()).map(|(a, b)| a >= b).unwrap_or(false)),
                 "lt" => Ok(val.as_f64().zip(cmp.as_f64()).map(|(a, b)| a < b).unwrap_or(false)),
@@ -2074,40 +2432,40 @@ fn run_single_node(
         }
         NodeKind::Fanout => {
             let op_name = node.op.as_deref().unwrap_or("").to_string();
-            let items = args_val
-                .get("items")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let field = args_val
-                .get("item_arg")
-                .and_then(|v| v.as_str())
-                .unwrap_or("prompt")
-                .to_string();
-            let base = args_val.get("base_arguments").cloned().unwrap_or_else(|| json!({}));
-            let mut handles = Vec::with_capacity(items.len());
-            for item in items {
-                let mut call_args = base.clone();
-                set_path(&mut call_args, &field, item.clone());
-                let ctx_c = ctx.clone();
-                let caller_c = caller.clone();
-                let target_c = target.clone();
-                let op_c = op_name.clone();
-                handles.push(std::thread::spawn(move || {
-                    match ctx_c.cluster.dispatch(&ctx_c, &caller_c, &target_c, &op_c, call_args, 120) {
-                        Ok((n, v)) => json!({"item": item, "node": n, "ok": true, "result": v}),
-                        Err(e) => json!({"item": item, "ok": false, "error": format!("{e:#}")}),
-                    }
-                }));
-            }
-            let mut results = Vec::with_capacity(handles.len());
-            for h in handles {
-                if let Ok(v) = h.join() {
-                    results.push(v);
+            let items_res = match args_val.get("items") {
+                Some(Value::Array(arr)) => Ok(arr.clone()),
+                Some(_) => Err(ops::bad("fanout `items` must be an array")),
+                None => Err(ops::bad("fanout requires array `items`")),
+            };
+            items_res.and_then(|items| {
+                let field = args_val
+                    .get("item_arg")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("prompt");
+                let base = args_val.get("base_arguments").cloned().unwrap_or_else(|| json!({}));
+                let results = execute_fanout(ctx, caller, &target, &op_name, items, field, &base, Some(cancel))?;
+                let ok_count = results.iter().filter(|r| r["ok"] == true).count();
+                let failed_count = results.len().saturating_sub(ok_count);
+                if failed_count > 0 && !node.continue_on_error {
+                    let first_err = results
+                        .iter()
+                        .find(|r| r["ok"] != true)
+                        .and_then(|r| r.get("error"))
+                        .and_then(|e| e.as_str())
+                        .unwrap_or("fanout item failed");
+                    return Err(anyhow::anyhow!(
+                        "fanout {op_name} had {failed_count} failed item(s): {first_err}"
+                    ));
                 }
-            }
-            let out = json!({"op": op_name, "count": results.len(), "results": results});
-            Ok((target.clone(), out, None))
+                let out = json!({
+                    "op": op_name,
+                    "count": results.len(),
+                    "succeeded": ok_count,
+                    "failed": failed_count,
+                    "results": results,
+                });
+                Ok((target.clone(), out, None))
+            })
         }
     };
 
@@ -2281,5 +2639,50 @@ mod tests {
         assert!(err_msg.is_err());
         assert!(!cancel_flag.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_path_and_transforms_handle_edge_cases_safely() {
+        let mut arr_root = json!({"items": [{"name": "a"}, {"name": "b"}], "count": 5});
+        set_path(&mut arr_root, "items.1.name", json!("updated"));
+        assert_eq!(arr_root["items"][1]["name"], "updated");
+        set_path(&mut arr_root, "count.nested", json!(42));
+        assert_eq!(arr_root["count"]["nested"], 42);
+
+        // Single-pass template prevents second-pass injection
+        let tpl = eval_transform("template", &json!({"template": "{{a}} {{b}}", "vars": {"a": "{{b}}", "b": "X"}})).unwrap();
+        assert_eq!(tpl["text"], "{{b}} X");
+
+        // Non-finite math rejected
+        assert!(eval_transform("math", &json!({"op": "mul", "a": 1e308, "b": 10.0})).is_err());
+
+        // Unknown filter op rejected
+        assert!(eval_transform("filter", &json!({"items": [{"a": 1}], "field": "a", "op": "bogus"})).is_err());
+
+        // sort_top ascending puts missing/null last
+        let sorted = eval_transform(
+            "sort_top",
+            &json!({
+                "items": [{"n": "err"}, {"n": "slow", "latency_ms": 50}, {"n": "fast", "latency_ms": 10}],
+                "field": "latency_ms",
+                "descending": false,
+                "limit": 10
+            }),
+        )
+        .unwrap();
+        assert_eq!(sorted["items"][0]["n"], "fast");
+        assert_eq!(sorted["items"][1]["n"], "slow");
+        assert_eq!(sorted["items"][2]["n"], "err");
+
+        // diff_json supports arrays and scalars
+        let arr_diff = eval_transform("diff_json", &json!({"a": [1, 2], "b": [1, 3]})).unwrap();
+        assert_eq!(arr_diff["equal"], false);
+        assert_eq!(arr_diff["diff_count"], 1);
+        let scalar_diff = eval_transform("diff_json", &json!({"a": 10, "b": 15})).unwrap();
+        assert_eq!(scalar_diff["equal"], false);
+        assert_eq!(scalar_diff["diff_count"], 1);
+
+        // Numeric eq helper
+        assert!(json_eq(&json!(1), &json!(1.0)));
     }
 }

@@ -12,9 +12,54 @@ use chrono::Utc;
 use reqwest::blocking::Client as HttpClient;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+pub const MAX_CLUSTER_HOPS: u8 = 4;
+
+#[derive(Clone, Default)]
+struct ClusterHopCtx {
+    hop: u8,
+    visited: Vec<String>,
+}
+
+thread_local! {
+    static HOP_CTX: RefCell<ClusterHopCtx> = const {
+        RefCell::new(ClusterHopCtx { hop: 0, visited: Vec::new() })
+    };
+}
+
+struct HopGuard {
+    prev: ClusterHopCtx,
+}
+
+impl Drop for HopGuard {
+    fn drop(&mut self) {
+        HOP_CTX.with(|c| {
+            *c.borrow_mut() = std::mem::take(&mut self.prev);
+        });
+    }
+}
+
+pub fn with_hop_guard<F, R>(hop: u8, visited: Vec<String>, f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    let prev = HOP_CTX.with(|c| {
+        std::mem::replace(&mut *c.borrow_mut(), ClusterHopCtx { hop, visited })
+    });
+    let _guard = HopGuard { prev };
+    f()
+}
+
+pub fn current_hop_ctx() -> (u8, Vec<String>) {
+    HOP_CTX.with(|c| {
+        let r = c.borrow();
+        (r.hop, r.visited.clone())
+    })
+}
 
 /// Persisted peer specification.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +102,8 @@ pub struct NodeSnapshot {
     pub version: Option<String>,
     #[serde(default)]
     pub has_token: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_node_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -129,6 +176,83 @@ fn normalize_url(url: &str) -> Result<String> {
         return Err(ops::bad("peer url must start with http:// or https://"));
     }
     Ok(trimmed.to_string())
+}
+
+fn parse_scheme_host_port(url: &str) -> Option<(&'static str, String, u16)> {
+    let trimmed = url.trim();
+    let (scheme_raw, rest) = trimmed.split_once("://")?;
+    let (scheme, default_port) = match scheme_raw.to_ascii_lowercase().as_str() {
+        "http" => ("http", 80u16),
+        "https" => ("https", 443u16),
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit_once('@').map(|(_, hp)| hp).unwrap_or(authority);
+    if host_port.is_empty() {
+        return None;
+    }
+    let (host, port) = if let Some(after_open) = host_port.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let host = &after_open[..close];
+        let tail = &after_open[close + 1..];
+        let port = if tail.is_empty() {
+            default_port
+        } else if let Some(p) = tail.strip_prefix(':') {
+            p.parse::<u16>().ok()?
+        } else {
+            return None;
+        };
+        (host, port)
+    } else if let Some((h, p)) = host_port.rsplit_once(':') {
+        if h.contains(':') {
+            (host_port, default_port)
+        } else {
+            let port = p.parse::<u16>().ok()?;
+            (h, port)
+        }
+    } else {
+        (host_port, default_port)
+    };
+    let canon_host = host.trim_end_matches('.').to_ascii_lowercase();
+    if canon_host.is_empty() {
+        return None;
+    }
+    Some((scheme, canon_host, port))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().map(|v4| v4.is_loopback()).unwrap_or(false)
+            }
+        };
+    }
+    false
+}
+
+fn is_wildcard_bind_host(host: &str) -> bool {
+    host.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_unspecified())
+        .unwrap_or(false)
+}
+
+fn is_local_self_url(candidate: &str, local_url: &str) -> bool {
+    let Some((c_scheme, c_host, c_port)) = parse_scheme_host_port(candidate) else {
+        return false;
+    };
+    let Some((l_scheme, l_host, l_port)) = parse_scheme_host_port(local_url) else {
+        return false;
+    };
+    if c_scheme != l_scheme || l_port == 0 || c_port != l_port {
+        return false;
+    }
+    c_host == l_host
+        || (is_loopback_host(&c_host) && (is_loopback_host(&l_host) || is_wildcard_bind_host(&l_host)))
 }
 
 /// Joins tag lists into one: trimmed, empty entries dropped, first occurrence kept, order
@@ -220,6 +344,15 @@ impl ClusterManager {
         (st.node_id.clone(), st.node_name.clone(), st.tags.clone())
     }
 
+    pub fn set_local_url(&self, url: &str) {
+        let cleaned = url.trim().trim_end_matches('/').to_string();
+        if cleaned.is_empty() {
+            return;
+        }
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.public_url = cleaned;
+    }
+
     fn save_locked(st: &State) -> Result<()> {
         let Some(path) = &st.store_path else { return Ok(()) };
         if let Some(parent) = path.parent() {
@@ -258,6 +391,9 @@ impl ClusterManager {
         let url = normalize_url(url)?;
         let tags = merge_tags(tags);
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if is_local_self_url(&url, &st.public_url) {
+            return Err(ops::bad("cannot register local node's own URL as a cluster peer"));
+        }
         let cfg = if let Some(existing) = st.peers.iter_mut().find(|p| p.config.name == name || p.config.id == name) {
             existing.config.url = url;
             if token.is_some() {
@@ -293,6 +429,9 @@ impl ClusterManager {
         }
         let url = normalize_url(url)?;
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if is_local_self_url(&url, &st.public_url) {
+            return Err(ops::bad("cannot register local node's own URL as a cluster peer"));
+        }
         let cfg = if let Some(existing) = st.peers.iter_mut().find(|p| p.config.name == name || p.config.id == name) {
             existing.config.url = url;
             if token.is_some() {
@@ -355,7 +494,7 @@ impl ClusterManager {
             .filter_map(|v| v.get("id").and_then(|x| x.as_str()).map(str::to_string))
             .collect();
         NodeSnapshot {
-            id,
+            id: id.clone(),
             name,
             url,
             is_local: true,
@@ -370,6 +509,7 @@ impl ClusterManager {
             cores: status.system.cores,
             version: Some(ops::TOOL_VERSION.to_string()),
             has_token: false,
+            remote_node_id: Some(id.clone()),
             error: None,
         }
     }
@@ -395,6 +535,7 @@ impl ClusterManager {
             cores: None,
             version: None,
             has_token: peer.token.as_ref().map(|t| !t.is_empty()).unwrap_or(false),
+            remote_node_id: None,
             error: None,
         };
         let client = match http_client(peer.insecure_tls, 6) {
@@ -411,6 +552,11 @@ impl ClusterManager {
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(v) = resp.json::<Value>() {
                     snap.version = v.get("version").and_then(|x| x.as_str()).map(str::to_string);
+                    snap.remote_node_id = v
+                        .get("node")
+                        .and_then(|n| n.get("id"))
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string);
                     snap.tags = merge_tags(peer.tags.iter().cloned().chain(advertised_tags(&v)));
                 }
             }
@@ -425,7 +571,7 @@ impl ClusterManager {
         }
 
         // 2. Authenticated models + resources queries
-        match Self::remote_call_with_client(&client, peer, "models", json!({})) {
+        match Self::remote_call_with_client(&client, peer, "models", json!({}), None) {
             Ok(v) => {
                 snap.models = v
                     .get("models")
@@ -444,7 +590,7 @@ impl ClusterManager {
             }
         }
 
-        if let Ok(v) = Self::remote_call_with_client(&client, peer, "resources", json!({})) {
+        if let Ok(v) = Self::remote_call_with_client(&client, peer, "resources", json!({}), None) {
             let sys = &v["status"]["system"];
             snap.total_bytes = sys.get("total_bytes").and_then(|x| x.as_u64());
             snap.available_bytes = sys.get("available_bytes").and_then(|x| x.as_u64());
@@ -469,6 +615,7 @@ impl ClusterManager {
         peer: &PeerConfig,
         op: &str,
         arguments: Value,
+        hop_ctx: Option<(u8, &[String])>,
     ) -> Result<Value> {
         let url = format!("{}/api/v1/call", peer.url);
         let mut req = client
@@ -476,6 +623,11 @@ impl ClusterManager {
             .header("Content-Type", "application/json")
             .header("X-Tachibana-Client", "cluster-mesh")
             .json(&json!({"op": op, "arguments": arguments}));
+        if let Some((next_hop, visited)) = hop_ctx {
+            req = req
+                .header("X-Tachibana-Hop", next_hop.to_string())
+                .header("X-Tachibana-Visited", visited.join(","));
+        }
         if let Some(tok) = &peer.token {
             req = req.header("Authorization", format!("Bearer {tok}"));
         }
@@ -506,8 +658,24 @@ impl ClusterManager {
     }
 
     pub fn call_peer(&self, peer: &PeerConfig, op: &str, arguments: Value, timeout_secs: u64) -> Result<Value> {
+        let (hop, mut visited) = current_hop_ctx();
+        if hop >= MAX_CLUSTER_HOPS {
+            return Err(ops::bad(format!(
+                "cluster forwarding exceeded max hop limit ({MAX_CLUSTER_HOPS})"
+            )));
+        }
+        if visited.iter().any(|v| v == &peer.name || v == &peer.id) {
+            return Err(ops::bad(format!(
+                "cluster forwarding loop detected: peer {:?} already in visited path {:?}",
+                peer.name, visited
+            )));
+        }
+        let (_, local_name, _) = self.local_identity();
+        if !visited.iter().any(|v| v == &local_name) {
+            visited.push(local_name);
+        }
         let client = http_client(peer.insecure_tls, timeout_secs)?;
-        Self::remote_call_with_client(&client, peer, op, arguments)
+        Self::remote_call_with_client(&client, peer, op, arguments, Some((hop.saturating_add(1), &visited)))
     }
 
     /// Lists all cluster nodes (local first, then peers). If `refresh` is true, probes every
@@ -538,6 +706,7 @@ impl ClusterManager {
                             cores: None,
                             version: None,
                             has_token: p.config.token.as_ref().map(|t| !t.is_empty()).unwrap_or(false),
+                            remote_node_id: None,
                             error: None,
                         });
                     }
@@ -553,7 +722,11 @@ impl ClusterManager {
             .collect();
         let mut probed = Vec::with_capacity(handles.len());
         for h in handles {
-            if let Ok(snap) = h.join() {
+            if let Ok(mut snap) = h.join() {
+                if snap.remote_node_id.as_deref() == Some(local.id.as_str()) {
+                    snap.status = "offline".into();
+                    snap.error = Some("peer resolves to local node".into());
+                }
                 probed.push(snap);
             }
         }
@@ -595,6 +768,55 @@ impl ClusterManager {
             );
             return Err(err);
         }
+        let (hop, mut visited) = current_hop_ctx();
+        if hop >= MAX_CLUSTER_HOPS {
+            let err = crate::ops::bad(format!(
+                "cluster forwarding exceeded max hop limit ({MAX_CLUSTER_HOPS})"
+            ));
+            ctx.auth.record_audit(
+                &caller.principal,
+                caller.origin,
+                op,
+                false,
+                Some(format!("{err:#}")),
+                Some(0),
+                Some(peer.name.clone()),
+            );
+            return Err(err);
+        }
+        if visited.iter().any(|v| v == &peer.name || v == &peer.id) {
+            let err = crate::ops::bad(format!(
+                "cluster forwarding loop detected: peer {:?} already in visited path {:?}",
+                peer.name, visited
+            ));
+            ctx.auth.record_audit(
+                &caller.principal,
+                caller.origin,
+                op,
+                false,
+                Some(format!("{err:#}")),
+                Some(0),
+                Some(peer.name.clone()),
+            );
+            return Err(err);
+        }
+        let (local_id, local_name, _) = self.local_identity();
+        {
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st
+                .peers
+                .iter()
+                .find(|p| p.config.id == peer.id)
+                .and_then(|p| p.last.as_ref())
+                .and_then(|l| l.remote_node_id.as_deref())
+                == Some(local_id.as_str())
+            {
+                return Err(crate::ops::bad("cannot dispatch to local node via peer alias"));
+            }
+        }
+        if !visited.iter().any(|v| v == &local_name) {
+            visited.push(local_name);
+        }
         let def = ops::find_op(op).ok_or_else(|| {
             let err = crate::ops::forbidden(format!(
                 "operation '{op}' is not registered in the local RBAC policy and cannot be dispatched"
@@ -623,7 +845,9 @@ impl ClusterManager {
             return Err(e);
         }
         let t0 = Instant::now();
-        let res = self.call_peer(peer, op, arguments, timeout_secs);
+        let res = http_client(peer.insecure_tls, timeout_secs).and_then(|client| {
+            Self::remote_call_with_client(&client, peer, op, arguments, Some((hop.saturating_add(1), &visited)))
+        });
         let dur_ms = t0.elapsed().as_millis() as u64;
         ctx.auth.record_wall_ms(&caller.principal, dur_ms);
         ctx.auth.record_audit(
@@ -719,6 +943,7 @@ impl ClusterManager {
                 .map(|n| if n.is_local { "local".into() } else { n.name })
                 .collect(),
         };
+        let (hop, visited) = current_hop_ctx();
         let handles: Vec<_> = targets
             .into_iter()
             .map(|node_name| {
@@ -726,22 +951,25 @@ impl ClusterManager {
                 let caller = caller.clone();
                 let op = op.to_string();
                 let args = arguments.clone();
+                let visited = visited.clone();
                 std::thread::spawn(move || {
-                    let t0 = Instant::now();
-                    match ctx.cluster.dispatch(&ctx, &caller, &node_name, &op, args, timeout_secs) {
-                        Ok((resolved, result)) => json!({
-                            "node": resolved,
-                            "ok": true,
-                            "latency_ms": t0.elapsed().as_millis() as u64,
-                            "result": result,
-                        }),
-                        Err(e) => json!({
-                            "node": node_name,
-                            "ok": false,
-                            "latency_ms": t0.elapsed().as_millis() as u64,
-                            "error": format!("{e:#}"),
-                        }),
-                    }
+                    with_hop_guard(hop, visited, || {
+                        let t0 = Instant::now();
+                        match ctx.cluster.dispatch(&ctx, &caller, &node_name, &op, args, timeout_secs) {
+                            Ok((resolved, result)) => json!({
+                                "node": resolved,
+                                "ok": true,
+                                "latency_ms": t0.elapsed().as_millis() as u64,
+                                "result": result,
+                            }),
+                            Err(e) => json!({
+                                "node": node_name,
+                                "ok": false,
+                                "latency_ms": t0.elapsed().as_millis() as u64,
+                                "error": format!("{e:#}"),
+                            }),
+                        }
+                    })
                 })
             })
             .collect();
@@ -779,5 +1007,28 @@ mod tests {
         let mgr = ClusterManager::default();
         mgr.configure(None, None, vec!["arm64".into(), "metal".into(), "arm64".into()], None).unwrap();
         assert_eq!(mgr.local_identity().2, ["arm64", "metal"]);
+    }
+
+    #[test]
+    fn hop_guard_restores_previous_context_and_rejects_self_urls() {
+        assert_eq!(current_hop_ctx(), (0, Vec::<String>::new()));
+        let outer = with_hop_guard(1, vec!["node-a".into()], || {
+            assert_eq!(current_hop_ctx(), (1, vec!["node-a".to_string()]));
+            with_hop_guard(2, vec!["node-a".into(), "node-b".into()], || {
+                assert_eq!(current_hop_ctx(), (2, vec!["node-a".to_string(), "node-b".to_string()]));
+                42
+            });
+            assert_eq!(current_hop_ctx(), (1, vec!["node-a".to_string()]));
+            7
+        });
+        assert_eq!(outer, 7);
+        assert_eq!(current_hop_ctx(), (0, Vec::<String>::new()));
+
+        let mgr = ClusterManager::default();
+        mgr.set_local_url("http://127.0.0.1:7164/");
+        assert!(mgr.upsert_peer("self-ip", "http://127.0.0.1:7164", None, vec![], false).is_err());
+        assert!(mgr.upsert_peer("self-localhost", "http://localhost:7164", None, vec![], false).is_err());
+        assert!(mgr.upsert_peer("self-v6", "http://[::1]:7164", None, vec![], false).is_err());
+        assert!(mgr.upsert_peer("other-port", "http://127.0.0.1:7165", None, vec![], false).is_ok());
     }
 }

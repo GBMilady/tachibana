@@ -7,12 +7,12 @@
 //! engine.
 
 use super::{args, bad, Ctx, JobCtl};
-use crate::providers::openai::{OpenAiHttpProvider, OpenAiProviderConfig};
-use crate::providers::InferenceProvider;
+use crate::providers::openai::{validate_provider_url, OpenAiHttpProvider, OpenAiProviderConfig};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::Duration;
 
 // ---- providers -----------------------------------------------------------------------------
 
@@ -102,9 +102,7 @@ pub fn provider_add(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
         return Err(bad(format!("invalid provider id {id:?} (must be non-empty, no spaces or ':', and not \"native\")")));
     }
     let url = a.url.trim().to_string();
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err(bad(format!("provider url must start with http:// or https://, got {url:?}")));
-    }
+    validate_provider_url(&url).map_err(|e| bad(format!("{e:#}")))?;
     let mut cfg = OpenAiProviderConfig::new(id.clone(), url.clone());
     cfg.api_key = a.api_key.filter(|k| !k.trim().is_empty());
     cfg.default_model = a.default_model.filter(|m| !m.trim().is_empty());
@@ -112,11 +110,12 @@ pub fn provider_add(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     if let Some(t) = a.timeout_secs {
         cfg.timeout_secs = t.max(1);
     }
-    let provider = Arc::new(OpenAiHttpProvider::new(cfg)?);
+    let provider = Arc::new(OpenAiHttpProvider::new(cfg.clone()).map_err(|e| bad(format!("{e:#}")))?);
     let do_probe = a.probe.unwrap_or(true);
-    let health = if do_probe { Some(provider.health()) } else { None };
+    let probe_timeout = Duration::from_secs(cfg.timeout_secs.clamp(1, 15));
+    let health = if do_probe { Some(provider.health_with_timeout(probe_timeout)) } else { None };
     let (models, probe_error) = if do_probe {
-        match provider.discover() {
+        match provider.discover_with_timeout(probe_timeout) {
             Ok(m) => (m, None),
             Err(e) => (Vec::new(), Some(format!("{e:#}"))),
         }

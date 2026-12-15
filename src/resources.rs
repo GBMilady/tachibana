@@ -125,16 +125,16 @@ impl FixedProbe {
         })
     }
     pub fn set(&self, info: SystemInfo) {
-        *self.0.lock().unwrap() = info;
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = info;
     }
     pub fn update(&self, f: impl FnOnce(&mut SystemInfo)) {
-        f(&mut self.0.lock().unwrap());
+        f(&mut self.0.lock().unwrap_or_else(|p| p.into_inner()));
     }
 }
 
 impl Probe for FixedProbe {
     fn sample(&self) -> SystemInfo {
-        self.0.lock().unwrap().clone()
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
 
@@ -530,11 +530,11 @@ impl SessionScope {
         &self.inner.label
     }
     pub fn policy(&self) -> Option<Policy> {
-        *self.inner.policy.lock().unwrap()
+        *self.inner.policy.lock().unwrap_or_else(|p| p.into_inner())
     }
     /// `None` clears the session override.
     pub fn set_policy(&self, policy: Option<Policy>) {
-        *self.inner.policy.lock().unwrap() = policy;
+        *self.inner.policy.lock().unwrap_or_else(|p| p.into_inner()) = policy;
     }
 }
 
@@ -913,7 +913,7 @@ pub struct Books {
     pub effective_scope: Scope,
 }
 
-type Tell = Box<dyn Fn(&Books) -> bool + Send + Sync>;
+type Tell = Arc<dyn Fn(&Books) -> bool + Send + Sync>;
 
 struct Watcher {
     key: usize,
@@ -942,7 +942,7 @@ struct Inner {
 impl Inner {
     fn release(&self, id: u64) {
         let gone = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let gone = match st.entries.get_mut(&id) {
                 Some(e) => {
                     e.info.holders = e.info.holders.saturating_sub(1);
@@ -966,13 +966,13 @@ impl Inner {
 
     /// The policy for a call without an override of its own, and where it comes from.
     fn base_policy(&self) -> (Policy, Scope) {
-        if let Some(p) = *self.process_policy.lock().unwrap() {
+        if let Some(p) = *self.process_policy.lock().unwrap_or_else(|p| p.into_inner()) {
             return (p, Scope::Process);
         }
         if let Some(p) = self.env_policy {
             return (p, Scope::Environment);
         }
-        if let Some((p, scope)) = self.settings.lock().unwrap().policy {
+        if let Some((p, scope)) = self.settings.lock().unwrap_or_else(|p| p.into_inner()).policy {
             return (p, scope);
         }
         (Policy::Enforce, Scope::Default)
@@ -981,31 +981,52 @@ impl Inner {
     /// The books in brief. No probe is run: the available number is the last sample's.
     fn books(&self) -> Books {
         let reserved_bytes = {
-            let st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             st.pending() + st.resident()
         };
-        let available_bytes = self.sample.lock().unwrap().as_ref().and_then(|(_, info)| info.available_bytes);
+        let available_bytes = self
+            .sample
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|(_, info)| info.available_bytes);
         let (effective_policy, effective_scope) = self.base_policy();
         Books { reserved_bytes, available_bytes, effective_policy, effective_scope }
     }
 
-    /// Tells every watcher whose last word is no longer true. Called after a change, with
-    /// no lock of the books held. Watchers are told one change at a time, in the order the
-    /// books were read, so the last thing a watcher hears is how the books are.
+    /// Tells every watcher whose last word is no longer true. Clones matching callbacks out
+    /// while holding `watchers`, drops the lock, then invokes them so re-entrant calls into
+    /// the governor cannot deadlock.
     fn changed(&self) {
-        let mut watchers = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
-        if watchers.is_empty() {
+        let (now, calls): (Books, Vec<(usize, Tell)>) = {
+            let mut watchers = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
+            if watchers.is_empty() {
+                return;
+            }
+            let now = self.books();
+            let key = (now.reserved_bytes, now.effective_policy, now.effective_scope);
+            let mut calls = Vec::new();
+            for w in watchers.iter_mut() {
+                if w.last != key {
+                    w.last = key;
+                    calls.push((w.key, w.tell.clone()));
+                }
+            }
+            (now, calls)
+        };
+        if calls.is_empty() {
             return;
         }
-        let now = self.books();
-        let key = (now.reserved_bytes, now.effective_policy, now.effective_scope);
-        watchers.retain_mut(|w| {
-            if w.last == key {
-                return true;
+        let mut drop_keys = Vec::new();
+        for (wkey, tell) in calls {
+            if !tell(&now) {
+                drop_keys.push(wkey);
             }
-            w.last = key;
-            (w.tell)(&now)
-        });
+        }
+        if !drop_keys.is_empty() {
+            let mut watchers = self.watchers.lock().unwrap_or_else(|p| p.into_inner());
+            watchers.retain(|w| !drop_keys.contains(&w.key));
+        }
     }
 }
 
@@ -1020,7 +1041,7 @@ impl Reservation {
         self.id
     }
     pub fn info(&self) -> Option<ReservationInfo> {
-        self.inner.state.lock().unwrap().entries.get(&self.id).map(|e| e.info.clone())
+        self.inner.state.lock().unwrap_or_else(|p| p.into_inner()).entries.get(&self.id).map(|e| e.info.clone())
     }
     pub fn bytes(&self) -> u64 {
         self.info().map(|i| i.bytes).unwrap_or(0)
@@ -1028,7 +1049,7 @@ impl Reservation {
     /// The memory is now really allocated (model loaded, cache filled): from here on the OS
     /// "available" number already accounts for it, so it stops counting as pending.
     pub fn mark_resident(&self) {
-        let mut st = self.inner.state.lock().unwrap();
+        let mut st = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
         let newly = match st.entries.get_mut(&self.id) {
             Some(e) if !e.info.resident => {
                 e.info.resident = true;
@@ -1044,17 +1065,17 @@ impl Reservation {
     /// booked without asking, or let through by `warn` / `off` although they did not fit,
     /// may live in swap: freeing them is not credited (`Governor::credit_released`).
     pub fn fitted(&self) -> bool {
-        self.inner.state.lock().unwrap().entries.get(&self.id).map(|e| e.fitted).unwrap_or(false)
+        self.inner.state.lock().unwrap_or_else(|p| p.into_inner()).entries.get(&self.id).map(|e| e.fitted).unwrap_or(false)
     }
     /// Marks the entry as not known to fit (it grew past a check that said no).
     pub fn clear_fitted(&self) {
-        if let Some(e) = self.inner.state.lock().unwrap().entries.get_mut(&self.id) {
+        if let Some(e) = self.inner.state.lock().unwrap_or_else(|p| p.into_inner()).entries.get_mut(&self.id) {
             e.fitted = false;
         }
     }
     /// Corrects the size once the real number is known.
     pub fn set_bytes(&self, bytes: u64) {
-        if let Some(e) = self.inner.state.lock().unwrap().entries.get_mut(&self.id) {
+        if let Some(e) = self.inner.state.lock().unwrap_or_else(|p| p.into_inner()).entries.get_mut(&self.id) {
             e.info.bytes = bytes;
         }
         self.inner.changed();
@@ -1218,8 +1239,8 @@ impl Governor {
     /// gave it), with the headroom and the safety factor of the settings layer laid over
     /// it wherever the environment did not fix them.
     pub fn config(&self) -> GovernorConfig {
-        let mut c = self.inner.cfg.lock().unwrap().clone();
-        let s = self.inner.settings.lock().unwrap();
+        let mut c = self.inner.cfg.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
         if let (false, Some(mb)) = (self.inner.env_cfg.0, s.headroom_mb) {
             c.headroom_bytes = Some(mb.saturating_mul(MIB));
         }
@@ -1234,13 +1255,13 @@ impl Governor {
     /// below the environment's; the headroom and the safety factor apply unless
     /// `TACHIBANA_MEM_HEADROOM_MB` / `TACHIBANA_MEM_SAFETY` fixed them.
     pub fn apply_settings(&self, layer: SettingsLayer) {
-        *self.inner.settings.lock().unwrap() = layer;
+        *self.inner.settings.lock().unwrap_or_else(|p| p.into_inner()) = layer;
         self.inner.changed();
     }
 
     /// The settings layer as last applied.
     pub fn settings_layer(&self) -> SettingsLayer {
-        self.inner.settings.lock().unwrap().clone()
+        self.inner.settings.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Whether the environment fixed the headroom and the safety factor
@@ -1250,12 +1271,12 @@ impl Governor {
     }
 
     pub fn set_config(&self, cfg: GovernorConfig) {
-        *self.inner.cfg.lock().unwrap() = cfg;
+        *self.inner.cfg.lock().unwrap_or_else(|p| p.into_inner()) = cfg;
     }
 
     /// The policy from now until the process exits (`None` clears it).
     pub fn set_process_policy(&self, policy: Option<Policy>) {
-        *self.inner.process_policy.lock().unwrap() = policy;
+        *self.inner.process_policy.lock().unwrap_or_else(|p| p.into_inner()) = policy;
         self.inner.changed();
     }
 
@@ -1272,7 +1293,11 @@ impl Governor {
             return;
         }
         let now = self.inner.books();
-        watchers.push(Watcher { key, last: (now.reserved_bytes, now.effective_policy, now.effective_scope), tell: Box::new(tell) });
+        watchers.push(Watcher {
+            key,
+            last: (now.reserved_bytes, now.effective_policy, now.effective_scope),
+            tell: Arc::new(tell),
+        });
     }
 
     /// Whether a watcher is registered under `key`.
@@ -1286,7 +1311,7 @@ impl Governor {
     }
 
     pub fn process_policy(&self) -> Option<Policy> {
-        *self.inner.process_policy.lock().unwrap()
+        *self.inner.process_policy.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn env_policy(&self) -> Option<Policy> {
@@ -1296,7 +1321,7 @@ impl Governor {
     /// A new session-level override handle, with no policy set.
     pub fn session(&self, label: impl Into<String>) -> SessionScope {
         let inner = Arc::new(ScopeInner { id: self.inner.next_id.fetch_add(1, Ordering::Relaxed), label: label.into(), policy: Mutex::new(None) });
-        let mut scopes = self.inner.scopes.lock().unwrap();
+        let mut scopes = self.inner.scopes.lock().unwrap_or_else(|p| p.into_inner());
         scopes.retain(|w| w.strong_count() > 0);
         scopes.push(Arc::downgrade(&inner));
         SessionScope { inner }
@@ -1321,7 +1346,7 @@ impl Governor {
         if let Some(p) = self.inner.env_policy {
             return (p, Scope::Environment);
         }
-        if let Some((p, scope)) = self.inner.settings.lock().unwrap().policy {
+        if let Some((p, scope)) = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner()).policy {
             return (p, scope);
         }
         (Policy::Enforce, Scope::Default)
@@ -1329,8 +1354,8 @@ impl Governor {
 
     /// A system sample, reused for `probe_ttl_ms`.
     pub fn system(&self) -> SystemInfo {
-        let ttl = Duration::from_millis(self.inner.cfg.lock().unwrap().probe_ttl_ms);
-        let mut slot = self.inner.sample.lock().unwrap();
+        let ttl = Duration::from_millis(self.inner.cfg.lock().unwrap_or_else(|p| p.into_inner()).probe_ttl_ms);
+        let mut slot = self.inner.sample.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((at, info)) = slot.as_ref() {
             if at.elapsed() < ttl {
                 return info.clone();
@@ -1344,7 +1369,7 @@ impl Governor {
     /// Books bytes without asking. For memory that is already in use, or to hold a place.
     pub fn reserve(&self, kind: Kind, label: impl Into<String>, bytes: u64) -> Reservation {
         let r = {
-            let mut st = self.inner.state.lock().unwrap();
+            let mut st = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
             self.insert(&mut st, kind, label.into(), bytes, None, 0, false)
         };
         self.inner.changed();
@@ -1354,7 +1379,7 @@ impl Governor {
     /// As `reserve`, sharing the entry with every other holder of the same kind and key.
     pub fn reserve_keyed(&self, kind: Kind, label: impl Into<String>, bytes: u64, key: impl Into<String>) -> Reservation {
         let r = {
-            let mut st = self.inner.state.lock().unwrap();
+            let mut st = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
             self.insert(&mut st, kind, label.into(), bytes, Some(key.into()), 0, false)
         };
         self.inner.changed();
@@ -1485,7 +1510,7 @@ impl Governor {
     pub fn preflight(&self, plan: &Plan, ov: &Overrides) -> Verdict {
         let sys = self.system();
         let ttl = Duration::from_millis(self.config().credit_ttl_ms);
-        let mut st = self.inner.state.lock().unwrap();
+        let mut st = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
         st.settle_credit(sys.available_bytes, ttl);
         self.assess(&st, plan, ov, &sys)
     }
@@ -1495,7 +1520,7 @@ impl Governor {
     pub fn admit(&self, plan: &Plan, ov: &Overrides) -> Admission {
         let sys = self.system();
         let cfg = self.config();
-        let mut st = self.inner.state.lock().unwrap();
+        let mut st = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
         st.settle_credit(sys.available_bytes, Duration::from_millis(cfg.credit_ttl_ms));
         let verdict = self.assess(&st, plan, ov, &sys);
         let mut reservations = Vec::new();
@@ -1537,7 +1562,7 @@ impl Governor {
         if bytes == 0 || ttl.is_zero() {
             return;
         }
-        let mut st = self.inner.state.lock().unwrap();
+        let mut st = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
         if st.credit > 0 {
             st.settle_credit(Some(available), ttl);
         }
@@ -1551,7 +1576,7 @@ impl Governor {
     pub fn released_credit_bytes(&self) -> u64 {
         let sys = self.system();
         let ttl = Duration::from_millis(self.config().credit_ttl_ms);
-        let mut st = self.inner.state.lock().unwrap();
+        let mut st = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
         st.settle_credit(sys.available_bytes, ttl);
         if sys.available_bytes.is_some() {
             st.credit
@@ -1562,14 +1587,14 @@ impl Governor {
 
     /// Bytes currently on the books (pending + resident).
     pub fn reserved_bytes(&self) -> u64 {
-        let st = self.inner.state.lock().unwrap();
+        let st = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
         st.pending() + st.resident()
     }
 
     pub fn status(&self) -> Status {
         let system = self.system();
         let cfg = self.config();
-        let mut st = self.inner.state.lock().unwrap();
+        let mut st = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
         st.settle_credit(system.available_bytes, Duration::from_millis(cfg.credit_ttl_ms));
         let mut by_kind: BTreeMap<String, KindTotals> = BTreeMap::new();
         for e in st.entries.values() {
@@ -1586,10 +1611,14 @@ impl Governor {
             .inner
             .scopes
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .iter()
             .filter_map(|w| w.upgrade())
-            .map(|s| SessionPolicy { id: s.id, label: s.label.clone(), policy: *s.policy.lock().unwrap() })
+            .map(|s| SessionPolicy {
+                id: s.id,
+                label: s.label.clone(),
+                policy: *s.policy.lock().unwrap_or_else(|p| p.into_inner()),
+            })
             .collect();
         let (effective, effective_scope) = self.effective_policy(&Overrides::none());
         let layer = self.settings_layer();

@@ -23,13 +23,13 @@ use std::io::{BufRead, BufReader};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct OpenAiProviderConfig {
     pub id: String,
     /// Base URL without trailing slash (e.g. `http://127.0.0.1:8080`, `http://127.0.0.1:8000`,
     /// or `http://127.0.0.1:11434`).
     pub base_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub api_key: Option<String>,
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
@@ -38,6 +38,90 @@ pub struct OpenAiProviderConfig {
     /// Whether the upstream server supports OpenAI `logprobs` / `top_logprobs`.
     #[serde(default)]
     pub supports_logprobs: bool,
+}
+
+impl std::fmt::Debug for OpenAiProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiProviderConfig")
+            .field("id", &self.id)
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("timeout_secs", &self.timeout_secs)
+            .field("default_model", &self.default_model)
+            .field("supports_logprobs", &self.supports_logprobs)
+            .finish()
+    }
+}
+
+const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Validates an external HTTP provider base URL against cloud link-local/IMDS SSRF targets
+/// while still allowing localhost and LAN homelab endpoints.
+pub fn validate_provider_url(raw: &str) -> Result<()> {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        bail!("provider url must start with http:// or https://, got {raw:?}");
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .with_context(|| format!("invalid provider url {raw:?}"))?;
+    let host = parsed
+        .host_str()
+        .map(|h| h.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| anyhow!("provider url must include a valid host: {raw:?}"))?;
+
+    if matches!(
+        host.as_str(),
+        "metadata.google.internal" | "metadata.goog" | "metadata.azure.internal" | "metadata.aws.internal"
+    ) || host.ends_with(".metadata.google.internal")
+    {
+        bail!("provider url targets blocked cloud metadata host {host:?}");
+    }
+
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let blocked = match ip {
+            std::net::IpAddr::V4(v4) => v4.is_link_local(),
+            std::net::IpAddr::V6(v6) => {
+                let ec2_imds: std::net::Ipv6Addr = "fd00:ec2::254".parse().expect("valid constant IPv6");
+                let link_local_v6 = (v6.segments()[0] & 0xffc0) == 0xfe80;
+                let mapped_link_local = v6.to_ipv4_mapped().map(|v4| v4.is_link_local()).unwrap_or(false);
+                v6 == ec2_imds || link_local_v6 || mapped_link_local
+            }
+        };
+        if blocked {
+            bail!("provider url targets blocked link-local/metadata IP {ip}");
+        }
+    }
+    Ok(())
+}
+
+fn read_bounded_sse_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> Result<Option<String>> {
+    buf.clear();
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len() + take > MAX_SSE_LINE_BYTES {
+                bail!("SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit");
+            }
+            buf.extend_from_slice(&chunk[..take]);
+            reader.consume(take);
+            break;
+        }
+        if buf.len() + chunk.len() > MAX_SSE_LINE_BYTES {
+            bail!("SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit");
+        }
+        buf.extend_from_slice(chunk);
+        let n = chunk.len();
+        reader.consume(n);
+    }
+    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
 }
 
 fn default_timeout_secs() -> u64 {
@@ -72,7 +156,9 @@ pub struct OpenAiHttpProvider {
 impl OpenAiHttpProvider {
     pub fn new(mut cfg: OpenAiProviderConfig) -> Result<Self> {
         cfg.base_url = cfg.base_url.trim_end_matches('/').to_string();
+        validate_provider_url(&cfg.base_url)?;
         let client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(cfg.timeout_secs.max(1)))
             .build()
             .context("building OpenAI HTTP client")?;
@@ -82,6 +168,127 @@ impl OpenAiHttpProvider {
             cached_props: RwLock::new(None),
             cached_descriptors: RwLock::new(HashMap::new()),
         })
+    }
+
+    /// Probes upstream `/v1/models` (and `llama-server` `/health`) with an explicit timeout.
+    pub fn health_with_timeout(&self, timeout: Duration) -> ProviderHealth {
+        let url = self.endpoint("/v1/models");
+        match self.auth(self.client.get(&url).timeout(timeout)).send() {
+            Ok(r) if r.status().is_success() => ProviderHealth {
+                provider_id: self.cfg.id.clone(),
+                kind: self.kind().into(),
+                healthy: true,
+                detail: format!("reachable at {}", self.cfg.base_url),
+                compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
+            },
+            Ok(r) if r.status().as_u16() == 503 => {
+                let body = r.text().unwrap_or_default();
+                let detail = if body.contains("Loading model") || body.contains("unavailable") {
+                    format!("server busy / loading model at {} (HTTP 503)", self.cfg.base_url)
+                } else {
+                    format!("HTTP 503 from {url}")
+                };
+                ProviderHealth {
+                    provider_id: self.cfg.id.clone(),
+                    kind: self.kind().into(),
+                    healthy: false,
+                    detail,
+                    compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
+                }
+            }
+            Ok(r) => {
+                let health_url = self.root_endpoint("/health");
+                if let Ok(hr) = self.auth(self.client.get(&health_url).timeout(timeout)).send() {
+                    if hr.status().is_success() {
+                        if let Ok(v) = hr.json::<Value>() {
+                            if let Some(st) = v.get("status").and_then(Value::as_str) {
+                                return ProviderHealth {
+                                    provider_id: self.cfg.id.clone(),
+                                    kind: self.kind().into(),
+                                    healthy: st == "ok" || st == "healthy",
+                                    detail: format!("llama-server status={st} at {}", self.cfg.base_url),
+                                    compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
+                                };
+                            }
+                        }
+                    }
+                }
+                ProviderHealth {
+                    provider_id: self.cfg.id.clone(),
+                    kind: self.kind().into(),
+                    healthy: false,
+                    detail: format!("HTTP {} from {}", r.status(), url),
+                    compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
+                }
+            }
+            Err(e) => ProviderHealth {
+                provider_id: self.cfg.id.clone(),
+                kind: self.kind().into(),
+                healthy: false,
+                detail: format!("unreachable ({e})"),
+                compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
+            },
+        }
+    }
+
+    /// Discovers models from `/v1/models` and optional `/props` with an explicit timeout.
+    pub fn discover_with_timeout(&self, timeout: Duration) -> Result<Vec<ModelDescriptor>> {
+        let url = self.endpoint("/v1/models");
+        let resp = self
+            .auth(self.client.get(&url).timeout(timeout))
+            .send()
+            .with_context(|| format!("GET {url}"))?;
+        let props_timeout = timeout.min(Duration::from_secs(5));
+        if !resp.status().is_success() {
+            let props = self.fetch_llama_props_with_timeout(true, props_timeout);
+            if let Some(def) = &self.cfg.default_model {
+                return Ok(vec![self.descriptor_for(def, None, props.as_ref(), None)]);
+            }
+            if let Some(alias) = props.as_ref().and_then(|p| p.get("model_alias")).and_then(Value::as_str) {
+                return Ok(vec![self.descriptor_for(alias, Some("llamacpp"), props.as_ref(), None)]);
+            }
+            bail!("GET {url} returned HTTP {}", resp.status());
+        }
+        let server_hdr_llama = resp
+            .headers()
+            .get(reqwest::header::SERVER)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_ascii_lowercase().contains("llama"))
+            .unwrap_or(false);
+        let body: Value = resp.json().with_context(|| format!("parsing JSON from {url}"))?;
+        let items: Vec<&Value> = body.get("data").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
+        let looks_like_llama = server_hdr_llama
+            || items.is_empty()
+            || items.iter().any(|it| {
+                it.get("owned_by")
+                    .and_then(Value::as_str)
+                    .map(|o| o.eq_ignore_ascii_case("llamacpp"))
+                    .unwrap_or(false)
+                    || it.get("meta").is_some()
+            });
+        let props = if looks_like_llama { self.fetch_llama_props_with_timeout(true, props_timeout) } else { None };
+        let mut out = Vec::new();
+        for item in items {
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                let owner = item.get("owned_by").and_then(Value::as_str);
+                out.push(self.descriptor_for(id, owner, props.as_ref(), Some(item)));
+            }
+        }
+        if out.is_empty() {
+            if let Some(def) = &self.cfg.default_model {
+                out.push(self.descriptor_for(def, None, props.as_ref(), None));
+            } else if let Some(alias) = props.as_ref().and_then(|p| p.get("model_alias")).and_then(Value::as_str) {
+                out.push(self.descriptor_for(alias, Some("llamacpp"), props.as_ref(), None));
+            }
+        }
+        {
+            let mut cache = self.cached_descriptors.write().unwrap_or_else(|p| p.into_inner());
+            cache.clear();
+            for d in &out {
+                cache.insert(d.id.clone(), d.clone());
+            }
+        }
+        Ok(out)
     }
 
     pub fn config(&self) -> &OpenAiProviderConfig {
@@ -109,7 +316,7 @@ impl OpenAiHttpProvider {
     }
 
     /// Opportunistically probes `llama-server`'s `GET /props` endpoint (cached once per provider).
-    fn fetch_llama_props(&self, force_refresh: bool) -> Option<Value> {
+    fn fetch_llama_props_with_timeout(&self, force_refresh: bool, timeout: Duration) -> Option<Value> {
         if !force_refresh {
             if let Some(cached) = self.cached_props.read().unwrap_or_else(|p| p.into_inner()).as_ref() {
                 return cached.clone();
@@ -117,7 +324,7 @@ impl OpenAiHttpProvider {
         }
         let url = self.root_endpoint("/props");
         let parsed = self
-            .auth(self.client.get(&url).timeout(Duration::from_secs(5)))
+            .auth(self.client.get(&url).timeout(timeout))
             .send()
             .ok()
             .filter(|r| r.status().is_success())
@@ -214,119 +421,11 @@ impl InferenceProvider for OpenAiHttpProvider {
     }
 
     fn health(&self) -> ProviderHealth {
-        let url = self.endpoint("/v1/models");
-        match self.auth(self.client.get(&url).timeout(Duration::from_secs(5))).send() {
-            Ok(r) if r.status().is_success() => ProviderHealth {
-                provider_id: self.cfg.id.clone(),
-                kind: self.kind().into(),
-                healthy: true,
-                detail: format!("reachable at {}", self.cfg.base_url),
-                compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
-            },
-            Ok(r) if r.status().as_u16() == 503 => {
-                let body = r.text().unwrap_or_default();
-                let detail = if body.contains("Loading model") || body.contains("unavailable") {
-                    format!("server busy / loading model at {} (HTTP 503)", self.cfg.base_url)
-                } else {
-                    format!("HTTP 503 from {url}")
-                };
-                ProviderHealth {
-                    provider_id: self.cfg.id.clone(),
-                    kind: self.kind().into(),
-                    healthy: false,
-                    detail,
-                    compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
-                }
-            }
-            Ok(r) => {
-                // Fall back to llama-server `/health` if `/v1/models` returned a non-2xx status.
-                let health_url = self.root_endpoint("/health");
-                if let Ok(hr) = self.auth(self.client.get(&health_url).timeout(Duration::from_secs(5))).send() {
-                    if hr.status().is_success() {
-                        if let Ok(v) = hr.json::<Value>() {
-                            if let Some(st) = v.get("status").and_then(Value::as_str) {
-                                return ProviderHealth {
-                                    provider_id: self.cfg.id.clone(),
-                                    kind: self.kind().into(),
-                                    healthy: st == "ok" || st == "healthy",
-                                    detail: format!("llama-server status={st} at {}", self.cfg.base_url),
-                                    compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
-                                };
-                            }
-                        }
-                    }
-                }
-                ProviderHealth {
-                    provider_id: self.cfg.id.clone(),
-                    kind: self.kind().into(),
-                    healthy: false,
-                    detail: format!("HTTP {} from {}", r.status(), url),
-                    compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
-                }
-            }
-            Err(e) => ProviderHealth {
-                provider_id: self.cfg.id.clone(),
-                kind: self.kind().into(),
-                healthy: false,
-                detail: format!("unreachable ({e})"),
-                compiled_ffi: compiled_ffi_backends().into_iter().map(String::from).collect(),
-            },
-        }
+        self.health_with_timeout(Duration::from_secs(5))
     }
 
     fn discover(&self) -> Result<Vec<ModelDescriptor>> {
-        let url = self.endpoint("/v1/models");
-        let resp = self.auth(self.client.get(&url)).send().with_context(|| format!("GET {url}"))?;
-        if !resp.status().is_success() {
-            let props = self.fetch_llama_props(true);
-            if let Some(def) = &self.cfg.default_model {
-                return Ok(vec![self.descriptor_for(def, None, props.as_ref(), None)]);
-            }
-            if let Some(alias) = props.as_ref().and_then(|p| p.get("model_alias")).and_then(Value::as_str) {
-                return Ok(vec![self.descriptor_for(alias, Some("llamacpp"), props.as_ref(), None)]);
-            }
-            bail!("GET {url} returned HTTP {}", resp.status());
-        }
-        let server_hdr_llama = resp
-            .headers()
-            .get(reqwest::header::SERVER)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_ascii_lowercase().contains("llama"))
-            .unwrap_or(false);
-        let body: Value = resp.json().with_context(|| format!("parsing JSON from {url}"))?;
-        let items: Vec<&Value> = body.get("data").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
-        let looks_like_llama = server_hdr_llama
-            || items.is_empty()
-            || items.iter().any(|it| {
-                it.get("owned_by")
-                    .and_then(Value::as_str)
-                    .map(|o| o.eq_ignore_ascii_case("llamacpp"))
-                    .unwrap_or(false)
-                    || it.get("meta").is_some()
-            });
-        let props = if looks_like_llama { self.fetch_llama_props(true) } else { None };
-        let mut out = Vec::new();
-        for item in items {
-            if let Some(id) = item.get("id").and_then(Value::as_str) {
-                let owner = item.get("owned_by").and_then(Value::as_str);
-                out.push(self.descriptor_for(id, owner, props.as_ref(), Some(item)));
-            }
-        }
-        if out.is_empty() {
-            if let Some(def) = &self.cfg.default_model {
-                out.push(self.descriptor_for(def, None, props.as_ref(), None));
-            } else if let Some(alias) = props.as_ref().and_then(|p| p.get("model_alias")).and_then(Value::as_str) {
-                out.push(self.descriptor_for(alias, Some("llamacpp"), props.as_ref(), None));
-            }
-        }
-        {
-            let mut cache = self.cached_descriptors.write().unwrap_or_else(|p| p.into_inner());
-            cache.clear();
-            for d in &out {
-                cache.insert(d.id.clone(), d.clone());
-            }
-        }
-        Ok(out)
+        self.discover_with_timeout(Duration::from_secs(self.cfg.timeout_secs.max(1)))
     }
 
     fn load(&self, model_id: &str) -> Result<Arc<dyn ProviderModel>> {
@@ -537,10 +636,11 @@ impl ProviderModel for OpenAiHttpModel {
 
         if streaming {
             let mut reader = BufReader::new(resp);
-            let mut line = String::new();
+            let mut line_buf = Vec::new();
             let mut text = String::new();
             let mut reasoning = String::new();
-            let mut finish_reason = "stop".to_string();
+            let mut explicit_finish: Option<String> = None;
+            let mut saw_done = false;
             let mut logprobs = Vec::new();
             let mut chunk_tokens = 0usize;
             let mut prompt_tokens = None;
@@ -548,27 +648,34 @@ impl ProviderModel for OpenAiHttpModel {
             let mut timings = None;
 
             loop {
-                line.clear();
-                let n = reader.read_line(&mut line)?;
-                if n == 0 {
+                let Some(line) = read_bounded_sse_line(&mut reader, &mut line_buf)? else {
                     break;
-                }
+                };
                 let trimmed = line.trim();
                 let Some(data) = trimmed.strip_prefix("data:") else { continue };
                 let data = data.trim();
                 if data == "[DONE]" {
+                    saw_done = true;
                     if let Some(cb) = on_chunk.as_deref_mut() {
                         cb(GenerateChunk {
                             text: String::new(),
                             reasoning: None,
                             logprob: None,
                             finished: true,
-                            finish_reason: Some(finish_reason.clone()),
+                            finish_reason: Some(explicit_finish.clone().unwrap_or_else(|| "stop".to_string())),
                         });
                     }
                     break;
                 }
                 let Ok(ev) = serde_json::from_str::<Value>(data) else { continue };
+                if let Some(err_val) = ev.get("error").filter(|e| !e.is_null()) {
+                    let msg = err_val
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                        .unwrap_or_else(|| err_val.to_string());
+                    bail!("SSE error from {url}: {msg}");
+                }
                 if let Some(pt) = ev.pointer("/usage/prompt_tokens").and_then(Value::as_u64) {
                     prompt_tokens = Some(pt as usize);
                 }
@@ -591,17 +698,18 @@ impl ProviderModel for OpenAiHttpModel {
                     .unwrap_or("");
                 let fr = choice.get("finish_reason").and_then(Value::as_str).map(String::from);
                 if let Some(r) = &fr {
-                    finish_reason = r.clone();
+                    explicit_finish = Some(r.clone());
                 }
                 let mut lps = Self::parse_logprobs(choice);
                 let first_lp = lps.first().cloned();
                 logprobs.append(&mut lps);
                 if !delta_text.is_empty() {
                     text.push_str(delta_text);
-                    chunk_tokens += 1;
                 }
                 if !delta_reasoning.is_empty() {
                     reasoning.push_str(delta_reasoning);
+                }
+                if !delta_text.is_empty() || !delta_reasoning.is_empty() {
                     chunk_tokens += 1;
                 }
                 if !delta_text.is_empty() || !delta_reasoning.is_empty() || fr.is_some() {
@@ -616,6 +724,16 @@ impl ProviderModel for OpenAiHttpModel {
                     }
                 }
             }
+
+            let finish_reason = if let Some(fr) = explicit_finish {
+                fr
+            } else if saw_done {
+                "stop".to_string()
+            } else if text.is_empty() && reasoning.is_empty() && chunk_tokens == 0 {
+                bail!("SSE stream from {url} ended at EOF without [DONE], finish_reason, or content");
+            } else {
+                "incomplete".to_string()
+            };
 
             let (final_reasoning, final_text) = if reasoning.is_empty() {
                 split_reasoning(&text)
@@ -639,6 +757,14 @@ impl ProviderModel for OpenAiHttpModel {
             })
         } else {
             let body: Value = resp.json().with_context(|| format!("parsing response JSON from {url}"))?;
+            if let Some(err_val) = body.get("error").filter(|e| !e.is_null()) {
+                let msg = err_val
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .unwrap_or_else(|| err_val.to_string());
+                bail!("OpenAI response error from {url}: {msg}");
+            }
             let choice = body.pointer("/choices/0").ok_or_else(|| anyhow!("missing choices[0] in OpenAI response"))?;
             let raw_text = choice
                 .pointer("/message/content")

@@ -5,8 +5,8 @@
 //! one-shot timer. Executes under the creator's `Principal` (preserving full RBAC/ACL and
 //! audit trails), publishes live `scheduler` bus events, and persists to `schedules.json`.
 
-use crate::auth::Principal;
-use crate::bus::Caller;
+use crate::auth::{PathPolicy, Principal, Role};
+use crate::bus::{CallFrame, Caller};
 use crate::harness::PlaybookSpec;
 use crate::ops::{self, Ctx};
 use crate::workflow::WorkflowGraph;
@@ -74,6 +74,19 @@ pub struct ScheduleRunLog {
     pub artifact_uri: Option<String>,
 }
 
+fn legacy_fallback_principal() -> Principal {
+    Principal {
+        id: "legacy:unknown".into(),
+        name: "legacy".into(),
+        role: Role::Viewer,
+        allow_ops: Some(Vec::new()),
+        deny_ops: Vec::new(),
+        budget: None,
+        paths: PathPolicy::sandboxed(Vec::new(), Vec::new()),
+        auth_method: "legacy".into(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduleRecord {
     pub id: String,
@@ -82,8 +95,7 @@ pub struct ScheduleRecord {
     pub trigger: ScheduleTrigger,
     pub target: ScheduleTarget,
     pub owner: String,
-    #[serde(skip_serializing)]
-    #[serde(default = "Principal::local_admin")]
+    #[serde(default = "legacy_fallback_principal")]
     pub principal: Principal,
     pub created_utc: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,37 +127,61 @@ fn default_sched_schema() -> String {
 
 // ---- Pure-Rust 5-field Cron Matcher --------------------------------------------------------
 
-fn match_field(field: &str, value: u32, min: u32, max: u32) -> Result<bool> {
-    for part in field.split(',') {
-        let part = part.trim();
-        if part == "*" {
-            return Ok(true);
+fn parse_cron_field(field: &str, min: u32, max: u32) -> Result<Vec<(u32, u32, u32)>> {
+    let trimmed = field.trim();
+    if trimmed.is_empty() {
+        return Err(ops::bad("cron field cannot be empty"));
+    }
+    let mut specs = Vec::new();
+    for raw_part in trimmed.split(',') {
+        let part = raw_part.trim();
+        if part.is_empty() {
+            return Err(ops::bad(format!("empty cron segment in {field:?}")));
         }
-        let (range_part, step) = match part.split_once('/') {
+        let (range_part, step, has_step) = match part.split_once('/') {
             Some((r, s)) => {
+                let r = r.trim();
+                let s = s.trim();
+                if r.is_empty() {
+                    return Err(ops::bad(format!("invalid cron segment {part:?}")));
+                }
                 let st: u32 = s.parse().map_err(|_| ops::bad(format!("invalid cron step {s:?}")))?;
                 if st == 0 {
                     return Err(ops::bad("cron step cannot be 0"));
                 }
-                (r, st)
+                (r, st, true)
             }
-            None => (part, 1),
+            None => (part, 1, false),
         };
         let (lo, hi) = if range_part == "*" {
             (min, max)
         } else if let Some((a, b)) = range_part.split_once('-') {
-            let a: u32 = a.parse().map_err(|_| ops::bad(format!("invalid cron value {a:?}")))?;
-            let b: u32 = b.parse().map_err(|_| ops::bad(format!("invalid cron value {b:?}")))?;
+            let a: u32 = a.trim().parse().map_err(|_| ops::bad(format!("invalid cron value {a:?}")))?;
+            let b: u32 = b.trim().parse().map_err(|_| ops::bad(format!("invalid cron value {b:?}")))?;
+            if a < min || b > max || a > b {
+                return Err(ops::bad(format!("cron range {a}-{b} out of bounds {min}..={max}")));
+            }
             (a, b)
         } else {
             let a: u32 = range_part.parse().map_err(|_| ops::bad(format!("invalid cron value {range_part:?}")))?;
-            if part.contains('/') { (a, max) } else { (a, a) }
+            if a < min || a > max {
+                return Err(ops::bad(format!("cron value {a} out of bounds {min}..={max}")));
+            }
+            if has_step { (a, max) } else { (a, a) }
         };
-        if value >= lo && value <= hi && (value - lo) % step == 0 {
-            return Ok(true);
-        }
+        specs.push((lo, hi, step));
     }
-    Ok(false)
+    Ok(specs)
+}
+
+fn match_parsed(specs: &[(u32, u32, u32)], value: u32) -> bool {
+    specs.iter().any(|&(lo, hi, step)| value >= lo && value <= hi && (value - lo) % step == 0)
+}
+
+#[allow(dead_code)]
+fn match_field(field: &str, value: u32, min: u32, max: u32) -> Result<bool> {
+    let specs = parse_cron_field(field, min, max)?;
+    Ok(match_parsed(&specs, value))
 }
 
 pub fn validate_cron(expr: &str) -> Result<()> {
@@ -153,11 +189,11 @@ pub fn validate_cron(expr: &str) -> Result<()> {
     if parts.len() != 5 {
         return Err(ops::bad("cron expression must have 5 fields: `min hour dom month dow`"));
     }
-    let _ = match_field(parts[0], 0, 0, 59)?;
-    let _ = match_field(parts[1], 0, 0, 23)?;
-    let _ = match_field(parts[2], 1, 1, 31)?;
-    let _ = match_field(parts[3], 1, 1, 12)?;
-    let _ = match_field(parts[4], 0, 0, 6)?;
+    parse_cron_field(parts[0], 0, 59)?;
+    parse_cron_field(parts[1], 0, 23)?;
+    parse_cron_field(parts[2], 1, 31)?;
+    parse_cron_field(parts[3], 1, 12)?;
+    parse_cron_field(parts[4], 0, 6)?;
     Ok(())
 }
 
@@ -166,6 +202,12 @@ pub fn next_cron_after(expr: &str, after: DateTime<Utc>) -> Result<DateTime<Utc>
     if parts.len() != 5 {
         return Err(ops::bad("cron expression must have 5 fields"));
     }
+    let min_spec = parse_cron_field(parts[0], 0, 59)?;
+    let hour_spec = parse_cron_field(parts[1], 0, 23)?;
+    let dom_spec = parse_cron_field(parts[2], 1, 31)?;
+    let month_spec = parse_cron_field(parts[3], 1, 12)?;
+    let dow_spec = parse_cron_field(parts[4], 0, 6)?;
+
     // Start at the next whole minute
     let mut t = (after + ChronoDuration::minutes(1))
         .with_second(0)
@@ -175,11 +217,11 @@ pub fn next_cron_after(expr: &str, after: DateTime<Utc>) -> Result<DateTime<Utc>
     // Search up to 366 days ahead
     for _ in 0..(366 * 24 * 60) {
         let dow = t.weekday().num_days_from_sunday();
-        if match_field(parts[3], t.month(), 1, 12)?
-            && match_field(parts[2], t.day(), 1, 31)?
-            && match_field(parts[4], dow, 0, 6)?
-            && match_field(parts[1], t.hour(), 0, 23)?
-            && match_field(parts[0], t.minute(), 0, 59)?
+        if match_parsed(&month_spec, t.month())
+            && match_parsed(&dom_spec, t.day())
+            && match_parsed(&dow_spec, dow)
+            && match_parsed(&hour_spec, t.hour())
+            && match_parsed(&min_spec, t.minute())
         {
             return Ok(t);
         }
@@ -347,7 +389,19 @@ impl SchedulerManager {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).items.clone()
     }
 
-    pub fn control(&self, ctx: &Arc<Ctx>, id: &str, action: &str) -> Result<Value> {
+    fn check_control_access(caller: &Caller, rec: &ScheduleRecord, action: &str) -> Result<()> {
+        let allowed = caller.principal.role == Role::Admin
+            || (rec.principal.id == caller.principal.id && caller.principal.role >= rec.principal.role);
+        if !allowed {
+            return Err(ops::forbidden(format!(
+                "permission denied: cannot {action} schedule {:?}",
+                rec.id
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn control(&self, ctx: &Arc<Ctx>, caller: &Caller, id: &str, action: &str) -> Result<Value> {
         match action {
             "enable" | "disable" => {
                 let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -356,6 +410,7 @@ impl SchedulerManager {
                     .iter_mut()
                     .find(|s| s.id == id)
                     .ok_or_else(|| ops::bad(format!("unknown schedule {id:?}")))?;
+                Self::check_control_access(caller, rec, action)?;
                 rec.enabled = action == "enable";
                 rec.next_run_utc = if rec.enabled {
                     compute_next_run(&rec.trigger, Utc::now(), true)?
@@ -373,6 +428,9 @@ impl SchedulerManager {
             }
             "delete" => {
                 let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(rec) = st.items.iter().find(|s| s.id == id) {
+                    Self::check_control_access(caller, rec, "delete")?;
+                }
                 let before = st.items.len();
                 st.items.retain(|s| s.id != id);
                 let deleted = st.items.len() != before;
@@ -389,6 +447,13 @@ impl SchedulerManager {
                         .cloned()
                         .ok_or_else(|| ops::bad(format!("unknown schedule {id:?}")))?
                 };
+                Self::check_control_access(caller, &rec, "run_now")?;
+                if rec.max_runs.is_some_and(|m| rec.run_count >= m) {
+                    return Err(ops::forbidden(format!(
+                        "schedule {id:?} has reached its max_runs limit ({})",
+                        rec.max_runs.unwrap_or(0)
+                    )));
+                }
                 let log = execute_scheduled(ctx, &rec);
                 self.record_outcome(ctx, &rec.id, log.clone(), false);
                 Ok(json!({"id": id, "run": log}))
@@ -472,54 +537,70 @@ impl SchedulerManager {
 fn execute_scheduled(ctx: &Arc<Ctx>, rec: &ScheduleRecord) -> ScheduleRunLog {
     let t0 = std::time::Instant::now();
     let started_utc = now_utc();
-    let caller = Caller::new("scheduler", format!("sched:{}", rec.id), false)
-        .with_principal(rec.principal.clone());
 
-    let res: Result<(Value, Option<String>)> = match &rec.target {
-        ScheduleTarget::Workflow { id, graph, inputs } => {
-            let wf = match (graph, id) {
-                (Some(g), _) => Ok(g.clone()),
-                (None, Some(wid)) => ctx.workflows.load(wid),
-                _ => Err(ops::bad("scheduled workflow missing `id` or `graph`")),
-            };
-            wf.and_then(|g| {
-                let r = ctx.workflows.run_graph(ctx, caller, g, inputs.clone(), true)?;
+    let res: Result<(Value, Option<String>)> = (|| {
+        let resolved_principal = if rec.principal.id.starts_with("user:") || rec.principal.id.starts_with("key:") {
+            ctx.auth
+                .recheck_principal(&rec.principal.id)
+                .ok_or_else(|| {
+                    ops::forbidden(format!(
+                        "scheduled principal {:?} is inactive, revoked, or no longer exists",
+                        rec.principal.id
+                    ))
+                })?
+        } else {
+            rec.principal.clone()
+        };
+
+        let caller = Caller::new("scheduler", format!("sched:{}", rec.id), false)
+            .with_principal(resolved_principal);
+        let frame = CallFrame::new(&ctx.bus, &caller, format!("sched:{}", rec.id))
+            .on_topic(TOPIC_SCHEDULER);
+        let _guard = frame.enter();
+
+        match &rec.target {
+            ScheduleTarget::Workflow { id, graph, inputs } => {
+                caller.principal.can_call("workflow_run")?;
+                let wf = match (graph, id) {
+                    (Some(g), _) => g.clone(),
+                    (None, Some(wid)) => ctx.workflows.load(wid)?,
+                    _ => return Err(ops::bad("scheduled workflow missing `id` or `graph`")),
+                };
+                let r = ctx.workflows.run_graph(ctx, caller, wf, inputs.clone(), true)?;
                 let art = r.artifacts.last().cloned();
                 Ok((json!(r), art))
-            })
-        }
-        ScheduleTarget::Script { source, notebook_id } => {
-            let src_text = match (source, notebook_id) {
-                (Some(s), _) => Ok(s.clone()),
-                (None, Some(nbid)) => ctx.scripts.load_notebook(nbid).map(|nb| {
-                    nb.cells
-                        .into_iter()
-                        .filter(|c| c.kind == "code")
-                        .map(|c| c.source)
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                }),
-                _ => Err(ops::bad("scheduled script missing `source` or `notebook_id`")),
-            };
-            src_text.and_then(|code| {
+            }
+            ScheduleTarget::Script { source, notebook_id } => {
+                caller.principal.can_call("script_run")?;
+                let code = match (source, notebook_id) {
+                    (Some(s), _) => s.clone(),
+                    (None, Some(nbid)) => ctx.scripts.load_notebook(nbid).map(|nb| {
+                        nb.cells
+                            .into_iter()
+                            .filter(|c| c.kind == "code")
+                            .map(|c| c.source)
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })?,
+                    _ => return Err(ops::bad("scheduled script missing `source` or `notebook_id`")),
+                };
                 let r = ctx.scripts.eval_script(ctx, &caller, &code, None, true, None)?;
                 let art = r.artifacts.last().cloned();
                 Ok((json!(r), art))
-            })
-        }
-        ScheduleTarget::Harness { spec } => {
-            ctx.harness.start_playbook(ctx, caller, spec.clone(), 20_000).map(|v| {
+            }
+            ScheduleTarget::Harness { spec } => {
+                caller.principal.can_call("harness_run")?;
+                let v = ctx.harness.start_playbook(ctx, caller, spec.clone(), 20_000)?;
                 let art = v.artifacts.last().cloned();
-                (json!(v), art)
-            })
+                Ok((json!(v), art))
+            }
+            ScheduleTarget::Op { op, arguments, node } => {
+                let target = node.as_deref().unwrap_or("local");
+                let (_, v) = ctx.cluster.dispatch(ctx, &caller, target, op, arguments.clone(), 120)?;
+                Ok((v, None))
+            }
         }
-        ScheduleTarget::Op { op, arguments, node } => {
-            let target = node.as_deref().unwrap_or("local");
-            ctx.cluster
-                .dispatch(ctx, &caller, target, op, arguments.clone(), 120)
-                .map(|(_, v)| (v, None))
-        }
-    };
+    })();
 
     let dur = t0.elapsed().as_millis() as u64;
     match res {
@@ -550,5 +631,51 @@ fn execute_scheduled(ctx: &Arc<Ctx>, rec: &ScheduleRecord) -> ScheduleRunLog {
             error: Some(format!("{e:#}")),
             artifact_uri: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cron_validation_rejects_invalid_segments_and_ranges_immediately() {
+        assert!(validate_cron("0 4 * * *").is_ok());
+        assert!(validate_cron("*/15 0,12 1-15 * 1-5").is_ok());
+        assert!(validate_cron("*,bad * * * *").is_err());
+        assert!(validate_cron("*,*/0 * * * *").is_err());
+        assert!(validate_cron("20-5 * * * *").is_err());
+        assert!(validate_cron("99 * * * *").is_err());
+        assert!(validate_cron("0 0 0 * *").is_err());
+        assert!(validate_cron("1,,2 * * * *").is_err());
+    }
+
+    #[test]
+    fn schedule_record_persists_principal_and_uses_least_privilege_legacy_fallback() {
+        let legacy_json = json!({
+            "id": "sch-123",
+            "name": "legacy",
+            "enabled": true,
+            "trigger": {"type": "interval", "every_s": 60},
+            "target": {"kind": "op", "op": "models", "arguments": {}},
+            "owner": "old-user",
+            "created_utc": "2026-01-01T00:00:00Z",
+            "run_count": 0
+        });
+        let legacy: ScheduleRecord = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy.principal.role, Role::Viewer);
+        assert_eq!(legacy.principal.allow_ops, Some(Vec::new()));
+
+        let mut alice = Principal::local_admin();
+        alice.id = "user:alice".into();
+        alice.name = "alice".into();
+        alice.role = Role::Researcher;
+        let rec = ScheduleRecord {
+            principal: alice.clone(),
+            ..legacy
+        };
+        let roundtrip: ScheduleRecord = serde_json::from_value(serde_json::to_value(&rec).unwrap()).unwrap();
+        assert_eq!(roundtrip.principal.id, "user:alice");
+        assert_eq!(roundtrip.principal.role, Role::Researcher);
     }
 }

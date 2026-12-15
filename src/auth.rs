@@ -16,7 +16,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -332,16 +332,27 @@ impl PathPolicy {
         if self.unrestricted {
             return Ok(());
         }
-        let target = canonical_or_ancestor(path);
-        let mut allowed = self.read_roots.clone();
-        allowed.push(models_root.to_path_buf());
-        if allowed.iter().any(|r| target.starts_with(canonical_or_ancestor(r))) {
-            return Ok(());
+        let mut allowed: Vec<PathBuf> = self.read_roots.iter().map(|r| canonical_or_ancestor(r)).collect();
+        allowed.push(canonical_or_ancestor(models_root));
+        let in_allowed = |p: &Path| {
+            let target = canonical_or_ancestor(p);
+            allowed.iter().any(|r| target.starts_with(r))
+        };
+        if !in_allowed(path) {
+            return Err(ops::forbidden(format!(
+                "path sandbox: reading {} is outside allowed read roots",
+                path.display()
+            )));
         }
-        Err(ops::forbidden(format!(
-            "path sandbox: reading {} is outside allowed read roots",
-            path.display()
-        )))
+        // Relative paths may be resolved by operations against either CWD or `models_root`
+        // (`ctx.root`); require both interpretations to stay inside the allowed read roots.
+        if path.is_relative() && !in_allowed(&models_root.join(path)) {
+            return Err(ops::forbidden(format!(
+                "path sandbox: reading {} is outside allowed read roots",
+                path.display()
+            )));
+        }
+        Ok(())
     }
 
     pub fn check_write(&self, path: &Path) -> Result<()> {
@@ -375,6 +386,8 @@ pub fn canonical_or_ancestor(path: &Path) -> PathBuf {
     while !cur.exists() {
         if let Some(name) = cur.file_name() {
             tail.push(name.to_os_string());
+        } else if matches!(cur.components().next_back(), Some(std::path::Component::ParentDir)) {
+            tail.push(std::ffi::OsString::from(".."));
         }
         match cur.parent() {
             Some(p) if p != cur => cur = p,
@@ -409,6 +422,10 @@ const READ_PATH_KEYS: &[&str] = &[
     "adapter",
     "vector",
     "session_file",
+    "summarize",
+    "baseline",
+    "tokenizer",
+    "data_base",
 ];
 
 const MODEL_REF_KEYS: &[&str] = &[
@@ -440,29 +457,42 @@ fn check_read_paths_recursive(
     models_root: &Path,
     v: &Value,
     depth: usize,
+    in_transform: bool,
 ) -> Result<()> {
-    if depth > 6 {
+    if depth > 16 {
         return Ok(());
     }
     let Some(obj) = v.as_object() else {
         if let Some(arr) = v.as_array() {
             for item in arr {
-                check_read_paths_recursive(op_name, policy, models_root, item, depth + 1)?;
+                check_read_paths_recursive(op_name, policy, models_root, item, depth + 1, in_transform)?;
             }
         }
         return Ok(());
     };
+    let is_transform_obj = in_transform
+        || (depth == 0 && op_name == "data_transform")
+        || obj.get("kind").and_then(Value::as_str) == Some("transform")
+        || obj.get("op").and_then(Value::as_str) == Some("data_transform");
     for (k, val) in obj {
         let key = k.as_str();
-        // `data_transform.path` is a pure JSON dot-path selector (no filesystem I/O).
-        if op_name == "data_transform" && key == "path" {
+        // `data_transform.path` and workflow transform node `path` are pure JSON dot-path
+        // selectors rather than filesystem paths.
+        if is_transform_obj && key == "path" {
             continue;
         }
-        if READ_PATH_KEYS.contains(&key) {
+        let is_read_key = READ_PATH_KEYS.contains(&key)
+            || (op_name == "suite_compare" && depth == 0 && (key == "a" || key == "b"));
+        if is_read_key {
             match val {
                 Value::String(s) if !s.trim().is_empty() => {
-                    // `vector` can be an inline object or a path string; `session_file` is always a path
-                    let expanded = crate::registry::expand_home(s.trim());
+                    let trimmed = s.trim();
+                    // `vector` can be a dimension-shape string such as `"[dim]"`, an inline
+                    // object, or a file path.
+                    if key == "vector" && trimmed.starts_with('[') && trimmed.ends_with(']') {
+                        continue;
+                    }
+                    let expanded = crate::registry::expand_home(trimmed);
                     policy.check_read(&expanded, models_root)?;
                 }
                 Value::Array(arr) => {
@@ -471,11 +501,25 @@ fn check_read_paths_recursive(
                             let expanded = crate::registry::expand_home(s);
                             policy.check_read(&expanded, models_root)?;
                         } else {
-                            check_read_paths_recursive(op_name, policy, models_root, item, depth + 1)?;
+                            check_read_paths_recursive(
+                                op_name,
+                                policy,
+                                models_root,
+                                item,
+                                depth + 1,
+                                is_transform_obj,
+                            )?;
                         }
                     }
                 }
-                other => check_read_paths_recursive(op_name, policy, models_root, other, depth + 1)?,
+                other => check_read_paths_recursive(
+                    op_name,
+                    policy,
+                    models_root,
+                    other,
+                    depth + 1,
+                    is_transform_obj,
+                )?,
             }
         } else if MODEL_REF_KEYS.contains(&key) {
             match val {
@@ -490,14 +534,28 @@ fn check_read_paths_recursive(
                                 let expanded = crate::registry::expand_home(s.trim());
                                 policy.check_read(&expanded, models_root)?;
                             }
-                            other => check_read_paths_recursive(op_name, policy, models_root, other, depth + 1)?,
+                            other => check_read_paths_recursive(
+                                op_name,
+                                policy,
+                                models_root,
+                                other,
+                                depth + 1,
+                                is_transform_obj,
+                            )?,
                         }
                     }
                 }
-                other => check_read_paths_recursive(op_name, policy, models_root, other, depth + 1)?,
+                other => check_read_paths_recursive(
+                    op_name,
+                    policy,
+                    models_root,
+                    other,
+                    depth + 1,
+                    is_transform_obj,
+                )?,
             }
         } else if val.is_object() || val.is_array() {
-            check_read_paths_recursive(op_name, policy, models_root, val, depth + 1)?;
+            check_read_paths_recursive(op_name, policy, models_root, val, depth + 1, is_transform_obj)?;
         }
     }
     Ok(())
@@ -611,6 +669,8 @@ pub struct ApiKeyRecord {
     pub revoked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 impl ApiKeyRecord {
@@ -627,6 +687,7 @@ impl ApiKeyRecord {
             "expires_utc": self.expires_utc,
             "revoked": self.revoked,
             "created_by": self.created_by,
+            "parent_id": self.parent_id,
         })
     }
 
@@ -908,6 +969,24 @@ impl AuthManager {
         st.users.iter().any(|u| u.active)
     }
 
+    /// Re-validates a previously authenticated `principal_id` against live store state so
+    /// long-lived SSE streams, scheduled runs, and resumed sessions drop immediately when a
+    /// user is deleted/deactivated or an API key is revoked/expired, and pick up role changes.
+    pub fn recheck_principal(&self, principal_id: &str) -> Option<Principal> {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if principal_id == "local" || principal_id == "local-admin" {
+            if !st.users.iter().any(|u| u.active) && st.api_keys.is_empty() {
+                return Some(Principal::local_admin());
+            }
+            if principal_id == "local" {
+                return Some(Principal::local_admin());
+            }
+            return None;
+        }
+        let method = if principal_id.starts_with("key:") { "bearer" } else { "session" };
+        Self::resolve_live_principal_locked(&st, principal_id, method)
+    }
+
     /// Ensures at least one active admin user exists.
     pub fn ensure_bootstrap_admin(
         &self,
@@ -1029,6 +1108,14 @@ impl AuthManager {
         budget: Option<Budget>,
         expires_utc: Option<String>,
     ) -> Result<(ApiKeyRecord, String)> {
+        if let Some(b) = &budget {
+            if b.max_calls == Some(0) {
+                return Err(ops::bad("max_calls must be >= 1 when set"));
+            }
+            if b.max_wall_ms == Some(0) {
+                return Err(ops::bad("max_wall_ms must be >= 1 when set"));
+            }
+        }
         let label = label.trim();
         if label.is_empty() || label.len() > 128 {
             return Err(ops::bad("key label must be 1..=128 characters"));
@@ -1060,29 +1147,62 @@ impl AuthManager {
                 deny_ops.push(d.clone());
             }
         }
-        // Attenuate budget against caller's remaining quota
-        let caller_usage = self.budget_usage(&caller.id);
-        let final_budget = if let Some(pb) = &caller.budget {
-            let mut cb = budget.unwrap_or_default();
+        if let Some(exp) = &expires_utc {
+            chrono::DateTime::parse_from_rfc3339(exp)
+                .map_err(|_| ops::bad("expires_utc must be an RFC-3339 timestamp"))?;
+        }
+        let parent_id = caller.id.strip_prefix("key:").map(str::to_string);
+        let raw_secret = format!("{API_KEY_PREFIX}{}", random_hex(24));
+        let prefix = raw_secret.chars().take(12).collect::<String>();
+
+        // Hold `self.state` lock while attenuating against caller + all ancestor budgets and
+        // inserting the child key so concurrent child mints serialize atomically.
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let chain = Self::budget_chain_locked(&st, caller);
+        let mut min_rem_calls: Option<u64> = None;
+        let mut min_rem_wall: Option<u64> = None;
+        for (id, _, b_opt) in &chain {
+            let Some(pb) = b_opt else { continue };
+            let usage = st.budgets.get(id).cloned().unwrap_or_default();
             if let Some(p_calls) = pb.max_calls {
-                let rem = p_calls.saturating_sub(caller_usage.calls);
+                let rem = p_calls.saturating_sub(usage.calls);
+                min_rem_calls = Some(min_rem_calls.map_or(rem, |m| m.min(rem)));
+            }
+            if let Some(p_wall) = pb.max_wall_ms {
+                let rem = p_wall.saturating_sub(usage.wall_ms);
+                min_rem_wall = Some(min_rem_wall.map_or(rem, |m| m.min(rem)));
+            }
+        }
+
+        let final_budget = if min_rem_calls.is_some() || min_rem_wall.is_some() {
+            let mut cb = budget.unwrap_or_default();
+            if let Some(rem) = min_rem_calls {
                 match cb.max_calls {
                     Some(req) if req > rem => {
                         return Err(ops::forbidden(format!(
                             "child key max_calls ({req}) exceeds caller remaining call budget ({rem})"
                         )));
                     }
+                    None if rem == 0 => {
+                        return Err(ops::forbidden(
+                            "caller remaining call budget is exhausted (0 remaining)",
+                        ));
+                    }
                     None => cb.max_calls = Some(rem),
                     Some(_) => {}
                 }
             }
-            if let Some(p_wall) = pb.max_wall_ms {
-                let rem = p_wall.saturating_sub(caller_usage.wall_ms);
+            if let Some(rem) = min_rem_wall {
                 match cb.max_wall_ms {
                     Some(req) if req > rem => {
                         return Err(ops::forbidden(format!(
                             "child key max_wall_ms ({req}) exceeds caller remaining wall budget ({rem})"
                         )));
+                    }
+                    None if rem == 0 => {
+                        return Err(ops::forbidden(
+                            "caller remaining wall budget is exhausted (0 remaining)",
+                        ));
                     }
                     None => cb.max_wall_ms = Some(rem),
                     Some(_) => {}
@@ -1093,12 +1213,6 @@ impl AuthManager {
             budget
         };
 
-        if let Some(exp) = &expires_utc {
-            chrono::DateTime::parse_from_rfc3339(exp)
-                .map_err(|_| ops::bad("expires_utc must be an RFC-3339 timestamp"))?;
-        }
-        let raw_secret = format!("{API_KEY_PREFIX}{}", random_hex(24));
-        let prefix = raw_secret.chars().take(12).collect::<String>();
         let rec = ApiKeyRecord {
             id: format!("key_{}", random_hex(8)),
             prefix,
@@ -1112,15 +1226,24 @@ impl AuthManager {
             expires_utc,
             revoked: false,
             created_by: Some(caller.name.clone()),
+            parent_id,
         };
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.api_keys.push(rec.clone());
         Self::save_locked(&st)?;
         Ok((rec, raw_secret))
     }
 
-    pub fn revoke_key(&self, id_or_prefix: &str) -> Result<bool> {
+    /// Revokes an API key if the calling principal's role dominates the target key's role.
+    pub fn revoke_key_as(&self, caller: &Principal, id_or_prefix: &str) -> Result<bool> {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        for k in &st.api_keys {
+            if (k.id == id_or_prefix || k.prefix == id_or_prefix) && k.role > caller.role {
+                return Err(ops::forbidden(format!(
+                    "cannot revoke API key {} with role {} higher than caller role {}",
+                    k.id, k.role, caller.role
+                )));
+            }
+        }
         let mut changed = false;
         let mut revoked_ids = Vec::new();
         for k in st.api_keys.iter_mut() {
@@ -1137,6 +1260,38 @@ impl AuthManager {
             Self::save_locked(&st)?;
         }
         Ok(changed)
+    }
+
+    pub fn revoke_key(&self, id_or_prefix: &str) -> Result<bool> {
+        self.revoke_key_as(&Principal::local_admin(), id_or_prefix)
+    }
+
+    /// Collects `(principal_id, label, budget)` for `principal` followed by any ancestor
+    /// `ApiKeyRecord.parent_id` entries, guarded against cycles.
+    fn budget_chain_locked(st: &State, principal: &Principal) -> Vec<(String, String, Option<Budget>)> {
+        let mut chain = vec![(principal.id.clone(), principal.name.clone(), principal.budget.clone())];
+        let mut seen = HashSet::new();
+        seen.insert(principal.id.clone());
+        let mut cur_kid = principal.id.strip_prefix("key:").map(str::to_string);
+        while let Some(kid) = cur_kid {
+            let Some(rec) = st.api_keys.iter().find(|k| k.id == kid) else {
+                break;
+            };
+            let Some(pid) = &rec.parent_id else {
+                break;
+            };
+            let p_principal_id = format!("key:{pid}");
+            if !seen.insert(p_principal_id.clone()) {
+                break;
+            }
+            if let Some(parent_rec) = st.api_keys.iter().find(|k| k.id == *pid) {
+                chain.push((p_principal_id, parent_rec.label.clone(), parent_rec.budget.clone()));
+                cur_kid = Some(pid.clone());
+            } else {
+                break;
+            }
+        }
+        chain
     }
 
     // ---- authentication (lock-free Argon2 verify + live session refresh) -------------------
@@ -1320,28 +1475,35 @@ impl AuthManager {
     ) -> Result<()> {
         principal.can_call(op.name)?;
 
-        // Budget check (calls and cumulative wall time — persisted to auth.json)
-        if let Some(budget) = &principal.budget {
+        // Budget check across self and ancestor `parent_id` keys (persisted to auth.json).
+        {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let usage = st.budgets.entry(principal.id.clone()).or_default();
-            if let Some(max_calls) = budget.max_calls {
-                if usage.calls >= max_calls {
-                    return Err(ops::forbidden(format!(
-                        "budget exceeded for {}: max_calls ({max_calls}) reached",
-                        principal.name
-                    )));
+            let chain = Self::budget_chain_locked(&st, principal);
+            if chain.iter().any(|(_, _, b)| b.is_some()) {
+                for (id, name, budget_opt) in &chain {
+                    let Some(budget) = budget_opt else { continue };
+                    let usage = st.budgets.get(id).cloned().unwrap_or_default();
+                    if let Some(max_calls) = budget.max_calls {
+                        if usage.calls >= max_calls {
+                            return Err(ops::forbidden(format!(
+                                "budget exceeded for {name}: max_calls ({max_calls}) reached"
+                            )));
+                        }
+                    }
+                    if let Some(max_wall_ms) = budget.max_wall_ms {
+                        if usage.wall_ms >= max_wall_ms {
+                            return Err(ops::forbidden(format!(
+                                "budget exceeded for {name}: max_wall_ms ({max_wall_ms} ms) reached"
+                            )));
+                        }
+                    }
                 }
-            }
-            if let Some(max_wall_ms) = budget.max_wall_ms {
-                if usage.wall_ms >= max_wall_ms {
-                    return Err(ops::forbidden(format!(
-                        "budget exceeded for {}: max_wall_ms ({max_wall_ms} ms) reached",
-                        principal.name
-                    )));
+                for (id, _, _) in &chain {
+                    let usage = st.budgets.entry(id.clone()).or_default();
+                    usage.calls += 1;
                 }
+                let _ = Self::save_locked(&st);
             }
-            usage.calls += 1;
-            let _ = Self::save_locked(&st);
         }
 
         // Recursive filesystem path sandbox enforcement for non-admin principals
@@ -1356,7 +1518,7 @@ impl AuthManager {
                     principal.paths.check_write(&expanded)?;
                 }
             }
-            check_read_paths_recursive(op.name, &principal.paths, models_root, arguments, 0)?;
+            check_read_paths_recursive(op.name, &principal.paths, models_root, arguments, 0, false)?;
         }
 
         Ok(())
@@ -1364,9 +1526,13 @@ impl AuthManager {
 
     pub fn record_wall_ms(&self, principal: &Principal, elapsed_ms: u64) {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let usage = st.budgets.entry(principal.id.clone()).or_default();
-        usage.wall_ms = usage.wall_ms.saturating_add(elapsed_ms);
-        if principal.budget.is_some() {
+        let chain = Self::budget_chain_locked(&st, principal);
+        let has_any_budget = chain.iter().any(|(_, _, b)| b.is_some());
+        for (id, _, _) in &chain {
+            let usage = st.budgets.entry(id.clone()).or_default();
+            usage.wall_ms = usage.wall_ms.saturating_add(elapsed_ms);
+        }
+        if has_any_budget {
             let _ = Self::save_locked(&st);
         }
     }
@@ -1519,13 +1685,65 @@ mod tests {
         let policy = PathPolicy::sandboxed(vec![allowed.clone()], vec![allowed.clone()]);
 
         // Recursive reader checks catch score.file, chat_load.path, browse_dir, and model dir paths
-        assert!(check_read_paths_recursive("score", &policy, &models, &json!({"file": "/etc/hosts"}), 0).is_err());
-        assert!(check_read_paths_recursive("chat_load", &policy, &models, &json!({"path": "/etc/passwd"}), 0).is_err());
-        assert!(check_read_paths_recursive("settings_set", &policy, &models, &json!({"browse_dir": "/etc"}), 0).is_err());
-        assert!(check_read_paths_recursive("model_info", &policy, &models, &json!({"model": "/etc"}), 0).is_err());
-        assert!(check_read_paths_recursive("model_info", &policy, &models, &json!({"model": "tiny-dense"}), 0).is_ok());
-        assert!(check_read_paths_recursive("score", &policy, &models, &json!({"file": allowed.join("ok.txt").to_str().unwrap()}), 0).is_ok());
-        assert!(check_read_paths_recursive("data_transform", &policy, &models, &json!({"mode": "pick", "path": "items.0.text"}), 0).is_ok());
+        assert!(check_read_paths_recursive("score", &policy, &models, &json!({"file": "/etc/hosts"}), 0, false).is_err());
+        assert!(check_read_paths_recursive("chat_load", &policy, &models, &json!({"path": "/etc/passwd"}), 0, false).is_err());
+        assert!(check_read_paths_recursive("settings_set", &policy, &models, &json!({"browse_dir": "/etc"}), 0, false).is_err());
+        assert!(check_read_paths_recursive("model_info", &policy, &models, &json!({"model": "/etc"}), 0, false).is_err());
+        assert!(check_read_paths_recursive("model_info", &policy, &models, &json!({"model": "tiny-dense"}), 0, false).is_ok());
+        assert!(check_read_paths_recursive("score", &policy, &models, &json!({"file": allowed.join("ok.txt").to_str().unwrap()}), 0, false).is_ok());
+        assert!(check_read_paths_recursive("data_transform", &policy, &models, &json!({"mode": "pick", "path": "items.0.text"}), 0, false).is_ok());
+        assert!(check_read_paths_recursive("suite_compare", &policy, &models, &json!({"a": "/etc/passwd", "b": "bare_rel.json"}), 0, false).is_err());
+        assert!(check_read_paths_recursive("workflow_run", &policy, &models, &json!({"spec": {"nodes": [{"id": "t1", "kind": "transform", "args": {"path": "items.0.text"}}]}}), 0, false).is_ok());
+        assert!(check_read_paths_recursive("probe", &policy, &models, &json!({"vector": "[dim]"}), 0, false).is_ok());
+        assert!(policy.check_read(Path::new("../outside_prompts_root_rel.txt"), &models).is_err());
+    }
+
+    #[test]
+    fn revoke_key_as_enforces_role_and_sibling_budgets_share_parent_quota() {
+        let auth = AuthManager::new_in_memory();
+        let (_admin_rec, admin_secret) = auth
+            .create_key("admin-key", Role::Admin, None, vec![], None, None, Some("root".into()))
+            .unwrap();
+        let (op_rec, op_secret) = auth
+            .create_key(
+                "op-parent",
+                Role::Operator,
+                Some(vec!["auth_key_create".into(), "models".into()]),
+                vec![],
+                Some(Budget { max_calls: Some(2), max_wall_ms: None }),
+                None,
+                Some("root".into()),
+            )
+            .unwrap();
+        let op_p = auth.authenticate_bearer(&op_secret).unwrap();
+        let admin_p = auth.authenticate_bearer(&admin_secret).unwrap();
+
+        // Operator cannot revoke Admin key, but Admin can revoke Operator key.
+        assert!(auth.revoke_key_as(&op_p, &_admin_rec.id).is_err());
+        assert!(auth.recheck_principal(&format!("key:{}", _admin_rec.id)).is_some());
+
+        // Zero budget limits are rejected.
+        assert!(auth.create_key_as(&op_p, "zero", Role::Viewer, None, vec![], Some(Budget { max_calls: Some(0), max_wall_ms: None }), None).is_err());
+
+        // Two sibling keys share parent's 2-call budget.
+        let (_c1, c1_secret) = auth
+            .create_key_as(&op_p, "child-1", Role::Viewer, None, vec![], Some(Budget { max_calls: Some(2), max_wall_ms: None }), None)
+            .unwrap();
+        let (_c2, c2_secret) = auth
+            .create_key_as(&op_p, "child-2", Role::Viewer, None, vec![], Some(Budget { max_calls: Some(2), max_wall_ms: None }), None)
+            .unwrap();
+        let c1 = auth.authenticate_bearer(&c1_secret).unwrap();
+        let c2 = auth.authenticate_bearer(&c2_secret).unwrap();
+        let models_op = crate::ops::find_op("models").unwrap();
+        let root = std::env::temp_dir();
+
+        auth.authorize_call(&c1, models_op, &json!({}), &root).unwrap();
+        auth.authorize_call(&c2, models_op, &json!({}), &root).unwrap();
+        assert!(auth.authorize_call(&c1, models_op, &json!({}), &root).is_err());
+        assert!(auth.authorize_call(&op_p, models_op, &json!({}), &root).is_err());
+
+        assert!(auth.revoke_key_as(&admin_p, &op_rec.id).unwrap());
+        assert!(auth.recheck_principal(&op_p.id).is_none());
     }
 
     #[test]

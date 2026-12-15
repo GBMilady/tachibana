@@ -236,7 +236,8 @@ pub fn auth_key_revoke_schema() -> Value {
 
 pub fn auth_key_revoke(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: KeyRevokeArgs = args(a)?;
-    let revoked = ctx.auth.revoke_key(&a.id)?;
+    let caller_p = active_principal();
+    let revoked = ctx.auth.revoke_key_as(&caller_p, &a.id)?;
     Ok(ctx.finish("auth_key_revoke", json!({"id": a.id, "revoked": revoked}), &[]))
 }
 

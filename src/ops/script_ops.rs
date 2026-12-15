@@ -2,6 +2,7 @@
 //! and Cron / Interval / One-Shot Timer Scheduler operations.
 
 use super::{args, bad, Ctx, JobCtl};
+use crate::auth::Role;
 use crate::bus::{self, Caller};
 use crate::scheduler::{ScheduleTarget, ScheduleTrigger};
 use crate::script::{script_to_workflow, workflow_to_script, NotebookDoc};
@@ -114,7 +115,9 @@ pub fn notebook_list(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     if a.as_object().map(|o| !o.is_empty()).unwrap_or(!a.is_null()) {
         return Err(bad("notebook_list takes no arguments (besides mem_guard)"));
     }
-    let (notebooks, kernels) = ctx.scripts.list_notebooks();
+    let caller = current_caller();
+    let is_admin = caller.principal.role == Role::Admin;
+    let (notebooks, kernels) = ctx.scripts.list_notebooks_for(&caller.principal.id, is_admin);
     Ok(ctx.finish("notebook_list", json!({"count": notebooks.len(), "notebooks": notebooks, "kernels": kernels}), &[]))
 }
 
@@ -137,7 +140,8 @@ pub fn notebook_save_schema() -> Value {
 
 pub fn notebook_save(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: NotebookSaveArgs = args(a)?;
-    let saved = ctx.scripts.save_notebook(a.notebook)?;
+    let caller = current_caller();
+    let saved = ctx.scripts.save_notebook(&caller, a.notebook)?;
     Ok(ctx.finish("notebook_save", json!({"notebook": saved}), &[]))
 }
 
@@ -247,7 +251,14 @@ pub fn schedule_list(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     if a.as_object().map(|o| !o.is_empty()).unwrap_or(!a.is_null()) {
         return Err(bad("schedule_list takes no arguments (besides mem_guard)"));
     }
-    let items = ctx.scheduler.list();
+    let caller = current_caller();
+    let is_admin = caller.principal.role == Role::Admin;
+    let items: Vec<_> = ctx
+        .scheduler
+        .list()
+        .into_iter()
+        .filter(|rec| is_admin || rec.principal.id == caller.principal.id)
+        .collect();
     Ok(ctx.finish("schedule_list", json!({"count": items.len(), "schedules": items}), &[]))
 }
 
@@ -275,6 +286,7 @@ pub fn schedule_control(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let Some(arc_ctx) = ctx.self_arc() else {
         return Err(bad("schedule_control requires a live context handle"));
     };
-    let res = ctx.scheduler.control(&arc_ctx, &a.id, &a.action)?;
+    let caller = current_caller();
+    let res = ctx.scheduler.control(&arc_ctx, &caller, &a.id, &a.action)?;
     Ok(ctx.finish("schedule_control", res, &[]))
 }

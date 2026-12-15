@@ -68,10 +68,18 @@ fn supported_versions() -> Vec<&'static str> {
     MODERN_VERSIONS.iter().chain(LEGACY_VERSIONS).copied().collect()
 }
 
+fn id_key(id: &Value) -> String {
+    match id {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn send(out: &Out, msg: &Value) {
     // serde_json never emits a raw newline, so one message is one line
     if let Ok(line) = serde_json::to_string(msg) {
-        let mut w = out.lock().unwrap();
+        let mut w = out.lock().unwrap_or_else(|p| p.into_inner());
         let _ = writeln!(w, "{line}");
         let _ = w.flush();
     }
@@ -100,10 +108,11 @@ fn result_msg(id: &Value, era: Era, mut result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-/// The tool list, generated from the ops registry with MCP safety annotations.
-pub fn tools() -> Vec<Value> {
+/// The tool list for a specific caller, filtered by `principal.can_call(op.name)`.
+pub fn tools_for(principal: &crate::auth::Principal) -> Vec<Value> {
     ops::OPS
         .iter()
+        .filter(|op| principal.can_call(op.name).is_ok())
         .map(|op| {
             // (a job op also takes the door's own `wait_ms`)
             let schema = bus::call_schema(op);
@@ -122,11 +131,17 @@ pub fn tools() -> Vec<Value> {
         .collect()
 }
 
+/// The full tool list, generated from the ops registry with MCP safety annotations.
+pub fn tools() -> Vec<Value> {
+    tools_for(&crate::auth::Principal::local_admin())
+}
+
 /// Lists structured artifacts as MCP resources (`tachibana://artifact/<id>`).
 pub fn resources_list(ctx: &Ctx) -> Vec<Value> {
     ctx.harness
-        .list_artifacts(200, None)
+        .list_artifacts_for("local", true)
         .into_iter()
+        .take(200)
         .map(|a| {
             json!({
                 "uri": a.uri,
@@ -136,6 +151,166 @@ pub fn resources_list(ctx: &Ctx) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+fn is_unrestricted_admin(principal: &crate::auth::Principal) -> bool {
+    principal.role == crate::auth::Role::Admin
+        && principal.allow_ops.is_none()
+        && principal.deny_ops.is_empty()
+}
+
+fn validate_modern_meta(id: &Value, params: &Value) -> std::result::Result<Option<Era>, Value> {
+    let meta = params.get("_meta");
+    let Some(v) = meta.and_then(|m| m.get(META_VERSION)) else {
+        return Ok(None);
+    };
+    let requested = v.as_str().unwrap_or("");
+    if !MODERN_VERSIONS.contains(&requested) {
+        return Err(error_msg(
+            Some(id),
+            UNSUPPORTED_PROTOCOL_VERSION,
+            "Unsupported protocol version",
+            Some(json!({"supported": supported_versions(), "requested": v})),
+        ));
+    }
+    if meta.and_then(|m| m.get(META_CLIENT_CAPS)).map(|c| c.is_object()) != Some(true) {
+        return Err(error_msg(
+            Some(id),
+            INVALID_PARAMS,
+            format!("missing required _meta field {META_CLIENT_CAPS}"),
+            None,
+        ));
+    }
+    Ok(Some(Era::Modern))
+}
+
+fn negotiate_initialize(id: &Value, params: &Value) -> std::result::Result<Value, Value> {
+    let requested = params
+        .get("protocolVersion")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            error_msg(
+                Some(id),
+                INVALID_PARAMS,
+                "initialize: params.protocolVersion (non-empty string) is required",
+                None,
+            )
+        })?;
+    if let Some(caps) = params.get("capabilities") {
+        if !caps.is_object() {
+            return Err(error_msg(
+                Some(id),
+                INVALID_PARAMS,
+                "initialize: params.capabilities must be an object",
+                None,
+            ));
+        }
+    }
+    let version = if LEGACY_VERSIONS.contains(&requested) { requested } else { LEGACY_VERSIONS[0] };
+    Ok(json!({
+        "protocolVersion": version,
+        "capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": false, "listChanged": false}},
+        "serverInfo": server_info(),
+        "instructions": INSTRUCTIONS,
+    }))
+}
+
+fn authorize_resource_op(
+    ctx: &Ctx,
+    caller: &Caller,
+    op_name: &str,
+    arguments: &Value,
+) -> std::result::Result<std::time::Instant, (i64, String)> {
+    let t0 = std::time::Instant::now();
+    let (_, node_name, _) = ctx.cluster.local_identity();
+    let Some(op) = ops::find_op(op_name) else {
+        return Err((-32603, format!("internal error: missing op {op_name}")));
+    };
+    if let Err(e) = ctx.auth.authorize_call(&caller.principal, op, arguments, &ctx.root) {
+        ctx.auth.record_audit(
+            &caller.principal,
+            caller.origin,
+            op.name,
+            false,
+            Some(format!("{e:#}")),
+            Some(t0.elapsed().as_millis() as u64),
+            Some(node_name),
+        );
+        return Err((-32003, format!("forbidden: {e:#}")));
+    }
+    Ok(t0)
+}
+
+fn finish_resource_op_audit(
+    ctx: &Ctx,
+    caller: &Caller,
+    op_name: &str,
+    t0: std::time::Instant,
+    ok: bool,
+    reason: Option<String>,
+) {
+    let dur_ms = t0.elapsed().as_millis() as u64;
+    let (_, node_name, _) = ctx.cluster.local_identity();
+    ctx.auth.record_wall_ms(&caller.principal, dur_ms);
+    ctx.auth.record_audit(
+        &caller.principal,
+        caller.origin,
+        op_name,
+        ok,
+        reason,
+        Some(dur_ms),
+        Some(node_name),
+    );
+}
+
+fn mcp_resources_list(ctx: &Ctx, caller: &Caller) -> std::result::Result<Value, (i64, String)> {
+    let t0 = authorize_resource_op(ctx, caller, "artifacts_list", &json!({}))?;
+    let is_admin = caller.principal.role == crate::auth::Role::Admin;
+    let items: Vec<Value> = ctx
+        .harness
+        .list_artifacts_for(&caller.principal.id, is_admin)
+        .into_iter()
+        .take(200)
+        .map(|a| {
+            json!({
+                "uri": a.uri,
+                "name": a.title,
+                "description": a.summary.unwrap_or_else(|| format!("{} artifact ({})", a.op, a.kind)),
+                "mimeType": "application/json",
+            })
+        })
+        .collect();
+    finish_resource_op_audit(ctx, caller, "artifacts_list", t0, true, None);
+    Ok(json!({"resources": items}))
+}
+
+fn mcp_resources_read(
+    ctx: &Ctx,
+    caller: &Caller,
+    uri: &str,
+) -> std::result::Result<Value, (i64, String)> {
+    let t0 = authorize_resource_op(ctx, caller, "artifact_read", &json!({"id": uri}))?;
+    let is_admin = caller.principal.role == crate::auth::Role::Admin;
+    match ctx.harness.get_artifact_for(uri, &caller.principal.id, is_admin) {
+        Ok(Some(art)) => {
+            let text = serde_json::to_string_pretty(&art.payload).unwrap_or_else(|_| "{}".into());
+            finish_resource_op_audit(ctx, caller, "artifact_read", t0, true, None);
+            Ok(json!({"contents": [{"uri": art.uri, "mimeType": "application/json", "text": text}]}))
+        }
+        Ok(None) => {
+            let msg = format!("Unknown resource: {uri}");
+            finish_resource_op_audit(ctx, caller, "artifact_read", t0, false, Some(msg.clone()));
+            Err((INVALID_PARAMS, msg))
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            let code = if ops::is_forbidden(&e) { -32003 } else { INVALID_PARAMS };
+            finish_resource_op_audit(ctx, caller, "artifact_read", t0, false, Some(msg.clone()));
+            Err((code, msg))
+        }
+    }
 }
 
 fn tool_result(r: Result<Value>) -> Value {
@@ -165,26 +340,18 @@ fn tool_result(r: Result<Value>) -> Value {
 impl Server {
     /// The era a request is served under, or the error to return.
     fn era(&self, id: &Value, method: &str, params: &Value) -> std::result::Result<Era, Value> {
-        let meta = params.get("_meta");
-        match meta.and_then(|m| m.get(META_VERSION)) {
-            Some(v) => {
-                let requested = v.as_str().unwrap_or("");
-                if !MODERN_VERSIONS.contains(&requested) {
-                    return Err(error_msg(Some(id), UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version", Some(json!({"supported": supported_versions(), "requested": v}))));
-                }
-                if meta.and_then(|m| m.get(META_CLIENT_CAPS)).map(|c| c.is_object()) != Some(true) {
-                    return Err(error_msg(Some(id), INVALID_PARAMS, format!("missing required _meta field {META_CLIENT_CAPS}"), None));
-                }
-                Ok(Era::Modern)
-            }
-            None if self.legacy.load(Ordering::SeqCst) => Ok(Era::Legacy),
-            None => Err(error_msg(
-                Some(id),
-                INVALID_PARAMS,
-                format!("{method}: missing required _meta field {META_VERSION} (supported: {}); clients of {} and earlier send initialize first", MODERN_VERSIONS.join(", "), LEGACY_VERSIONS[0]),
-                Some(json!({"supported": supported_versions()})),
-            )),
+        if let Some(era) = validate_modern_meta(id, params)? {
+            return Ok(era);
         }
+        if self.legacy.load(Ordering::SeqCst) {
+            return Ok(Era::Legacy);
+        }
+        Err(error_msg(
+            Some(id),
+            INVALID_PARAMS,
+            format!("{method}: missing required _meta field {META_VERSION} (supported: {}); clients of {} and earlier send initialize first", MODERN_VERSIONS.join(", "), LEGACY_VERSIONS[0]),
+            Some(json!({"supported": supported_versions()})),
+        ))
     }
 
     fn handle(self: &Arc<Self>, msg: Value) {
@@ -193,7 +360,11 @@ impl Server {
             return;
         };
         let Some(method) = obj.get("method").and_then(|m| m.as_str()) else {
-            return; // a response: clients do not send those
+            if let Some(id) = obj.get("id") {
+                let reply_id = if id.is_string() || id.is_number() { Some(id) } else { None };
+                send(&self.out, &error_msg(reply_id, INVALID_REQUEST, "a JSON-RPC request must include a string method", None));
+            }
+            return;
         };
         let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
         let Some(id) = obj.get("id") else {
@@ -202,8 +373,8 @@ impl Server {
                 if let Some(rid) = params.get("requestId") {
                     // remembered before the flag is raised, so the call's thread finds it
                     // whenever it ends; forgotten again when no such call was in flight
-                    let key = rid.to_string();
-                    let mut cancelled = self.cancelled.lock().unwrap();
+                    let key = id_key(rid);
+                    let mut cancelled = self.cancelled.lock().unwrap_or_else(|p| p.into_inner());
                     cancelled.insert(key.clone());
                     if !self.ctx.bus.cancel(&key) {
                         cancelled.remove(&key);
@@ -222,12 +393,13 @@ impl Server {
         }
 
         if method == "initialize" {
-            // the handshake of 2025-11-25 and earlier: legacy semantics for this process
-            let requested = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
-            let version = if LEGACY_VERSIONS.contains(&requested) { requested } else { LEGACY_VERSIONS[0] };
-            self.legacy.store(true, Ordering::SeqCst);
-            let result = json!({"protocolVersion": version, "capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": false, "listChanged": false}}, "serverInfo": server_info(), "instructions": INSTRUCTIONS});
-            send(&self.out, &json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            match negotiate_initialize(id, &params) {
+                Ok(result) => {
+                    self.legacy.store(true, Ordering::SeqCst);
+                    send(&self.out, &json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                }
+                Err(err) => send(&self.out, &err),
+            }
             return;
         }
         let era = match self.era(id, method, &params) {
@@ -244,29 +416,25 @@ impl Server {
             }
             "ping" => send(&self.out, &result_msg(id, era, json!({}))),
             "tools/list" => {
-                let mut result = json!({"tools": tools()});
+                let mut result = json!({"tools": tools_for(&self.caller.principal)});
                 if era == Era::Modern {
                     result["ttlMs"] = json!(3_600_000);
-                    result["cacheScope"] = json!("public");
+                    result["cacheScope"] = json!(if is_unrestricted_admin(&self.caller.principal) { "public" } else { "private" });
                 }
                 send(&self.out, &result_msg(id, era, result));
             }
-            "resources/list" => {
-                let result = json!({"resources": resources_list(&self.ctx)});
-                send(&self.out, &result_msg(id, era, result));
-            }
+            "resources/list" => match mcp_resources_list(&self.ctx, &self.caller) {
+                Ok(result) => send(&self.out, &result_msg(id, era, result)),
+                Err((code, msg)) => send(&self.out, &error_msg(Some(id), code, msg, None)),
+            },
             "resources/read" => {
                 let Some(uri) = params.get("uri").and_then(|u| u.as_str()) else {
                     send(&self.out, &error_msg(Some(id), INVALID_PARAMS, "resources/read: params.uri (string) is required", None));
                     return;
                 };
-                match self.ctx.harness.get_artifact(uri) {
-                    Some(art) => {
-                        let text = serde_json::to_string_pretty(&art.payload).unwrap_or_else(|_| "{}".into());
-                        let result = json!({"contents": [{"uri": art.uri, "mimeType": "application/json", "text": text}]});
-                        send(&self.out, &result_msg(id, era, result));
-                    }
-                    None => send(&self.out, &error_msg(Some(id), INVALID_PARAMS, format!("Unknown resource: {uri}"), None)),
+                match mcp_resources_read(&self.ctx, &self.caller, uri) {
+                    Ok(result) => send(&self.out, &result_msg(id, era, result)),
+                    Err((code, msg)) => send(&self.out, &error_msg(Some(id), code, msg, None)),
                 }
             }
             "tools/call" => self.call(id.clone(), era, &params),
@@ -293,7 +461,7 @@ impl Server {
             send(&self.out, &error_msg(Some(&id), INVALID_PARAMS, format!("Unknown tool: {name}"), None));
             return;
         };
-        let key = id.to_string();
+        let key = id_key(&id);
         // opened here, on the thread that reads the requests: the call is on the bus
         // before the next message is read, so a cancel right behind it finds it
         let call = match self.ctx.open_call(&self.caller, &key, op.name) {
@@ -307,7 +475,7 @@ impl Server {
         std::thread::spawn(move || {
             let r = call.run(arguments);
             // a cancelled request gets no further message
-            if server.cancelled.lock().unwrap().remove(&key) {
+            if server.cancelled.lock().unwrap_or_else(|p| p.into_inner()).remove(&key) {
                 return;
             }
             send(&server.out, &result_msg(&id, era, tool_result(r)));
@@ -338,7 +506,7 @@ pub fn serve(ctx: Arc<Ctx>, input: impl BufRead, output: impl Write + Send + 'st
     // A call still in flight is cancelled with the rest and, like any cancelled request,
     // gets no further message
     {
-        let mut cancelled = server.cancelled.lock().unwrap();
+        let mut cancelled = server.cancelled.lock().unwrap_or_else(|p| p.into_inner());
         cancelled.extend(server.ctx.bus.calls().into_iter().filter(|c| c.client == server.caller.client).map(|c| c.call_id));
     }
     server.ctx.shutdown();
@@ -351,12 +519,20 @@ pub fn handle_http_jsonrpc(ctx: &Arc<Ctx>, caller: &Caller, msg: Value) -> Optio
     let Some(obj) = msg.as_object() else {
         return Some(error_msg(None, INVALID_REQUEST, "a message must be a JSON-RPC object", None));
     };
-    let method = obj.get("method").and_then(|m| m.as_str())?;
+    let Some(method) = obj.get("method").and_then(|m| m.as_str()) else {
+        if let Some(id) = obj.get("id") {
+            let reply_id = if id.is_string() || id.is_number() { Some(id) } else { None };
+            return Some(error_msg(reply_id, INVALID_REQUEST, "a JSON-RPC request must include a string method", None));
+        }
+        return None;
+    };
     let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
     let Some(id) = obj.get("id") else {
         if method == "notifications/cancelled" {
             if let Some(rid) = params.get("requestId") {
-                ctx.bus.cancel(&rid.to_string());
+                let call_id = format!("mcp-http-{}", id_key(rid));
+                let is_admin = caller.principal.role == crate::auth::Role::Admin;
+                let _ = ctx.bus.cancel_for_principal(&call_id, &caller.principal.id, is_admin);
             }
         }
         return None;
@@ -369,22 +545,17 @@ pub fn handle_http_jsonrpc(ctx: &Arc<Ctx>, caller: &Caller, msg: Value) -> Optio
     }
 
     if method == "initialize" {
-        let requested = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
-        let version = if LEGACY_VERSIONS.contains(&requested) { requested } else { LEGACY_VERSIONS[0] };
-        let result = json!({
-            "protocolVersion": version,
-            "capabilities": {"tools": {"listChanged": false}, "resources": {"subscribe": false, "listChanged": false}},
-            "serverInfo": server_info(),
-            "instructions": INSTRUCTIONS,
+        return Some(match negotiate_initialize(id, &params) {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err(err) => err,
         });
-        return Some(json!({"jsonrpc": "2.0", "id": id, "result": result}));
     }
 
-    // Over Streamable HTTP, accept both modern 2026-07-28 metadata AND stateless legacy calls
-    let era = if params.get("_meta").and_then(|m| m.get(META_VERSION)).is_some() {
-        Era::Modern
-    } else {
-        Era::Legacy
+    // Over Streamable HTTP, accept both validated modern 2026-07-28 metadata AND stateless legacy calls
+    let era = match validate_modern_meta(id, &params) {
+        Ok(Some(e)) => e,
+        Ok(None) => Era::Legacy,
+        Err(err) => return Some(err),
     };
 
     match method {
@@ -400,25 +571,25 @@ pub fn handle_http_jsonrpc(ctx: &Arc<Ctx>, caller: &Caller, msg: Value) -> Optio
         }
         "ping" => Some(result_msg(id, era, json!({}))),
         "tools/list" => {
-            let mut result = json!({"tools": tools()});
+            let mut result = json!({"tools": tools_for(&caller.principal)});
             if era == Era::Modern {
                 result["ttlMs"] = json!(3_600_000);
-                result["cacheScope"] = json!("public");
+                result["cacheScope"] = json!(if is_unrestricted_admin(&caller.principal) { "public" } else { "private" });
             }
             Some(result_msg(id, era, result))
         }
-        "resources/list" => Some(result_msg(id, era, json!({"resources": resources_list(ctx)}))),
+        "resources/list" => Some(match mcp_resources_list(ctx, caller) {
+            Ok(result) => result_msg(id, era, result),
+            Err((code, msg)) => error_msg(Some(id), code, msg, None),
+        }),
         "resources/read" => {
             let Some(uri) = params.get("uri").and_then(|u| u.as_str()) else {
                 return Some(error_msg(Some(id), INVALID_PARAMS, "resources/read: params.uri (string) is required", None));
             };
-            match ctx.harness.get_artifact(uri) {
-                Some(art) => {
-                    let text = serde_json::to_string_pretty(&art.payload).unwrap_or_else(|_| "{}".into());
-                    Some(result_msg(id, era, json!({"contents": [{"uri": art.uri, "mimeType": "application/json", "text": text}]})))
-                }
-                None => Some(error_msg(Some(id), INVALID_PARAMS, format!("Unknown resource: {uri}"), None)),
-            }
+            Some(match mcp_resources_read(ctx, caller, uri) {
+                Ok(result) => result_msg(id, era, result),
+                Err((code, msg)) => error_msg(Some(id), code, msg, None),
+            })
         }
         "tools/call" => {
             let Some(name) = params.get("name").and_then(|n| n.as_str()) else {
@@ -432,7 +603,7 @@ pub fn handle_http_jsonrpc(ctx: &Arc<Ctx>, caller: &Caller, msg: Value) -> Optio
             if ops::find_op(name).is_none() {
                 return Some(error_msg(Some(id), INVALID_PARAMS, format!("Unknown tool: {name}"), None));
             }
-            let call_id = format!("mcp-http-{}", id);
+            let call_id = format!("mcp-http-{}", id_key(id));
             let res = ctx.call(caller, &call_id, name, arguments);
             Some(result_msg(id, era, tool_result(res)))
         }
@@ -448,6 +619,7 @@ pub fn serve_remote(
     output: impl Write + Send + 'static,
 ) -> Result<()> {
     let out: Out = Arc::new(Mutex::new(Box::new(output)));
+    let mut handles: Vec<std::thread::JoinHandle<()>> = Vec::new();
     for line in input.lines() {
         let Ok(line) = line else { break };
         let line = line.trim();
@@ -461,16 +633,20 @@ pub fn serve_remote(
                 continue;
             }
         };
+        handles.retain(|h| !h.is_finished());
         let client_bg = client.clone();
         let out_bg = out.clone();
-        std::thread::spawn(move || {
+        handles.push(std::thread::spawn(move || {
             let id = msg.get("id").cloned();
             match client_bg.mcp_jsonrpc(&msg) {
                 Ok(Some(reply)) => send(&out_bg, &reply),
                 Ok(None) => {}
                 Err(e) => send(&out_bg, &error_msg(id.as_ref(), -32000, format!("remote MCP error: {e:#}"), None)),
             }
-        });
+        }));
+    }
+    for h in handles {
+        let _ = h.join();
     }
     client.close();
     Ok(())

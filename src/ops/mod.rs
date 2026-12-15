@@ -289,12 +289,12 @@ impl JobCtl {
     }
 
     pub fn set_total(&self, total: usize) {
-        self.prog.lock().unwrap().total = total;
+        self.prog.lock().unwrap_or_else(|p| p.into_inner()).total = total;
     }
 
     pub fn progress(&self, done: usize, label: &str) {
         let total = {
-            let mut p = self.prog.lock().unwrap();
+            let mut p = self.prog.lock().unwrap_or_else(|p| p.into_inner());
             p.done = done;
             if p.label != label {
                 p.label = label.to_string();
@@ -307,7 +307,7 @@ impl JobCtl {
         if self.tap.is_some() {
             // by count, never by time: the same run publishes the same events everywhere
             let step = if total > 0 { done.saturating_mul(PROGRESS_STEPS) / total } else { (usize::BITS - done.leading_zeros()) as usize };
-            let mut last = self.published.lock().unwrap();
+            let mut last = self.published.lock().unwrap_or_else(|p| p.into_inner());
             if last.as_ref().map(|(l, s)| l != label || *s != step).unwrap_or(true) {
                 *last = Some((label.to_string(), step));
                 drop(last);
@@ -335,7 +335,7 @@ impl JobCtl {
             }
             let item = self.tap.as_ref().map(|_| v.clone());
             let (index, extra) = {
-                let mut p = self.prog.lock().unwrap();
+                let mut p = self.prog.lock().unwrap_or_else(|p| p.into_inner());
                 p.partial.push(v);
                 let extra = match beside(&p.partial) {
                     Value::Object(extra) => extra,
@@ -374,7 +374,7 @@ impl JobCtl {
     }
 
     pub fn snapshot(&self) -> Prog {
-        self.prog.lock().unwrap().clone()
+        self.prog.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
 
@@ -564,7 +564,10 @@ fn register_env_providers(registry: &crate::providers::ProviderRegistry) {
         let Some((id, url)) = entry.split_once('=') else { continue };
         let id = id.trim();
         let url = url.trim();
-        if id.is_empty() || id == "native" || !(url.starts_with("http://") || url.starts_with("https://")) {
+        if id.is_empty()
+            || id == "native"
+            || crate::providers::openai::validate_provider_url(url).is_err()
+        {
             continue;
         }
         let mut cfg = crate::providers::openai::OpenAiProviderConfig::new(id, url);
@@ -944,11 +947,11 @@ impl Ctx {
     /// unless `allow_settings_write` was called. The binary sets it for every headless
     /// run; a context nobody told has none.
     pub fn protect_settings_file(&self, path: Option<PathBuf>) {
-        *self.protected_settings.lock().unwrap() = path;
+        *self.protected_settings.lock().unwrap_or_else(|p| p.into_inner()) = path;
     }
 
     pub fn protected_settings_file(&self) -> Option<PathBuf> {
-        self.protected_settings.lock().unwrap().clone()
+        self.protected_settings.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     fn cores(&self) -> usize {
@@ -973,7 +976,7 @@ impl Ctx {
         if !applied.is_empty() {
             // unique in this process, and not a number a caller would send by chance
             let ticket = (self.next_ticket.fetch_add(1, Ordering::SeqCst) << 32) | (draw_seed() & 0xffff_ffff);
-            self.tickets.lock().unwrap().insert(ticket, applied);
+            self.tickets.lock().unwrap_or_else(|p| p.into_inner()).insert(ticket, applied);
             arguments[SETTINGS_TICKET] = json!(ticket);
         }
     }
@@ -985,7 +988,7 @@ impl Ctx {
         }
         // what `prefill` filled for this call already
         let earlier = match arguments.get(SETTINGS_TICKET).and_then(|t| t.as_u64()) {
-            Some(t) => self.tickets.lock().unwrap().remove(&t),
+            Some(t) => self.tickets.lock().unwrap_or_else(|p| p.into_inner()).remove(&t),
             None => None,
         };
         if earlier.is_some() {
@@ -1130,7 +1133,7 @@ impl Ctx {
         let entries = registry::scan(&self.root, Some(self.tok.vocab_size()))?;
         let key = |list: &[Entry]| list.iter().map(|e| (e.id.clone(), e.dir.clone(), e.runnable())).collect::<Vec<_>>();
         let changed = {
-            let mut held = self.entries.lock().unwrap();
+            let mut held = self.entries.lock().unwrap_or_else(|p| p.into_inner());
             let changed = key(&held) != key(&entries);
             *held = entries.clone();
             changed
@@ -1142,7 +1145,7 @@ impl Ctx {
     }
 
     pub fn entries(&self) -> Vec<Entry> {
-        self.entries.lock().unwrap().clone()
+        self.entries.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Returns `true` when `reference` addresses a model on a registered external
@@ -1172,9 +1175,7 @@ impl Ctx {
             if id.is_empty() || id == "native" || id.contains(':') {
                 return Err(bad(format!("invalid provider id {id:?}")));
             }
-            if !(url.starts_with("http://") || url.starts_with("https://")) {
-                return Err(bad(format!("provider url must start with http:// or https://, got {url:?}")));
-            }
+            crate::providers::openai::validate_provider_url(url).map_err(|e| bad(format!("{e:#}")))?;
             let mut cfg = crate::providers::openai::OpenAiProviderConfig::new(id, url);
             cfg.api_key = api_key.clone().filter(|k| !k.trim().is_empty());
             cfg.supports_logprobs = supports_logprobs;
@@ -1217,7 +1218,7 @@ impl Ctx {
             check_dir_allowed(&as_dir)?;
             return Ok(registry::inspect_dir(&as_dir, Some(self.tok.vocab_size())));
         }
-        if let Some(e) = self.entries.lock().unwrap().iter().find(|e| e.id == reference) {
+        if let Some(e) = self.entries.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|e| e.id == reference) {
             check_dir_allowed(&e.dir)?;
             return Ok(e.clone());
         }
@@ -1247,7 +1248,7 @@ impl Ctx {
     }
 
     fn cached(&self, e: &Entry, mtime: Option<SystemTime>) -> Option<Arc<Model>> {
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
         let c = cache.get_mut(&e.dir)?;
         if c.mtime != mtime {
             return None;
@@ -1270,13 +1271,13 @@ impl Ctx {
         if let Some(m) = self.cached(e, mtime) {
             return Ok(m);
         }
-        let gate = self.loading.lock().unwrap().entry(e.dir.clone()).or_default().clone();
+        let gate = self.loading.lock().unwrap_or_else(|p| p.into_inner()).entry(e.dir.clone()).or_default().clone();
         let _loading = gate.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(m) = self.cached(e, mtime) {
             return Ok(m);
         }
         // a stale entry (the file changed on disk) gives its reservation back first
-        self.cache.lock().unwrap().remove(&e.dir);
+        self.cache.lock().unwrap_or_else(|p| p.into_inner()).remove(&e.dir);
         let est = resources::estimate_model(&e.dir).with_context(|| format!("estimating {}", e.id))?;
         let plan = Plan::new(format!("load {}", e.id)).model(&est).load_buffer(&est);
         // 0: nothing tried; 1: idle models evicted, asked again at once (their bytes are
@@ -1322,13 +1323,16 @@ impl Ctx {
             r.mark_resident();
         }
         let last_used = self.use_clock.fetch_add(1, Ordering::Relaxed) + 1;
-        self.cache.lock().unwrap().insert(e.dir.clone(), Cached { mtime, model: m.clone(), hold, resident_bytes: est.resident_bytes, last_used, id: e.id.clone() });
+        self.cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(e.dir.clone(), Cached { mtime, model: m.clone(), hold, resident_bytes: est.resident_bytes, last_used, id: e.id.clone() });
         self.jobs.wake();
         Ok(m)
     }
 
     pub fn is_cached(&self, e: &Entry) -> bool {
-        self.cache.lock().unwrap().contains_key(&e.dir)
+        self.cache.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&e.dir)
     }
 
     /// Evicts cached models nobody else holds, least recently used first, until at least
@@ -1337,7 +1341,7 @@ impl Ctx {
     fn evict_for(&self, need: u64) -> u64 {
         // the OS number before anything is freed: the credit is measured against it
         let mark = self.governor.mark_release();
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
         let mut idle: Vec<(u64, PathBuf, u64)> = cache.iter().filter(|(_, c)| Arc::strong_count(&c.model) == 1).map(|(d, c)| (c.last_used, d.clone(), c.resident_bytes)).collect();
         let mut credit = 0u64;
         if idle.iter().map(|x| x.2).sum::<u64>() < need {
@@ -1366,7 +1370,7 @@ impl Ctx {
     pub fn unload(&self, dirs: Option<&[PathBuf]>) -> (Vec<Value>, Vec<Value>) {
         let mark = self.governor.mark_release();
         let mut freed = 0u64;
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
         let targets: Vec<PathBuf> = match dirs {
             Some(d) => d.iter().filter(|d| cache.contains_key(*d)).cloned().collect(),
             None => cache.keys().cloned().collect(),
@@ -1390,7 +1394,7 @@ impl Ctx {
 
     /// The model cache, most recently used first.
     pub fn loaded(&self) -> Vec<Value> {
-        let cache = self.cache.lock().unwrap();
+        let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
         let mut rows: Vec<(u64, Value)> = cache
             .iter()
             .map(|(d, c)| (c.last_used, json!({"model_id": c.id, "dir": d.display().to_string(), "resident_bytes": c.resident_bytes, "users": Arc::strong_count(&c.model) - 1, "reserved": !c.hold.is_empty()})))
@@ -1476,13 +1480,13 @@ impl Ctx {
     pub fn weights_hash(&self, e: &Entry) -> Result<FileHash> {
         let path = e.dir.join("model.safetensors");
         let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        if let Some((t, h)) = self.hashes.lock().unwrap().get(&path) {
+        if let Some((t, h)) = self.hashes.lock().unwrap_or_else(|p| p.into_inner()).get(&path) {
             if *t == mtime {
                 return Ok(h.clone());
             }
         }
         let h = hash_file(&path)?;
-        self.hashes.lock().unwrap().insert(path, (mtime, h.clone()));
+        self.hashes.lock().unwrap_or_else(|p| p.into_inner()).insert(path, (mtime, h.clone()));
         Ok(h)
     }
 
@@ -1608,12 +1612,26 @@ pub(crate) fn mean(xs: impl Iterator<Item = f64>) -> f64 {
     }
 }
 
-/// Writes a file through a temporary sibling and a rename, so a reader never sees half of it.
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Writes a file through a unique temporary sibling and a rename, so concurrent writers
+/// never collide and a reader never sees half of it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
     }
-    let tmp = path.with_extension(format!("{}.tmp", path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default()));
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("tachibana");
+    let tmp_name = format!("{name}.tmp.{}.{seq}", std::process::id());
+    let tmp = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    };
     std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))?;
     Ok(())

@@ -15,7 +15,7 @@ use crate::mcp;
 use crate::ops::{self, Ctx};
 use crate::web::assets::{self, Assets};
 use anyhow::{anyhow, Context, Result};
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
@@ -258,6 +258,13 @@ async fn serve_async(
         }
     };
     let local_addr = listener.local_addr()?;
+    let scheme = if state.tls_enabled { "https" } else { "http" };
+    let local_url = if local_addr.ip().is_unspecified() {
+        format!("{scheme}://127.0.0.1:{}", local_addr.port())
+    } else {
+        format!("{scheme}://{local_addr}")
+    };
+    state.ctx.cluster.set_local_url(local_url.as_str());
     let router = build_router(state.clone());
 
     if let (Some(cert_path), Some(key_path)) = (&options.tls_cert, &options.tls_key) {
@@ -366,6 +373,7 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/", get(index_html))
         .route("/themes.css", get(themes_css))
         .route("/assets/{name}", get(asset_file))
+        .route("/favicon.ico", get(favicon_ico))
         // Authentication routes
         .route("/api/auth/me", get(auth_me))
         .route("/api/auth/login", post(auth_login))
@@ -622,6 +630,10 @@ async fn themes_css(State(state): State<Arc<AppState>>) -> Response {
         .into_response()
 }
 
+async fn favicon_ico() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
 async fn asset_file(State(state): State<Arc<AppState>>, Path(name): Path<String>) -> Response {
     match state.assets.file(&name) {
         Some(asset) => (
@@ -808,6 +820,53 @@ async fn api_call(
         Ok(a) => a,
         Err(err) => return err.into_response(),
     };
+    let hop = match headers.get("x-tachibana-hop") {
+        None => 0u8,
+        Some(v) => match v.to_str().ok().and_then(|s| s.trim().parse::<u8>().ok()) {
+            Some(h) => h,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"ok": false, "error": {"kind": "bad_args", "message": "invalid X-Tachibana-Hop header"}})),
+                )
+                    .into_response();
+            }
+        },
+    };
+    if hop >= crate::cluster::MAX_CLUSTER_HOPS {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": {"kind": "bad_args", "message": format!("cluster hop limit exceeded ({hop} >= {})", crate::cluster::MAX_CLUSTER_HOPS)}
+            })),
+        )
+            .into_response();
+    }
+    let visited: Vec<String> = headers
+        .get("x-tachibana-visited")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !visited.is_empty() {
+        let (local_id, local_name, _) = state.ctx.cluster.local_identity();
+        if visited.iter().any(|v| v == &local_name || v == &local_id) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "error": {"kind": "bad_args", "message": format!("cluster routing loop detected for node {local_name:?}")}
+                })),
+            )
+                .into_response();
+        }
+    }
     let raw_client = headers
         .get("x-tachibana-client")
         .and_then(|v| v.to_str().ok())
@@ -828,14 +887,16 @@ async fn api_call(
     let ctx = state.ctx.clone();
 
     let result = tokio::task::spawn_blocking(move || {
-        if let Some(node) = target_node.as_deref().map(str::trim).filter(|n| !n.is_empty() && !ctx.cluster.is_local_name(n)) {
-            ctx.cluster
-                .dispatch(&ctx, &caller, node, &op_name, arguments, 180)
-                .map(|(_, v)| v)
-        } else {
-            let cid = call_id.unwrap_or_else(|| ctx.bus.new_call_id(&caller.client));
-            ctx.call(&caller, &cid, &op_name, arguments)
-        }
+        crate::cluster::with_hop_guard(hop, visited, move || {
+            if let Some(node) = target_node.as_deref().map(str::trim).filter(|n| !n.is_empty() && !ctx.cluster.is_local_name(n)) {
+                ctx.cluster
+                    .dispatch(&ctx, &caller, node, &op_name, arguments, 180)
+                    .map(|(_, v)| v)
+            } else {
+                let cid = call_id.unwrap_or_else(|| ctx.bus.new_call_id(&caller.client));
+                ctx.call(&caller, &cid, &op_name, arguments)
+            }
+        })
     })
     .await;
 
@@ -963,6 +1024,7 @@ async fn api_events(
 
     let (tx, rx) = mpsc::channel::<std::result::Result<SseEvent, Infallible>>(256);
     let mut shutdown_rx = state.shutdown_tx.subscribe();
+    let check_state = state.clone();
 
     tokio::spawn(async move {
         let _guard = guard;
@@ -973,6 +1035,11 @@ async fn api_events(
                 return;
             }
         }
+        let mut recheck_tick = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(2),
+        );
+        recheck_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             if *shutdown_rx.borrow() {
                 break;
@@ -984,9 +1051,18 @@ async fn api_events(
                         break;
                     }
                 }
+                _ = recheck_tick.tick() => {
+                    if check_state.ctx.auth.recheck_principal(&principal_id).is_none() {
+                        break;
+                    }
+                }
                 recv = bcast_rx.recv() => {
                     match recv {
                         Ok(ev) => {
+                            let Some(fresh) = check_state.ctx.auth.recheck_principal(&principal_id) else {
+                                break;
+                            };
+                            let is_admin = fresh.role == Role::Admin;
                             if ev.seq <= last_seq {
                                 continue;
                             }
@@ -1002,6 +1078,9 @@ async fn api_events(
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            if check_state.ctx.auth.recheck_principal(&principal_id).is_none() {
+                                break;
+                            }
                             let gap = SseEvent::default()
                                 .id(last_seq.to_string())
                                 .event(bus::GAP_KIND)
@@ -1045,11 +1124,21 @@ async fn api_quit(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Res
 async fn mcp_post(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(msg): Json<Value>,
+    body: Bytes,
 ) -> Response {
     let auth = match authenticate(&state, &headers, true) {
         Ok(a) => a,
         Err(err) => return err.into_response(),
+    };
+    let msg: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"jsonrpc": "2.0", "error": {"code": -32700, "message": format!("Parse error: {e}")}})),
+            )
+                .into_response();
+        }
     };
     let caller = Caller::new("mcp", format!("mcp:{}", auth.principal.id), false)
         .with_principal(auth.principal);

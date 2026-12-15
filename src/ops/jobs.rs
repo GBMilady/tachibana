@@ -59,6 +59,7 @@ impl JobState {
 pub struct Job {
     pub id: String,
     pub op: &'static str,
+    pub owner_id: String,
     /// The definition the job runs (the one it was submitted with).
     def: &'static OpDef,
     pub ctl: JobCtl,
@@ -81,31 +82,31 @@ pub struct Job {
 
 impl Job {
     pub fn state(&self) -> JobState {
-        self.state.lock().unwrap().clone()
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// The names of the states the job has been in, in order. A finished state is the last
     /// one: `running` never follows `cancelled`.
     pub fn history(&self) -> Vec<&'static str> {
-        self.history.lock().unwrap().clone()
+        self.history.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// The structured refusal, when the governor refused this job.
     pub fn refusal(&self) -> Option<Value> {
-        self.refusal.lock().unwrap().clone()
+        self.refusal.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// What a queued job is waiting for (`{"waiting_on": "memory", ...}`).
     pub fn waiting(&self) -> Option<Value> {
-        self.waiting.lock().unwrap().clone()
+        self.waiting.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// The job as `job_status` reports it.
     pub fn status(&self, with_result: bool, with_partial: bool) -> Value {
         let state = self.state();
         let prog = self.ctl.snapshot();
-        let started = *self.started.lock().unwrap();
-        let ended = *self.ended.lock().unwrap();
+        let started = *self.started.lock().unwrap_or_else(|p| p.into_inner());
+        let ended = *self.ended.lock().unwrap_or_else(|p| p.into_inner());
         let elapsed = match (started, ended) {
             (Some(s), Some(e)) => e.duration_since(s).as_secs_f64(),
             (Some(s), None) => s.elapsed().as_secs_f64(),
@@ -185,7 +186,7 @@ impl Drop for Finish {
 
 impl JobManager {
     fn bump(&self) {
-        *self.changed.0.lock().unwrap() += 1;
+        *self.changed.0.lock().unwrap_or_else(|p| p.into_inner()) += 1;
         self.changed.1.notify_all();
     }
 
@@ -200,24 +201,29 @@ impl JobManager {
     /// which unfinished state the job may be in. Returns whether the state changed.
     fn change(&self, job: &Job, to: JobState, from: impl Fn(&JobState) -> bool) -> bool {
         {
-            let mut state = job.state.lock().unwrap();
+            let mut state = job.state.lock().unwrap_or_else(|p| p.into_inner());
             if state.finished() || !from(&state) {
                 return false;
             }
             let at = Instant::now();
             let now = Some(at);
             if to.finished() {
-                *job.ended.lock().unwrap() = now;
+                *job.ended.lock().unwrap_or_else(|p| p.into_inner()) = now;
             } else if matches!(to, JobState::Running) {
-                *job.started.lock().unwrap() = now;
+                *job.started.lock().unwrap_or_else(|p| p.into_inner()) = now;
                 job.ctl.mark_began(at);
             }
-            job.history.lock().unwrap().push(to.name());
+            job.history.lock().unwrap_or_else(|p| p.into_inner()).push(to.name());
             let name = to.name();
             *state = to;
             // how long the job has run: 0 as it begins, its whole time as it ends (a job
             // that ends without having run has none)
-            let elapsed = job.started.lock().unwrap().map(|s| at.duration_since(s).as_secs_f64()).unwrap_or(0.0);
+            let elapsed = job
+                .started
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .map(|s| at.duration_since(s).as_secs_f64())
+                .unwrap_or(0.0);
             // under the state lock, so the events of a job are in the order of its states
             job.ctl.publish("state", json!({"state": name, "elapsed_s": elapsed}));
         }
@@ -242,16 +248,21 @@ impl JobManager {
 
     /// Jobs running now.
     pub fn running(&self) -> usize {
-        self.jobs.lock().unwrap().iter().filter(|j| matches!(j.state(), JobState::Running)).count()
+        self.jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|j| matches!(j.state(), JobState::Running))
+            .count()
     }
 
     /// Jobs queued behind the governor now.
     pub fn waiting(&self) -> usize {
-        self.queue.lock().unwrap().len()
+        self.queue.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
 
     fn leave_queue(&self, id: &str) {
-        self.queue.lock().unwrap().retain(|x| x != id);
+        self.queue.lock().unwrap_or_else(|p| p.into_inner()).retain(|x| x != id);
         self.bump();
     }
 
@@ -267,6 +278,9 @@ impl JobManager {
     /// carrying the refusal (`Job::refusal`).
     pub fn submit_in(&self, ctx: &Arc<Ctx>, op: &'static OpDef, arguments: Value, session: Option<SessionScope>) -> Arc<Job> {
         let id = new_job_id(op.name);
+        let owner_id = bus::caller()
+            .map(|c| c.principal.id)
+            .unwrap_or_else(|| "local".to_string());
         // an invalid mem_guard is reported by the op itself (a usage error)
         let mem_guard = arguments.get(crate::resources::OVERRIDE_FIELD).and_then(|v| guard::parse_policy(v).ok().flatten());
         let ov = Overrides { invocation: None, job: mem_guard, session: Some(session.unwrap_or_else(|| ctx.session.clone())) };
@@ -275,6 +289,7 @@ impl JobManager {
             ctl: JobCtl::new(id.clone()).on_bus(&ctx.bus, bus::job_topic(&id)),
             id,
             op: op.name,
+            owner_id,
             def: op,
             out_dir: super::run_ops::out_dir_of(&arguments),
             arguments: Mutex::new(Some(arguments)),
@@ -289,7 +304,7 @@ impl JobManager {
         });
         job.ctl.set_overrides(ov.clone());
         job.ctl.set_prepaid();
-        self.jobs.lock().unwrap().push(job.clone());
+        self.jobs.lock().unwrap_or_else(|p| p.into_inner()).push(job.clone());
         job.ctl.publish("state", json!({"state": JobState::Queued.name()}));
         // the caller of the call this job is submitted from, for the job's own thread; what
         // that thread publishes about its work (a model it loads) goes to the job's topic
@@ -299,12 +314,12 @@ impl JobManager {
         let verdict = ctx.governor.preflight(&plan, &ov);
         let report = verdict.report();
         if verdict.is_refuse() && report.shortfall_bytes.unwrap_or(0) > report.reserved_pending_bytes {
-            *job.refusal.lock().unwrap() = Some(guard::refusal_json(report));
+            *job.refusal.lock().unwrap_or_else(|p| p.into_inner()) = Some(guard::refusal_json(report));
             self.set_state(&job, JobState::Failed(format!("resource_refused: {}", report.message)));
             return job;
         }
 
-        self.queue.lock().unwrap().push_back(job.id.clone());
+        self.queue.lock().unwrap_or_else(|p| p.into_inner()).push_back(job.id.clone());
         let weak: Weak<Ctx> = Arc::downgrade(ctx);
         let job2 = job.clone();
         let spawned = std::thread::Builder::new().name(format!("job {}", job.id)).spawn(move || {
@@ -320,7 +335,7 @@ impl JobManager {
                     }
                     return;
                 }
-                let head = ctx.jobs.queue.lock().unwrap().front().map(|x| *x == job.id).unwrap_or(true);
+                let head = ctx.jobs.queue.lock().unwrap_or_else(|p| p.into_inner()).front().map(|x| *x == job.id).unwrap_or(true);
                 if head {
                     let adm = ctx.governor.admit(&plan, &ov);
                     if adm.admitted() {
@@ -333,22 +348,23 @@ impl JobManager {
                     }
                     let r = adm.verdict.report();
                     let waiting = json!({"waiting_on": "memory", "waiting_bytes": r.needed_bytes, "shortfall_bytes": r.shortfall_bytes, "waiting_message": r.message});
-                    let first = job.waiting.lock().unwrap().replace(waiting.clone()).is_none();
+                    let first = job.waiting.lock().unwrap_or_else(|p| p.into_inner()).replace(waiting.clone()).is_none();
                     if first {
                         // (the event says what the status says: what it waits for, and how much)
                         job.ctl.publish("state", waiting_event(waiting));
                         ctx.jobs.bump();
                     }
-                } else if job.waiting.lock().unwrap().is_none() {
-                    let waiting = json!({"waiting_on": "memory", "waiting_behind": ctx.jobs.queue.lock().unwrap().front().cloned()});
-                    *job.waiting.lock().unwrap() = Some(waiting.clone());
+                } else if job.waiting.lock().unwrap_or_else(|p| p.into_inner()).is_none() {
+                    let front_id = ctx.jobs.queue.lock().unwrap_or_else(|p| p.into_inner()).front().cloned();
+                    let waiting = json!({"waiting_on": "memory", "waiting_behind": front_id});
+                    *job.waiting.lock().unwrap_or_else(|p| p.into_inner()) = Some(waiting.clone());
                     job.ctl.publish("state", waiting_event(waiting));
                     ctx.jobs.bump();
                 }
-                let g = ctx.jobs.changed.0.lock().unwrap();
-                let _ = ctx.jobs.changed.1.wait_timeout(g, Duration::from_millis(40)).unwrap();
+                let g = ctx.jobs.changed.0.lock().unwrap_or_else(|p| p.into_inner());
+                let _ = ctx.jobs.changed.1.wait_timeout(g, Duration::from_millis(40)).unwrap_or_else(|p| p.into_inner());
             };
-            *job.waiting.lock().unwrap() = None;
+            *job.waiting.lock().unwrap_or_else(|p| p.into_inner()) = None;
             // queued -> running, unless a cancel arrived while the job was being admitted:
             // then the reservation goes back first and the job ends `cancelled` without
             // ever having been `running`
@@ -360,7 +376,7 @@ impl JobManager {
             }
             let finish = Finish { ctx: ctx.clone(), job: job.clone() };
             let _frame = frame.as_ref().map(|f| f.enter());
-            let arguments = job.arguments.lock().unwrap().take().unwrap_or(Value::Null);
+            let arguments = job.arguments.lock().unwrap_or_else(|p| p.into_inner()).take().unwrap_or(Value::Null);
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_def(&ctx, job.def, arguments, &job.ctl)));
             let state = match r {
                 Ok(Ok(mut v)) => {
@@ -374,7 +390,7 @@ impl JobManager {
                 Ok(Err(e)) if is_bad_args(&e) => JobState::Failed(format!("invalid arguments: {e:#}")),
                 Ok(Err(e)) => {
                     if let Some(a) = guard::refusal(&e) {
-                        *job.refusal.lock().unwrap() = Some(guard::refusal_json(a));
+                        *job.refusal.lock().unwrap_or_else(|p| p.into_inner()) = Some(guard::refusal_json(a));
                         JobState::Failed(format!("resource_refused: {e:#}"))
                     } else {
                         JobState::Failed(format!("{e:#}"))
@@ -402,11 +418,11 @@ impl JobManager {
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Job>> {
-        self.jobs.lock().unwrap().iter().find(|j| j.id == id).cloned()
+        self.jobs.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|j| j.id == id).cloned()
     }
 
     pub fn list(&self) -> Vec<Arc<Job>> {
-        self.jobs.lock().unwrap().clone()
+        self.jobs.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// Sets a job's cancel flag; a job still queued is cancelled on the spot. A job that
@@ -429,13 +445,18 @@ impl JobManager {
     /// Blocks until the job has finished or `wait` has passed.
     pub fn wait(&self, job: &Job, wait: Duration) {
         let deadline = Instant::now() + wait;
-        let mut g = self.changed.0.lock().unwrap();
+        let mut g = self.changed.0.lock().unwrap_or_else(|p| p.into_inner());
         while !job.state().finished() {
             let now = Instant::now();
             if now >= deadline {
                 break;
             }
-            g = self.changed.1.wait_timeout(g, (deadline - now).min(Duration::from_millis(200))).unwrap().0;
+            g = self
+                .changed
+                .1
+                .wait_timeout(g, (deadline - now).min(Duration::from_millis(200)))
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
         }
     }
 }
@@ -490,6 +511,16 @@ pub fn job_cancel_schema() -> Value {
 pub fn job_cancel(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: JobCancelArgs = args(a)?;
     let job = find(ctx, &a.job_id)?;
+    let (caller_id, is_admin) = match bus::caller() {
+        Some(c) => (c.principal.id, c.principal.role == crate::auth::Role::Admin),
+        None => ("local".to_string(), true),
+    };
+    if !is_admin && job.owner_id != caller_id {
+        return Err(super::forbidden(format!(
+            "cannot cancel job {} owned by another principal",
+            job.id
+        )));
+    }
     ctx.jobs.cancel(&job);
     // a running job notices at its next step; give it a moment so the reply shows the outcome
     ctx.jobs.wait(&job, Duration::from_millis(1500));

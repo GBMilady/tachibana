@@ -4,8 +4,9 @@
 //! `batch_fanout`.
 
 use super::{args, bad, Ctx, JobCtl};
+use crate::auth::Role;
 use crate::bus::{self, Caller};
-use crate::workflow::{eval_transform, set_path, validate_graph, WorkflowGraph};
+use crate::workflow::{eval_transform, execute_fanout, render_template, validate_graph, WorkflowGraph};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -107,9 +108,11 @@ pub fn workflow_status_schema() -> Value {
 
 pub fn workflow_status(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: WorkflowStatusArgs = args(a)?;
+    let caller = current_caller();
+    let is_admin = caller.principal.role == Role::Admin;
     let view = ctx
         .workflows
-        .get_run(&a.run_id)
+        .get_run_for(&a.run_id, &caller.principal.id, is_admin)?
         .ok_or_else(|| bad(format!("unknown workflow run {:?}", a.run_id)))?;
     Ok(ctx.finish("workflow_status", json!({"run": view}), &[]))
 }
@@ -160,7 +163,8 @@ pub fn workflow_save_schema() -> Value {
 
 pub fn workflow_save(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: WorkflowSaveArgs = args(a)?;
-    let saved = ctx.workflows.save(a.graph)?;
+    let caller = current_caller();
+    let saved = ctx.workflows.save(&caller, a.graph)?;
     Ok(ctx.finish("workflow_save", json!({"workflow": saved}), &[]))
 }
 
@@ -245,7 +249,8 @@ pub fn workflow_delete_schema() -> Value {
 
 pub fn workflow_delete(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: WorkflowDeleteArgs = args(a)?;
-    let deleted = ctx.workflows.delete(&a.id)?;
+    let caller = current_caller();
+    let deleted = ctx.workflows.delete(&caller, &a.id)?;
     Ok(ctx.finish("workflow_delete", json!({"id": a.id, "deleted": deleted}), &[]))
 }
 
@@ -310,16 +315,11 @@ pub fn prompt_template(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: PromptTemplateArgs = args(a)?;
     let base_vars = a.vars.as_object().cloned().unwrap_or_default();
     let render = |extra: Option<(&str, &Value)>| -> String {
-        let mut s = a.template.clone();
-        for (k, v) in &base_vars {
-            let rep = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
-            s = s.replace(&format!("{{{{{k}}}}}"), &rep);
-        }
+        let mut vars = base_vars.clone();
         if let Some((k, v)) = extra {
-            let rep = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
-            s = s.replace(&format!("{{{{{k}}}}}"), &rep);
+            vars.insert(k.to_string(), v.clone());
         }
-        s
+        render_template(&a.template, &vars)
     };
     let prompts: Vec<String> = match (a.sweep_key.as_deref(), a.sweep_values.as_deref()) {
         (Some(k), Some(vals)) if !vals.is_empty() => vals.iter().map(|v| render(Some((k, v)))).collect(),
@@ -376,27 +376,7 @@ pub fn batch_fanout(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     };
     let caller = current_caller();
     let base = if a.base_arguments.is_object() { a.base_arguments } else { json!({}) };
-    let mut handles = Vec::with_capacity(a.items.len());
-    for item in a.items {
-        let mut call_args = base.clone();
-        set_path(&mut call_args, &a.item_arg, item.clone());
-        let ctx_c = arc_ctx.clone();
-        let caller_c = caller.clone();
-        let op_c = a.op.clone();
-        let node_c = a.node.clone();
-        handles.push(std::thread::spawn(move || {
-            match ctx_c.cluster.dispatch(&ctx_c, &caller_c, &node_c, &op_c, call_args, 120) {
-                Ok((resolved, result)) => json!({"item": item, "node": resolved, "ok": true, "result": result}),
-                Err(e) => json!({"item": item, "ok": false, "error": format!("{e:#}")}),
-            }
-        }));
-    }
-    let mut results = Vec::with_capacity(handles.len());
-    for h in handles {
-        if let Ok(v) = h.join() {
-            results.push(v);
-        }
-    }
+    let results = execute_fanout(&arc_ctx, &caller, &a.node, &a.op, a.items, &a.item_arg, &base, None)?;
     let ok = results.iter().filter(|r| r["ok"] == true).count();
     Ok(ctx.finish(
         "batch_fanout",

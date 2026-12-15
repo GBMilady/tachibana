@@ -94,7 +94,13 @@ pub fn cluster_node_add(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: NodeAddArgs = args(a)?;
     let cfg = ctx.cluster.upsert_peer(&a.name, &a.url, a.token, a.tags, a.insecure_tls)?;
     let snapshot = if a.probe {
-        Some(crate::cluster::ClusterManager::probe_peer(&cfg))
+        let snap = crate::cluster::ClusterManager::probe_peer(&cfg);
+        let (local_id, _, _) = ctx.cluster.local_identity();
+        if snap.remote_node_id.as_deref() == Some(local_id.as_str()) {
+            let _ = ctx.cluster.remove_peer(&cfg.id);
+            return Err(bad("cannot register local node as its own cluster peer"));
+        }
+        Some(snap)
     } else {
         None
     };

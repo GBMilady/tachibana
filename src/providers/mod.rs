@@ -423,26 +423,28 @@ impl ProviderRegistry {
     }
 
     pub fn register(&self, provider: Arc<dyn InferenceProvider>) {
-        self.providers.write().unwrap().insert(provider.id().to_string(), provider);
+        self.providers.write().unwrap_or_else(|p| p.into_inner()).insert(provider.id().to_string(), provider);
     }
 
     pub fn unregister(&self, provider_id: &str) -> Option<Arc<dyn InferenceProvider>> {
-        self.providers.write().unwrap().remove(provider_id)
+        self.providers.write().unwrap_or_else(|p| p.into_inner()).remove(provider_id)
     }
 
     pub fn get(&self, provider_id: &str) -> Option<Arc<dyn InferenceProvider>> {
-        self.providers.read().unwrap().get(provider_id).cloned()
+        self.providers.read().unwrap_or_else(|p| p.into_inner()).get(provider_id).cloned()
     }
 
     pub fn list_providers(&self) -> Vec<ProviderHealth> {
-        let list: Vec<Arc<dyn InferenceProvider>> = self.providers.read().unwrap().values().cloned().collect();
+        let list: Vec<Arc<dyn InferenceProvider>> =
+            self.providers.read().unwrap_or_else(|p| p.into_inner()).values().cloned().collect();
         list.into_iter().map(|p| p.health()).collect()
     }
 
     /// Discovers models across every registered provider, returning `(models, warnings)` so
     /// one offline remote endpoint never blocks local or healthy peer discovery.
     pub fn discover_all(&self) -> (Vec<ModelDescriptor>, Vec<(String, String)>) {
-        let list: Vec<Arc<dyn InferenceProvider>> = self.providers.read().unwrap().values().cloned().collect();
+        let list: Vec<Arc<dyn InferenceProvider>> =
+            self.providers.read().unwrap_or_else(|p| p.into_inner()).values().cloned().collect();
         let mut models = Vec::new();
         let mut warnings = Vec::new();
         for p in list {
@@ -462,7 +464,7 @@ impl ProviderRegistry {
             return p.load(mid);
         }
         let ordered: Vec<Arc<dyn InferenceProvider>> = {
-            let map = self.providers.read().unwrap();
+            let map = self.providers.read().unwrap_or_else(|p| p.into_inner());
             let mut v = Vec::with_capacity(map.len());
             if let Some(n) = map.get("native") {
                 v.push(n.clone());

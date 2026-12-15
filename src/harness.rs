@@ -39,6 +39,8 @@ pub struct ArtifactRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     pub payload: Value,
 }
@@ -190,6 +192,8 @@ pub struct HarnessRunView {
     pub goal: String,
     pub state: RunState,
     pub owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<String>,
     pub approval_policy: ApprovalPolicy,
     pub created_utc: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,6 +221,7 @@ enum GateDecision {
 }
 
 struct RunControl {
+    owner_id: String,
     state: RunState,
     paused: bool,
     cancelled: bool,
@@ -280,7 +285,7 @@ fn expand_template(spec: &PlaybookSpec, default_model: &str) -> Result<(String, 
                 PlaybookStep {
                     id: "lens".into(),
                     op: "trace_lens".into(),
-                    arguments: json!({"model": model, "spec": {"prompt": prompt, "top_k": 5}, "wait_ms": 20000}),
+                    arguments: json!({"model": model, "text": prompt, "spec": {"k": 5}}),
                     node: None,
                     approval_required: false,
                     when: None,
@@ -289,7 +294,7 @@ fn expand_template(spec: &PlaybookSpec, default_model: &str) -> Result<(String, 
                 PlaybookStep {
                     id: "dla".into(),
                     op: "trace_dla".into(),
-                    arguments: json!({"model": model, "spec": {"prompt": prompt}, "wait_ms": 20000}),
+                    arguments: json!({"model": model, "text": prompt}),
                     node: None,
                     approval_required: false,
                     when: None,
@@ -298,7 +303,7 @@ fn expand_template(spec: &PlaybookSpec, default_model: &str) -> Result<(String, 
                 PlaybookStep {
                     id: "flow3d".into(),
                     op: "trace_flow".into(),
-                    arguments: json!({"model": model, "spec": {"prompt": prompt, "top_neurons": 16, "top_attn": 8, "top_k_logits": 5}, "wait_ms": 20000}),
+                    arguments: json!({"model": model, "text": prompt, "spec": {"top_neurons": 16, "lens_top_k": 5}}),
                     node: None,
                     approval_required: false,
                     when: None,
@@ -325,7 +330,7 @@ fn expand_template(spec: &PlaybookSpec, default_model: &str) -> Result<(String, 
                 PlaybookStep {
                     id: "score_pos".into(),
                     op: "score".into(),
-                    arguments: json!({"model": model, "prompt": pos.first().cloned().unwrap_or_else(|| prompt.to_string())}),
+                    arguments: json!({"model": model, "text": pos.first().cloned().unwrap_or_else(|| prompt.to_string())}),
                     node: None,
                     approval_required: false,
                     when: None,
@@ -334,7 +339,7 @@ fn expand_template(spec: &PlaybookSpec, default_model: &str) -> Result<(String, 
                 PlaybookStep {
                     id: "score_neg".into(),
                     op: "score".into(),
-                    arguments: json!({"model": model, "prompt": neg.first().cloned().unwrap_or_else(|| prompt.to_string())}),
+                    arguments: json!({"model": model, "text": neg.first().cloned().unwrap_or_else(|| prompt.to_string())}),
                     node: None,
                     approval_required: false,
                     when: None,
@@ -343,7 +348,7 @@ fn expand_template(spec: &PlaybookSpec, default_model: &str) -> Result<(String, 
                 PlaybookStep {
                     id: "flow3d".into(),
                     op: "trace_flow".into(),
-                    arguments: json!({"model": model, "spec": {"prompt": prompt, "top_neurons": 16, "top_attn": 8, "top_k_logits": 5}, "wait_ms": 20000}),
+                    arguments: json!({"model": model, "text": prompt, "spec": {"top_neurons": 16, "lens_top_k": 5}}),
                     node: None,
                     approval_required: false,
                     when: None,
@@ -368,7 +373,7 @@ fn expand_template(spec: &PlaybookSpec, default_model: &str) -> Result<(String, 
                 PlaybookStep {
                     id: "broadcast_gen".into(),
                     op: "cluster_broadcast".into(),
-                    arguments: json!({"op": "generate", "arguments": {"model": model, "prompt": prompt, "max_new": 24, "seed": 42}}),
+                    arguments: json!({"op": "generate", "arguments": {"model": model, "prompt": prompt, "max_tokens": 24, "seed": 42}}),
                     node: None,
                     approval_required: false,
                     when: None,
@@ -472,16 +477,42 @@ fn expand_workflow_playbook(
                     let mode = node.arguments.get("mode").and_then(|v| v.as_str()).unwrap_or("merge");
                     ("data_transform".into(), json!({"mode": mode, "config": node.arguments}))
                 }
-                NodeKind::Script => (
-                    "script_run".into(),
-                    json!({"source": node.arguments.get("source").and_then(|v| v.as_str()).unwrap_or("")}),
-                ),
+                NodeKind::Script => {
+                    let mut script_args = serde_json::Map::new();
+                    script_args.insert(
+                        "source".into(),
+                        json!(node.arguments.get("source").and_then(|v| v.as_str()).unwrap_or("")),
+                    );
+                    if let Some(m) = node.arguments.as_object() {
+                        let mut vars_map = m
+                            .get("vars")
+                            .and_then(|v| v.as_object())
+                            .cloned()
+                            .unwrap_or_default();
+                        for (k, v) in m {
+                            if k == "source" || k == "vars" {
+                                continue;
+                            }
+                            if matches!(k.as_str(), "kernel_id" | "reset") {
+                                script_args.insert(k.clone(), v.clone());
+                            } else {
+                                vars_map.insert(k.clone(), v.clone());
+                            }
+                        }
+                        if !vars_map.is_empty() {
+                            script_args.insert("vars".into(), Value::Object(vars_map));
+                        }
+                    }
+                    ("script_run".into(), Value::Object(script_args))
+                }
                 NodeKind::Input | NodeKind::Output | NodeKind::Fanout | NodeKind::Branch => continue,
             };
 
             // Wire incoming edges: resolve Input nodes directly, or `$steps.<from>.<path>` for upstream steps.
             // For `Transform` nodes mapped to `data_transform`, wire targets go under `config.<to_arg>`.
+            // For `Script` nodes mapped to `script_run`, wire targets go under `vars.<to_arg>` unless targeting a top-level field.
             let is_transform = node.kind == NodeKind::Transform;
+            let is_script = node.kind == NodeKind::Script;
             for edge in wf.edges.iter().filter(|e| e.to_node == node.id) {
                 let dst_path = if is_transform {
                     if edge.to_arg.is_empty() {
@@ -490,6 +521,17 @@ fn expand_workflow_playbook(
                         edge.to_arg.clone()
                     } else {
                         format!("config.{}", edge.to_arg)
+                    }
+                } else if is_script {
+                    if edge.to_arg.is_empty() {
+                        "vars.value".to_string()
+                    } else {
+                        let top = edge.to_arg.split('.').next().unwrap_or("");
+                        if matches!(top, "source" | "kernel_id" | "reset" | "vars") {
+                            edge.to_arg.clone()
+                        } else {
+                            format!("vars.{}", edge.to_arg)
+                        }
                     }
                 } else {
                     edge.to_arg.clone()
@@ -581,20 +623,101 @@ fn expand_notebook_playbook(
 
 // ---- template substitution & condition evaluation ------------------------------------------
 
+fn parse_step_ref(s: &str) -> Option<(&str, &str, usize)> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-') {
+        i += 1;
+    }
+    if i == 0 {
+        return None;
+    }
+    let step_id = &s[..i];
+    if i >= bytes.len() || bytes[i] != b'.' {
+        return Some((step_id, "", i));
+    }
+    let dot_pos = i;
+    i += 1;
+    let path_start = i;
+    if i < bytes.len() && bytes[i] == b'/' {
+        i += 1;
+    }
+    let mut last_good = path_start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+            i += 1;
+            last_good = i;
+        } else if (b == b'.' || b == b'/')
+            && i + 1 < bytes.len()
+            && (bytes[i + 1].is_ascii_alphanumeric() || bytes[i + 1] == b'_' || bytes[i + 1] == b'-')
+        {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if last_good == path_start {
+        return Some((step_id, "", dot_pos));
+    }
+    Some((step_id, &s[path_start..last_good], last_good))
+}
+
+fn lookup_step_path(outputs: &HashMap<String, Value>, step_id: &str, ptr: &str) -> Option<Value> {
+    let res = outputs.get(step_id)?;
+    if ptr.is_empty() || ptr == "/" {
+        return Some(res.clone());
+    }
+    let pointer = if ptr.starts_with('/') {
+        ptr.to_string()
+    } else {
+        format!("/{}", ptr.replace('.', "/"))
+    };
+    if let Some(found) = res.pointer(&pointer) {
+        return Some(found.clone());
+    }
+    if ptr == "result" {
+        return Some(res.clone());
+    }
+    None
+}
+
 fn resolve_templates(v: &Value, outputs: &HashMap<String, Value>) -> Value {
     match v {
         Value::String(s) => {
             if let Some(rest) = s.strip_prefix("$steps.") {
-                if let Some((step_id, ptr)) = rest.split_once('.') {
-                    if let Some(res) = outputs.get(step_id) {
-                        let pointer = if ptr.starts_with('/') { ptr.to_string() } else { format!("/{}", ptr.replace('.', "/")) };
-                        if let Some(found) = res.pointer(&pointer) {
-                            return found.clone();
+                if let Some((step_id, ptr, end)) = parse_step_ref(rest) {
+                    if end == rest.len() {
+                        if let Some(found) = lookup_step_path(outputs, step_id, ptr) {
+                            return found;
                         }
+                        return Value::String(s.clone());
                     }
                 }
             }
-            Value::String(s.clone())
+            if !s.contains("$steps.") {
+                return Value::String(s.clone());
+            }
+            let mut out = String::with_capacity(s.len());
+            let mut rest = s.as_str();
+            while let Some(pos) = rest.find("$steps.") {
+                out.push_str(&rest[..pos]);
+                let after_prefix = &rest[pos + "$steps.".len()..];
+                if let Some((step_id, ptr, end)) = parse_step_ref(after_prefix) {
+                    if let Some(found) = lookup_step_path(outputs, step_id, ptr) {
+                        match found {
+                            Value::String(st) => out.push_str(&st),
+                            other => out.push_str(&other.to_string()),
+                        }
+                        rest = &after_prefix[end..];
+                        continue;
+                    }
+                }
+                out.push_str("$steps.");
+                rest = after_prefix;
+            }
+            out.push_str(rest);
+            Value::String(out)
         }
         Value::Array(arr) => Value::Array(arr.iter().map(|x| resolve_templates(x, outputs)).collect()),
         Value::Object(map) => {
@@ -675,6 +798,7 @@ impl HarnessManager {
             op: op.to_string(),
             created_utc: now_utc(),
             run_id,
+            owner_id: crate::bus::caller().map(|c| c.principal.id),
             summary,
             payload,
         };
@@ -697,10 +821,41 @@ impl HarnessManager {
             .collect()
     }
 
+    pub fn list_artifacts_for(&self, principal_id: &str, is_admin: bool) -> Vec<ArtifactRecord> {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.artifacts
+            .iter()
+            .rev()
+            .filter(|a| is_admin || a.owner_id.is_none() || a.owner_id.as_deref() == Some(principal_id))
+            .cloned()
+            .collect()
+    }
+
     pub fn get_artifact(&self, id_or_uri: &str) -> Option<ArtifactRecord> {
         let id = id_or_uri.strip_prefix("tachibana://artifact/").unwrap_or(id_or_uri);
         let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.artifacts.iter().find(|a| a.id == id || a.uri == id_or_uri).cloned()
+    }
+
+    pub fn get_artifact_for(
+        &self,
+        uri: &str,
+        principal_id: &str,
+        is_admin: bool,
+    ) -> Result<Option<ArtifactRecord>> {
+        let id = uri.strip_prefix("tachibana://artifact/").unwrap_or(uri);
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(art) = st.artifacts.iter().find(|a| a.id == id || a.uri == uri) else {
+            return Ok(None);
+        };
+        if !is_admin {
+            if let Some(owner) = art.owner_id.as_deref() {
+                if owner != principal_id {
+                    return Err(ops::forbidden("cannot read artifact owned by another principal"));
+                }
+            }
+        }
+        Ok(Some(art.clone()))
     }
 
     pub fn list_runs(&self) -> Vec<HarnessRunView> {
@@ -713,6 +868,23 @@ impl HarnessManager {
             .collect()
     }
 
+    pub fn list_runs_for(&self, principal_id: &str, is_admin: bool) -> Vec<HarnessRunView> {
+        let runs: Vec<Arc<ActiveRun>> = {
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.runs.iter().rev().map(|(_, r)| r.clone()).collect()
+        };
+        runs.into_iter()
+            .filter_map(|r| {
+                let ctl = r.inner.lock().unwrap_or_else(|p| p.into_inner());
+                if is_admin || ctl.owner_id == principal_id {
+                    Some(ctl.view.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     pub fn get_run(&self, run_id: &str) -> Option<HarnessRunView> {
         let run = {
             let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -720,6 +892,25 @@ impl HarnessManager {
         }?;
         let v = run.inner.lock().unwrap_or_else(|p| p.into_inner()).view.clone();
         Some(v)
+    }
+
+    pub fn get_run_for(
+        &self,
+        run_id: &str,
+        principal_id: &str,
+        is_admin: bool,
+    ) -> Result<Option<HarnessRunView>> {
+        let Some(run) = ({
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.runs.iter().find(|(id, _)| id == run_id).map(|(_, r)| r.clone())
+        }) else {
+            return Ok(None);
+        };
+        let ctl = run.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if !is_admin && ctl.owner_id != principal_id {
+            return Err(ops::forbidden("cannot access harness run owned by another principal"));
+        }
+        Ok(Some(ctl.view.clone()))
     }
 
     pub fn control(&self, run_id: &str, action: &str, caller: &Caller) -> Result<HarnessRunView> {
@@ -736,6 +927,14 @@ impl HarnessManager {
         .ok_or_else(|| ops::bad(format!("unknown harness run {run_id:?}")))?;
 
         let mut ctl = run.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(action, "pause" | "resume" | "cancel")
+            && caller.principal.role != Role::Admin
+            && ctl.owner_id != caller.principal.id
+        {
+            return Err(ops::forbidden(format!(
+                "permission denied: cannot {action} harness run owned by another principal"
+            )));
+        }
         match action {
             "approve" => {
                 if ctl.state != RunState::WaitingApproval {
@@ -752,6 +951,7 @@ impl HarnessManager {
                     return Err(ops::bad("run is not waiting for approval"));
                 }
                 ctl.gate = GateDecision::Rejected;
+                ctl.cancelled = true;
                 ctl.pending_approval = None;
                 ctl.state = RunState::Cancelled;
                 ctl.view.state = RunState::Cancelled;
@@ -817,12 +1017,14 @@ impl HarnessManager {
             expand_template(&spec, &default_model)?
         };
 
+        let owner_id = caller.principal.id.clone();
         let view = HarnessRunView {
             run_id: run_id.clone(),
             name: name.clone(),
             goal: goal.clone(),
             state: RunState::Running,
             owner: caller.principal.name.clone(),
+            owner_id: Some(owner_id.clone()),
             approval_policy: spec.approval_policy,
             created_utc: now_utc(),
             finished_utc: None,
@@ -838,6 +1040,7 @@ impl HarnessManager {
         };
         let active = Arc::new(ActiveRun {
             inner: Mutex::new(RunControl {
+                owner_id,
                 state: RunState::Running,
                 paused: false,
                 cancelled: false,
@@ -860,11 +1063,17 @@ impl HarnessManager {
         let run_id_bg = run_id.clone();
         let policy = spec.approval_policy;
         let budget = spec.budget.clone();
+        let (hop, visited) = crate::cluster::current_hop_ctx();
+        let wf_stack = crate::workflow::current_workflow_stack();
 
         std::thread::Builder::new()
             .name(format!("harness-{run_id_bg}"))
             .spawn(move || {
-                run_playbook_thread(ctx_bg, caller, active_bg, run_id_bg, steps, policy, budget);
+                crate::cluster::with_hop_guard(hop, visited, || {
+                    crate::workflow::with_workflow_stack(wf_stack, || {
+                        run_playbook_thread(ctx_bg, caller, active_bg, run_id_bg, steps, policy, budget);
+                    });
+                });
             })?;
 
         if wait_ms > 0 {
@@ -893,6 +1102,8 @@ fn run_playbook_thread(
     budget: PlaybookBudget,
 ) {
     let topic = harness_topic(&run_id);
+    let frame = crate::bus::CallFrame::new(&ctx.bus, &caller, &run_id).on_topic(&topic);
+    let _bus_guard = frame.enter();
     let started = Instant::now();
     ctx.bus.publish(&topic, "started", json!({"run_id": run_id, "steps": steps.len()}));
 
@@ -1007,8 +1218,16 @@ fn run_playbook_thread(
                         let poll_deadline = Instant::now() + Duration::from_secs(60);
                         let mut latest = val;
                         while Instant::now() < poll_deadline {
-                            let call_id = ctx.bus.new_call_id(&caller.client);
-                            if let Ok(polled) = ctx.call(&caller, &call_id, "job_status", json!({"job_id": job_id, "wait_ms": 2000, "include_result": true})) {
+                            let poll_args = json!({"job_id": job_id, "wait_ms": 2000, "include_result": true});
+                            let poll_res = if !ctx.cluster.is_local_name(&resolved_node) {
+                                ctx.cluster
+                                    .dispatch(&ctx, &caller, &resolved_node, "job_status", poll_args, 120)
+                                    .map(|(_, v)| v)
+                            } else {
+                                let call_id = ctx.bus.new_call_id(&caller.client);
+                                ctx.call(&caller, &call_id, "job_status", poll_args)
+                            };
+                            if let Ok(polled) = poll_res {
                                 let done = matches!(
                                     polled.get("state").and_then(|s| s.as_str()).unwrap_or(""),
                                     "done" | "failed" | "cancelled"
