@@ -81,6 +81,52 @@ pub enum KvPageStorage {
     },
 }
 
+#[inline]
+fn sanitize_q8_val(x: f32) -> f32 {
+    if x.is_finite() {
+        x
+    } else if x.is_nan() {
+        0.0
+    } else if x.is_sign_positive() {
+        f32::MAX * 0.5
+    } else {
+        -f32::MAX * 0.5
+    }
+}
+
+#[inline]
+fn quantize_q8_head(src: &[f32], q_dst: &mut Vec<i8>, scales_dst: &mut Vec<f32>) {
+    let amax = src.iter().fold(0f32, |m, &x| m.max(sanitize_q8_val(x).abs()));
+    let d = amax / 127.0;
+    let inv = if d == 0.0 {
+        0.0
+    } else {
+        let r = 1.0 / d;
+        if r.is_finite() { r } else { 0.0 }
+    };
+    scales_dst.push(d);
+    q_dst.extend(src.iter().map(|&x| (sanitize_q8_val(x) * inv).round().clamp(-127.0, 127.0) as i8));
+}
+
+#[inline]
+fn decode_q8_slice(q_src: &[i8], d: f32, out: &mut [f32]) {
+    if d.is_finite() {
+        for (o, &q) in out.iter_mut().zip(q_src) {
+            *o = (q as f32) * d;
+        }
+    } else {
+        for (o, &q) in out.iter_mut().zip(q_src) {
+            *o = if q == 0 {
+                0.0
+            } else if q > 0 {
+                f32::MAX * 0.5
+            } else {
+                -f32::MAX * 0.5
+            };
+        }
+    }
+}
+
 /// One fixed-capacity KV cache page holding up to [`KV_PAGE_TOKENS`] positions across all KV heads.
 #[derive(Debug, Clone)]
 pub struct KvPage {
@@ -143,19 +189,8 @@ impl KvPage {
             }
             KvPageStorage::Q8_0 { k, k_scales, v, v_scales } => {
                 for g in 0..nkv {
-                    let ks = &k_tok[g * hd..(g + 1) * hd];
-                    let k_amax = ks.iter().fold(0f32, |m, &x| m.max(x.abs()));
-                    let kd = k_amax / 127.0;
-                    let k_inv = if kd == 0.0 { 0.0 } else { 1.0 / kd };
-                    k_scales[g].push(kd);
-                    k[g].extend(ks.iter().map(|&x| (x * k_inv).round().clamp(-127.0, 127.0) as i8));
-
-                    let vs = &v_tok[g * hd..(g + 1) * hd];
-                    let v_amax = vs.iter().fold(0f32, |m, &x| m.max(x.abs()));
-                    let vd = v_amax / 127.0;
-                    let v_inv = if vd == 0.0 { 0.0 } else { 1.0 / vd };
-                    v_scales[g].push(vd);
-                    v[g].extend(vs.iter().map(|&x| (x * v_inv).round().clamp(-127.0, 127.0) as i8));
+                    quantize_q8_head(&k_tok[g * hd..(g + 1) * hd], &mut k[g], &mut k_scales[g]);
+                    quantize_q8_head(&v_tok[g * hd..(g + 1) * hd], &mut v[g], &mut v_scales[g]);
                 }
             }
         }
@@ -207,14 +242,8 @@ impl KvPage {
                 }
             }
             KvPageStorage::Q8_0 { k, k_scales, v, v_scales } => {
-                let kd = k_scales[g][local];
-                let vd = v_scales[g][local];
-                for (o, &q) in k_out.iter_mut().zip(&k[g][lo..hi]) {
-                    *o = (q as f32) * kd;
-                }
-                for (o, &q) in v_out.iter_mut().zip(&v[g][lo..hi]) {
-                    *o = (q as f32) * vd;
-                }
+                decode_q8_slice(&k[g][lo..hi], k_scales[g][local], k_out);
+                decode_q8_slice(&v[g][lo..hi], v_scales[g][local], v_out);
             }
         }
     }
@@ -257,7 +286,7 @@ impl KvPage {
                     for (&qb, &qv) in row.iter().zip(q_head) {
                         acc += (qb as f32) * qv;
                     }
-                    out[r] = acc * d;
+                    out[r] = if acc == 0.0 { 0.0 } else { acc * d };
                 }
             }
         }
@@ -429,7 +458,11 @@ impl PagedKvLayer {
 
     /// StreamingLLM window roll: keeps `[0..keep]`, drops `[keep..keep + drop]`, slides rest down.
     pub fn shift(&mut self, keep: usize, drop: usize) {
-        if drop == 0 || keep + drop >= self.len {
+        if drop == 0 || keep >= self.len {
+            return;
+        }
+        if keep.saturating_add(drop) >= self.len {
+            self.truncate(keep.min(self.len));
             return;
         }
         self.diag_flat = OnceLock::new();
@@ -551,11 +584,13 @@ impl PagedKvLayer {
             p_idx += 1;
         }
 
-        if l > 0.0 {
+        if l > 0.0 && l.is_finite() {
             let inv_l = 1.0 / l;
             for yv in y_head[..hd].iter_mut() {
                 *yv *= inv_l;
             }
+        } else {
+            y_head[..hd].fill(0.0);
         }
     }
 
@@ -797,14 +832,32 @@ impl LayerState {
         }
     }
 
+    /// Truncates cached state to `n` positions.
+    ///
+    /// Note: recurrent/SSM state compresses history into fixed-size buffers without per-token
+    /// snapshots, so `truncate(0)` clears recurrent state while partial `truncate(n > 0)` leaves
+    /// recurrent state unchanged.
     pub fn truncate(&mut self, n: usize) {
         match self {
             LayerState::Kv(kv) => kv.truncate(n),
-            LayerState::Recurrent(_) => {}
-            LayerState::Hybrid { kv, .. } => kv.truncate(n),
+            LayerState::Recurrent(r) => {
+                if n == 0 {
+                    r.clear();
+                }
+            }
+            LayerState::Hybrid { kv, recurrent } => {
+                kv.truncate(n);
+                if n == 0 {
+                    recurrent.clear();
+                }
+            }
         }
     }
 
+    /// StreamingLLM window roll (`[0..keep]` + `[keep + drop..]`).
+    ///
+    /// Note: recurrent/SSM state cannot selectively excise an interior span without prefix replay,
+    /// so `shift` is a no-op on `Recurrent` (and shifts only the KV portion of `Hybrid`).
     pub fn shift(&mut self, keep: usize, drop: usize) {
         match self {
             LayerState::Kv(kv) => kv.shift(keep, drop),
@@ -959,5 +1012,72 @@ mod tests {
             let d_q8 = y_q8.iter().zip(&y_ref).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
             assert!(d_q8 < 2e-2, "FlashAttention Q8_0 drift={d_q8}");
         }
+    }
+
+    #[test]
+    fn q8_0_kv_page_handles_inf_and_nan_without_producing_nan() {
+        let mut kv = PagedKvLayer::new_with_dtype(1, 4, KvDtype::Q8_0);
+        kv.push(&[f32::INFINITY, 0.0, -f32::INFINITY, 1.0], &[f32::NEG_INFINITY, 0.0, f32::NAN, 2.0]);
+        let (k, v) = kv.kv_slice(0);
+        assert!(k.iter().all(|x| !x.is_nan()), "Q8_0 K produced NaN: {k:?}");
+        assert!(v.iter().all(|x| !x.is_nan()), "Q8_0 V produced NaN: {v:?}");
+        assert!(k[0] > 0.0 && k[2] < 0.0 && k[1] == 0.0);
+        assert!(v[0] < 0.0 && v[1] == 0.0 && v[2] == 0.0);
+
+        // Even if a pre-built Q8_0 page contains an infinite scale, decode_kv_slot avoids 0 * inf = NaN.
+        let mut page = KvPage::new_with_dtype(1, 2, KvDtype::Q8_0);
+        if let KvPageStorage::Q8_0 { k, k_scales, v, v_scales } = &mut page.storage {
+            k[0].extend_from_slice(&[0, 10]);
+            k_scales[0].push(f32::INFINITY);
+            v[0].extend_from_slice(&[-5, 0]);
+            v_scales[0].push(f32::INFINITY);
+        }
+        page.len = 1;
+        let (mut ko, mut vo) = ([0f32; 2], [0f32; 2]);
+        page.decode_kv_slot(0, 0, 2, &mut ko, &mut vo);
+        assert!(ko.iter().chain(vo.iter()).all(|x| !x.is_nan()));
+        assert_eq!(ko[0], 0.0);
+        assert_eq!(vo[1], 0.0);
+    }
+
+    #[test]
+    fn attend_head_zeros_output_when_normalizer_is_zero_or_non_finite() {
+        let backend = CpuBackend::portable_simd();
+        let mut kv = PagedKvLayer::new_with_dtype(1, 2, KvDtype::F32);
+        kv.push(&[f32::NEG_INFINITY, 0.0], &[3.0, 4.0]);
+        let q = [1.0, 0.0];
+        let mut y = [99.0f32; 2];
+        kv.attend_head(0, 0, 1, &q, 1.0, None, &mut y, &backend, ExecutionPolicy::Fast);
+        assert_eq!(y, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn paged_kv_shift_exact_keep_plus_drop_truncates_and_recurrent_truncate_zero_clears() {
+        let mut kv = PagedKvLayer::new(1, 2);
+        for t in 0..6usize {
+            kv.push(&[t as f32, 0.0], &[t as f32, 1.0]);
+        }
+        kv.shift(2, 4); // keep + drop == len -> truncates to keep=2
+        assert_eq!(kv.len(), 2);
+        let (k, _) = kv.kv_slice(0);
+        assert_eq!(k, &[0.0, 0.0, 1.0, 0.0]);
+
+        kv.shift(1, 99); // keep + drop > len -> truncates to keep=1
+        assert_eq!(kv.len(), 1);
+        assert_eq!(kv.kv_slice(0).0, &[0.0, 0.0]);
+
+        let mut rec = LayerState::recurrent(4, 4);
+        if let Some(r) = rec.as_recurrent_mut() {
+            Arc::make_mut(&mut r.conv_state).fill(2.5);
+            Arc::make_mut(&mut r.ssm_state).fill(-1.5);
+            r.step = 7;
+        }
+        rec.truncate(3); // partial truncate leaves recurrent state unchanged without panicking
+        assert_eq!(rec.as_recurrent().unwrap().step, 7);
+        rec.truncate(0); // truncate(0) clears recurrent buffers & step
+        let r = rec.as_recurrent().unwrap();
+        assert_eq!(r.step, 0);
+        assert!(r.conv_state.iter().all(|&x| x == 0.0));
+        assert!(r.ssm_state.iter().all(|&x| x == 0.0));
     }
 }

@@ -2309,11 +2309,14 @@ impl Session {
             return;
         }
         let can_batch = b >= 2 && {
-            let m0 = &sessions[0].model;
-            let p0 = sessions[0].plan;
+            let first = &sessions[0];
+            let m0 = &first.model;
+            let p0 = first.plan;
+            let b0 = &first.backend;
             sessions.iter().all(|s| {
                 Arc::ptr_eq(&s.model, m0)
                     && s.plan == p0
+                    && Arc::ptr_eq(&s.backend, b0)
                     && s.grid.is_none()
                     && s.policy == ExecutionPolicy::Fast
                     && s.probe.is_none()

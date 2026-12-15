@@ -728,6 +728,9 @@ impl GgufFile {
             WeightDtype::F16 => Ok(raw.chunks_exact(2).map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]]))).collect()),
             WeightDtype::BF16 => Ok(raw.chunks_exact(2).map(|b| bf16_to_f32(u16::from_le_bytes([b[0], b[1]]))).collect()),
             _ => {
+                if info.dims.is_empty() {
+                    bail!("GGUF quantized tensor {name} cannot be 0-dimensional");
+                }
                 let cols = info.dims[0];
                 let rows: usize = info.dims.iter().skip(1).product::<usize>().max(1);
                 let storage = self.backing.slice_storage(offset, info.byte_len);
@@ -870,5 +873,14 @@ mod tests {
         let wt = f.load_weight_2d("blk.0.attn_q.weight").unwrap();
         assert_eq!((wt.rows, wt.cols, wt.dtype), (3, 4, WeightDtype::F32));
         assert_eq!(wt.to_f32_vec(), weights);
+    }
+
+    #[test]
+    fn gguf_zero_dim_quantized_tensor_returns_error_not_panic() {
+        let mut b = GgufBuilder::new();
+        b.add_tensor("scalar_q8", vec![], GgmlType::Q8_0, vec![]);
+        let f = GgufFile::from_bytes(b.build()).unwrap();
+        let err = f.load_f32_vec("scalar_q8").unwrap_err();
+        assert!(err.to_string().contains("0-dimensional"));
     }
 }

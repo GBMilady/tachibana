@@ -238,7 +238,7 @@ impl<'a> JinjaEnv<'a> {
     fn eval_str(&self, expr: &str) -> String {
         let e = expr.trim();
         // String literal ('...' or "...")
-        if (e.starts_with('\'') && e.ends_with('\'')) || (e.starts_with('"') && e.ends_with('"')) {
+        if e.len() >= 2 && ((e.starts_with('\'') && e.ends_with('\'')) || (e.starts_with('"') && e.ends_with('"'))) {
             return unescape_str(&e[1..e.len() - 1]);
         }
         // Simple `+` concatenation outside quotes
@@ -353,7 +353,12 @@ fn split_top_level(s: &str, sep: &str) -> Option<Vec<String>> {
     (parts.len() > 1).then_some(parts)
 }
 
-fn exec_tokens(tokens: &[JToken], env: &mut JinjaEnv<'_>, out: &mut String) {
+const MAX_TEMPLATE_DEPTH: usize = 64;
+
+fn exec_tokens(tokens: &[JToken], env: &mut JinjaEnv<'_>, out: &mut String, depth: usize) {
+    if depth >= MAX_TEMPLATE_DEPTH {
+        return;
+    }
     let mut i = 0;
     while i < tokens.len() {
         match &tokens[i] {
@@ -374,7 +379,7 @@ fn exec_tokens(tokens: &[JToken], env: &mut JinjaEnv<'_>, out: &mut String) {
                     let prev = env.loop_var.take();
                     for (idx, msg) in env.messages.iter().enumerate() {
                         env.loop_var = Some((var.clone(), msg, idx, len));
-                        exec_tokens(body, env, out);
+                        exec_tokens(body, env, out, depth + 1);
                     }
                     env.loop_var = prev;
                     i = (end + 1).min(tokens.len());
@@ -382,7 +387,7 @@ fn exec_tokens(tokens: &[JToken], env: &mut JinjaEnv<'_>, out: &mut String) {
                     let (branches, end) = split_if_branches(tokens, i, cond);
                     for (branch_cond, slice) in branches {
                         if branch_cond.map_or(true, |c| env.eval_bool(c)) {
-                            exec_tokens(slice, env, out);
+                            exec_tokens(slice, env, out, depth + 1);
                             break;
                         }
                     }
@@ -448,7 +453,7 @@ fn render_jinja_subset(template: &str, messages: &[ChatMessage], add_generation_
     let tokens = tokenize_jinja(template);
     let mut env = JinjaEnv { messages, add_generation_prompt, bos_token, eos_token, loop_var: None };
     let mut out = String::new();
-    exec_tokens(&tokens, &mut env, &mut out);
+    exec_tokens(&tokens, &mut env, &mut out, 0);
     out
 }
 
@@ -531,5 +536,30 @@ mod tests {
             jinja.render(&msgs, true),
             "<s><|system|>Be concise.<|end|>\n<|user|>Who are you?<|end|>\n<|assistant|>"
         );
+    }
+
+    #[test]
+    fn jinja_single_quote_and_deep_nesting_do_not_panic_or_overflow() {
+        let msgs = vec![ChatMessage::user("hi")];
+        let single_quote = ChatTemplate::Jinja {
+            template: "{{ ' }}{{ \" }}{{ \"'\" }}".into(),
+            bos_token: "".into(),
+            eos_token: "".into(),
+        };
+        assert_eq!(single_quote.render(&msgs, false), "'");
+
+        let depth = 128;
+        let deep = format!(
+            "{}INNER{}",
+            "{% if true %}".repeat(depth),
+            "{% endif %}".repeat(depth)
+        );
+        let deep_tpl = ChatTemplate::Jinja {
+            template: deep,
+            bos_token: "".into(),
+            eos_token: "".into(),
+        };
+        let rendered = deep_tpl.render(&msgs, false);
+        assert!(!rendered.contains("INNER"), "depth guard should stop past MAX_TEMPLATE_DEPTH");
     }
 }

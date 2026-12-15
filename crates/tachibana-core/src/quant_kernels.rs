@@ -1485,11 +1485,21 @@ fn eval_quant_rows(dtype: WeightDtype, bytes: &[u8], rb: usize, r0: usize, xin: 
     }
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "threads"))]
+#[inline]
+fn max_kernel_threads() -> usize {
+    static MAX_THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MAX_THREADS.get_or_init(|| {
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8)
+    })
+}
+
 /// Fused matrix-vector product `y = W x` for any [`WeightTensor`] dtype (handling optional
 /// `scale_in` / `scale_out` boundary scales).
 pub fn matvec_tensor(backend: &dyn ComputeBackend, w: &WeightTensor, x: &[f32], y: &mut [f32], policy: ExecutionPolicy, scale_buf: &mut Vec<f32>) {
     assert!(x.len() >= w.cols && y.len() >= w.rows);
     let xin: &[f32] = if let Some(si) = &w.scale_in {
+        assert!(si.len() >= w.cols, "scale_in length {} < cols {}", si.len(), w.cols);
         scale_buf.clear();
         scale_buf.extend(x[..w.cols].iter().zip(si.iter()).map(|(&a, &b)| a * b));
         &scale_buf[..w.cols]
@@ -1513,7 +1523,7 @@ pub fn matvec_tensor(backend: &dyn ComputeBackend, w: &WeightTensor, x: &[f32], 
         if parallel {
             #[cfg(all(not(target_arch = "wasm32"), feature = "threads"))]
             {
-                let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8).min(rows / 16).max(1);
+                let threads = max_kernel_threads().min(rows / 16).max(1);
                 let chunk_rows = rows.div_ceil(threads);
                 let n_chunks = rows.div_ceil(chunk_rows);
                 let y_ptr = y.as_mut_ptr() as usize;
@@ -1530,6 +1540,7 @@ pub fn matvec_tensor(backend: &dyn ComputeBackend, w: &WeightTensor, x: &[f32], 
     }
 
     if let Some(so) = &w.scale_out {
+        assert!(so.len() >= w.rows, "scale_out length {} < rows {}", so.len(), w.rows);
         for (o, &s) in y[..w.rows].iter_mut().zip(so.iter()) {
             *o *= s;
         }
@@ -1544,8 +1555,8 @@ thread_local! {
 /// Fused batched matrix-matrix product `Y = X W^T` (`X`: `[batch, cols]`, `Y`: `[batch, rows]`).
 ///
 /// For quantized/low-precision weights with `batch >= 4`, uses cache-resident tile-dequantization
-/// (`TILE_ROWS = 64`) into `backend.gemm` so weights are read once per tile and multiplied at full
-/// BLAS/SIMD/GPU GEMM throughput without allocating a full FP32 copy of `W`.
+/// (`TILE_ROWS = 64`) into `backend.gemm_ephemeral` so weights are read once per tile and multiplied
+/// at full BLAS/SIMD GEMM throughput without allocating a full FP32 copy of `W` or polluting GPU caches.
 pub fn matmul_tensor(backend: &dyn ComputeBackend, w: &WeightTensor, x: &[f32], batch: usize, y: &mut [f32], policy: ExecutionPolicy, scale_buf: &mut Vec<f32>) {
     assert!(x.len() >= batch * w.cols && y.len() >= batch * w.rows);
     if batch == 0 || w.rows == 0 || w.cols == 0 {
@@ -1558,6 +1569,7 @@ pub fn matmul_tensor(backend: &dyn ComputeBackend, w: &WeightTensor, x: &[f32], 
     }
 
     let xin: &[f32] = if let Some(si) = &w.scale_in {
+        assert!(si.len() >= w.cols, "scale_in length {} < cols {}", si.len(), w.cols);
         scale_buf.clear();
         scale_buf.reserve(batch * w.cols);
         for b in 0..batch {
@@ -1572,7 +1584,7 @@ pub fn matmul_tensor(backend: &dyn ComputeBackend, w: &WeightTensor, x: &[f32], 
     if let Some(f32_w) = w.as_f32_slice() {
         backend.gemm(f32_w, w.rows, w.cols, xin, batch, y, policy);
     } else if policy == ExecutionPolicy::Fast && batch >= 4 {
-        // Cache-resident tiled dequantize + backend.gemm (Accelerate / blocked SIMD / GPU)
+        // Cache-resident tiled dequantize + backend.gemm_ephemeral (Accelerate / blocked SIMD)
         const TILE_ROWS: usize = 64;
         let rb = w.dtype.row_bytes(w.cols).expect("validated row_bytes");
         let bytes = w.storage.as_bytes();
@@ -1607,7 +1619,7 @@ pub fn matmul_tensor(backend: &dyn ComputeBackend, w: &WeightTensor, x: &[f32], 
                     if par_deq {
                         #[cfg(all(not(target_arch = "wasm32"), feature = "threads"))]
                         {
-                            let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8).min(tr / 4).max(1);
+                            let threads = max_kernel_threads().min(tr / 4).max(1);
                             let w_ptr = w_slice.as_mut_ptr() as usize;
                             crate::pool::WorkPool::global().parallel_for(tr, threads, |lr| {
                                 let r = r0 + lr;
@@ -1623,7 +1635,7 @@ pub fn matmul_tensor(backend: &dyn ComputeBackend, w: &WeightTensor, x: &[f32], 
                     }
 
                     let yt = &mut y_tile[..batch * tr];
-                    backend.gemm(w_slice, tr, cols, xin, batch, yt, policy);
+                    backend.gemm_ephemeral(w_slice, tr, cols, xin, batch, yt, policy);
                     for b in 0..batch {
                         y[b * rows + r0..b * rows + r0 + tr].copy_from_slice(&yt[b * tr..(b + 1) * tr]);
                     }
@@ -1646,7 +1658,7 @@ pub fn matmul_tensor(backend: &dyn ComputeBackend, w: &WeightTensor, x: &[f32], 
         if parallel {
             #[cfg(all(not(target_arch = "wasm32"), feature = "threads"))]
             {
-                let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8).min(batch).max(1);
+                let threads = max_kernel_threads().min(batch).max(1);
                 let y_ptr = y.as_mut_ptr() as usize;
                 crate::pool::WorkPool::global().parallel_for(batch, threads, |b| {
                     let xb = &xin[b * cols..(b + 1) * cols];
@@ -1664,6 +1676,7 @@ pub fn matmul_tensor(backend: &dyn ComputeBackend, w: &WeightTensor, x: &[f32], 
     }
 
     if let Some(so) = &w.scale_out {
+        assert!(so.len() >= w.rows, "scale_out length {} < rows {}", so.len(), w.rows);
         for b in 0..batch {
             let out = &mut y[b * w.rows..(b + 1) * w.rows];
             for (o, &s) in out.iter_mut().zip(so.iter()) {
@@ -1920,5 +1933,68 @@ mod tests {
         let fp8: Vec<u8> = (0..rows * cols).map(|i| ((i * 19 + 3) % 120) as u8).collect();
         let wt_fp8 = WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(fp8)), rows, cols, WeightDtype::Fp8E4M3).unwrap();
         check_fused_matches_dequant(&wt_fp8, "Fp8E4M3");
+    }
+
+    #[test]
+    fn matmul_tensor_quantized_uses_gemm_ephemeral_not_gemm() {
+        use crate::backend::{CpuBackend, DeviceKind};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingBackend {
+            inner: CpuBackend,
+            gemm_calls: AtomicUsize,
+            ephemeral_calls: AtomicUsize,
+        }
+        impl ComputeBackend for CountingBackend {
+            fn name(&self) -> &'static str { "counting" }
+            fn device_kind(&self) -> DeviceKind { DeviceKind::Cpu }
+            fn dot(&self, x: &[f32], y: &[f32], p: ExecutionPolicy) -> f32 { self.inner.dot(x, y, p) }
+            fn gemv(&self, a: &[f32], r: usize, c: usize, x: &[f32], y: &mut [f32], p: ExecutionPolicy) {
+                self.inner.gemv(a, r, c, x, y, p);
+            }
+            fn gemv_t(&self, a: &[f32], r: usize, c: usize, x: &[f32], y: &mut [f32], p: ExecutionPolicy) {
+                self.inner.gemv_t(a, r, c, x, y, p);
+            }
+            fn gemv_t_accum(&self, a: &[f32], r: usize, c: usize, x: &[f32], y: &mut [f32], p: ExecutionPolicy) {
+                self.inner.gemv_t_accum(a, r, c, x, y, p);
+            }
+            fn gemm(&self, a: &[f32], r: usize, c: usize, x: &[f32], b: usize, y: &mut [f32], p: ExecutionPolicy) {
+                self.gemm_calls.fetch_add(1, Ordering::Relaxed);
+                self.inner.gemm(a, r, c, x, b, y, p);
+            }
+            fn gemm_ephemeral(&self, a: &[f32], r: usize, c: usize, x: &[f32], b: usize, y: &mut [f32], p: ExecutionPolicy) {
+                self.ephemeral_calls.fetch_add(1, Ordering::Relaxed);
+                self.inner.gemm_ephemeral(a, r, c, x, b, y, p);
+            }
+            fn exp_inplace(&self, x: &mut [f32]) { self.inner.exp_inplace(x); }
+        }
+
+        let (rows, cols, batch) = (16usize, 32usize, 4usize);
+        let w_raw: Vec<f32> = (0..rows * cols).map(|i| (i as f32) * 0.01 - 1.0).collect();
+        let q8 = encode_q8_0(&w_raw);
+        let wt = WeightTensor::from_storage(TensorStorage::OwnedBytes(Arc::from(q8)), rows, cols, WeightDtype::Q8_0).unwrap();
+        let x = vec![0.5f32; batch * cols];
+        let mut y = vec![0f32; batch * rows];
+        let mut sbuf = Vec::new();
+        let backend = CountingBackend {
+            inner: CpuBackend::portable_simd(),
+            gemm_calls: AtomicUsize::new(0),
+            ephemeral_calls: AtomicUsize::new(0),
+        };
+        matmul_tensor(&backend, &wt, &x, batch, &mut y, ExecutionPolicy::Fast, &mut sbuf);
+        assert_eq!(backend.gemm_calls.load(Ordering::Relaxed), 0);
+        assert!(backend.ephemeral_calls.load(Ordering::Relaxed) >= 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "scale_in length")]
+    fn matvec_tensor_rejects_short_scale_in() {
+        let wt = WeightTensor::from_f32_vec(vec![1.0; 8], 2, 4)
+            .unwrap()
+            .with_scales(Some(Arc::new(vec![1.0; 2])), None);
+        let x = vec![1.0; 4];
+        let mut y = vec![0.0; 2];
+        let mut sbuf = Vec::new();
+        matvec_tensor(&crate::backend::CpuBackend::portable_simd(), &wt, &x, &mut y, ExecutionPolicy::Fast, &mut sbuf);
     }
 }
