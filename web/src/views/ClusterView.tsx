@@ -7,33 +7,10 @@ import { authState, setTargetNode } from "../bus/auth";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { QKEY } from "../bus/query";
+import type { ClusterReply } from "../components/ui/ClusterPill";
 import { CodeEditor } from "../components/ui/CodeEditor";
 import { OP } from "../gen/ids";
 import { status, useStore } from "../store/store";
-
-interface ClusterNode {
-  id: string;
-  name: string;
-  url: string;
-  is_local: boolean;
-  tags: string[];
-  status: string;
-  latency_ms?: number | null;
-  models: string[];
-  loaded_models: string[];
-  total_bytes?: number | null;
-  available_bytes?: number | null;
-  cores?: number | null;
-  version?: string | null;
-  error?: string | null;
-}
-
-interface ClusterReply {
-  count: number;
-  online: number;
-  aggregate: { total_bytes: number; available_bytes: number; cores: number };
-  nodes: ClusterNode[];
-}
 
 function fmtGiB(bytes?: number | null): string {
   if (!bytes) return "—";

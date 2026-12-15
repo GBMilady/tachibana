@@ -46,7 +46,35 @@ export interface Shown {
   n: number;
 }
 
+export type LabMode = "form" | "compositor" | "notebook" | "schedules";
+
+export interface LabSubmodeRunner {
+  running: boolean;
+  canRun: boolean;
+  readout: string;
+  info?: string;
+  runLabel?: string;
+  stopLabel?: string;
+  run: () => void;
+  stop?: () => void;
+}
+
+export const labSubmodeRunner = createStore<Partial<Record<LabMode, LabSubmodeRunner>>>({});
+
+export function setLabSubmodeRunner(mode: LabMode, runner: LabSubmodeRunner | null): void {
+  labSubmodeRunner.set((last) => {
+    if (!runner) {
+      if (!(mode in last)) return last;
+      const next = { ...last };
+      delete next[mode];
+      return next;
+    }
+    return { ...last, [mode]: runner };
+  });
+}
+
 export interface LabState {
+  mode: LabMode;
   op: OpName | "";
   filter: string;
   /** Only the operations of this group are listed. */
@@ -65,13 +93,18 @@ export interface LabState {
   tab: number;
 }
 
-const EMPTY: LabState = { op: "", filter: "", group: null, forms: {}, version: 0, calls: [], mine: [], jobAt: "", shown: null, tab: -2 };
+const EMPTY: LabState = { mode: "form", op: "", filter: "", group: null, forms: {}, version: 0, calls: [], mine: [], jobAt: "", shown: null, tab: -2 };
 
 export const lab = createStore<LabState>(EMPTY);
+
+export function setLabMode(mode: LabMode): void {
+  if (lab.get().mode !== mode) patchLab({ mode });
+}
 
 /** Back to a Lab that has shown nothing (tests). */
 export function resetLab(): void {
   lab.set(EMPTY);
+  labSubmodeRunner.set({});
 }
 
 function patchLab(part: Partial<LabState>): void {

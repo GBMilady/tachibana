@@ -1,4 +1,4 @@
-// Visual DAG Workflow Compositor reconciled with the Lab 128-op registry.
+// Visual DAG Workflow Compositor reconciled with the Lab typed operation registry.
 // Orchestrates NodePalette, lazy-loaded React Flow (`FlowCanvas`), Undo/Redo history,
 // Kahn-wave auto-layout, toolbar actions, and NodeInspector inside ResizableSplit.
 
@@ -10,6 +10,7 @@ import { listen } from "../bus/events";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { ResizableSplit } from "../components/ui/ResizableSplit";
 import { OP } from "../gen/ids";
+import { setLabSubmodeRunner } from "../store/lab";
 import { models } from "../store/models";
 import { status, useStore } from "../store/store";
 import { tables } from "../store/tables";
@@ -77,6 +78,8 @@ export function Compositor({
   const logSeqRef = useRef(0);
   const graphRef = useRef(graph);
   graphRef.current = graph;
+  const runGraphRef = useRef<() => void>(() => undefined);
+  const cancelRunRef = useRef<() => void>(() => undefined);
 
   const appendLog = useCallback((kind: string, text: string) => {
     logSeqRef.current += 1;
@@ -390,6 +393,29 @@ export function Compositor({
       setCancelling(false);
     }
   }
+
+  runGraphRef.current = () => void runGraph();
+  cancelRunRef.current = () => void cancelActiveRun();
+
+  useEffect(() => {
+    const readout = running
+      ? waveProgress
+        ? `wave ${waveProgress.current}/${waveProgress.total} · ${graph.name}`
+        : `running ${graph.name}`
+      : `${graph.nodes.length} nodes · ${graph.edges.length} wires`;
+    setLabSubmodeRunner("compositor", {
+      running,
+      canRun: graph.nodes.length > 0,
+      readout,
+      info: running ? "running DAG" : `${graph.nodes.length}n`,
+      runLabel: "Run DAG",
+      stopLabel: "Stop DAG",
+      run: () => runGraphRef.current(),
+      stop: () => cancelRunRef.current(),
+    });
+  }, [running, graph.nodes.length, graph.edges.length, graph.name, waveProgress]);
+
+  useEffect(() => () => setLabSubmodeRunner("compositor", null), []);
 
   async function exportToScript(): Promise<void> {
     try {

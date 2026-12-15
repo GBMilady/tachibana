@@ -2203,7 +2203,7 @@ mod tests {
     const GIB: u64 = 1 << 30;
     const W: u16 = 150;
     const H: u16 = 46;
-    const TEXTS: [&str; 3] = ["The Wired is not merely a network of computers", "Present day, present time. The girl sat in front", "People say the network is only a medium"];
+    const TEXTS: [&str; 3] = ["Residual connections carry information across layers", "Signal propagation follows the topology of the graph", "Low-bit quantization preserves directional structure"];
 
     fn tmp(name: &str) -> PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);

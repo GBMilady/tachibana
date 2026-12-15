@@ -364,7 +364,7 @@ function flagDialog(): void {
   });
 }
 
-/** Records the reply that "Send as Lain" replaced, with the correction, as a pair. (The
+/** Records the reply that "Send as assistant" replaced, with the correction, as a pair. (The
     action table's row for it leaves out the label the operation requires, so the call is
     made here with it until the row carries it.) */
 function recordPair(): void {
@@ -503,7 +503,7 @@ function sectionsOf(m: ChatMirror, get: SettingsGet | null, l: Local): Section[]
     { key: "affinity", label: "affinity", value: signed(s.bond.affinity), kind: "value", step: (d) => change("adjust_rel", { aff: d }), edit: { value: String(s.bond.affinity), done: (t) => { const v = numberEdit(t); if (v !== null) change("set_rel", { affinity: v }); } } },
     { key: "trust", label: "trust", value: signed(s.bond.trust), kind: "value", step: (d) => change("adjust_rel", { trust: d }), edit: { value: String(s.bond.trust), done: (t) => { const v = numberEdit(t); if (v !== null) change("set_rel", { trust: v }); } } },
     { key: "playful", label: "playful", value: signed(s.bond.playfulness), kind: "value", step: (d) => change("adjust_rel", { play: d }), edit: { value: String(s.bond.playfulness), done: (t) => { const v = numberEdit(t); if (v !== null) change("set_rel", { playfulness: v }); } } },
-    { key: "wired", label: "wired", value: String(s.bond.wired_sync), kind: "value", step: (d) => change("adjust_rel", { wired: d }), edit: { value: String(s.bond.wired_sync), done: (t) => { const v = numberEdit(t); if (v !== null) change("set_rel", { wired_sync: v }); } } },
+    { key: "wired", label: "link", value: String(s.bond.wired_sync), kind: "value", step: (d) => change("adjust_rel", { wired: d }), edit: { value: String(s.bond.wired_sync), done: (t) => { const v = numberEdit(t); if (v !== null) change("set_rel", { wired_sync: v }); } } },
     { key: "mood", label: "mood", value: `${s.mood} (${p.mood_index + 1} of ${p.moods_total})`, kind: "value", step: (d) => change("set_mood", { mood: (p.mood_index + d + p.moods_total) % Math.max(1, p.moods_total) }) },
   ];
 

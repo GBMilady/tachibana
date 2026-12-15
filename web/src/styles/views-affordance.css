@@ -133,6 +133,10 @@
   scrollbar-width: none;
 }
 
+.scroll-cue-wrap[data-overflow="true"] > .scroll-cue-track {
+  padding-inline: 24px;
+}
+
 .scroll-cue-track::-webkit-scrollbar {
   display: none;
 }
@@ -143,7 +147,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 34px;
+  width: 28px;
   pointer-events: none;
   z-index: 2;
   opacity: 0;
@@ -152,12 +156,12 @@
 
 .scroll-cue-wrap::before {
   left: 0;
-  background: linear-gradient(to right, var(--cue-bg) 35%, transparent);
+  background: linear-gradient(to right, var(--cue-bg) 52%, transparent);
 }
 
 .scroll-cue-wrap::after {
   right: 0;
-  background: linear-gradient(to left, var(--cue-bg) 35%, transparent);
+  background: linear-gradient(to left, var(--cue-bg) 52%, transparent);
 }
 
 .scroll-cue-wrap[data-can-left="true"]::before {
@@ -173,8 +177,8 @@
   top: 50%;
   transform: translateY(-50%);
   z-index: 3;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
@@ -187,11 +191,11 @@
 }
 
 .scroll-cue-btn.left {
-  left: 4px;
+  left: 2px;
 }
 
 .scroll-cue-btn.right {
-  right: 4px;
+  right: 2px;
 }
 
 .scroll-cue-btn:hover {

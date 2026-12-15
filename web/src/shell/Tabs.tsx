@@ -64,7 +64,9 @@ export function Tabs({ sources }: { sources: Sources }) {
           <div className="tab-pill-group">
             <span className="nav-pill accent">
               {auth.principal.name}
-              <span className="nav-pill-role"> · {auth.principal.role}</span>
+              {auth.principal.role && auth.principal.role !== auth.principal.name ? (
+                <span className="nav-pill-role"> · {auth.principal.role}</span>
+              ) : null}
             </span>
             <button type="button" className="nav-pill danger" onClick={() => void signOut()}>Sign out</button>
           </div>

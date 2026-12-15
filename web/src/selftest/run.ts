@@ -11,6 +11,7 @@ import { call } from "../bus/client";
 import { ACTION, OP, SETTING, VIEW } from "../gen/ids";
 import type { ActionId, SettingKey, ViewId } from "../gen/ids";
 import { chat, setMessage } from "../store/chat";
+import { currentModel, highlight, models, modelSupportsFp32, runnable } from "../store/models";
 import { isLive, isMarker, loadPresets, presets, setPrompt } from "../store/runs";
 import { loadSettings } from "../store/settings";
 import { ui } from "../store/store";
@@ -74,7 +75,7 @@ function pieces(items: readonly unknown[]): string {
 
 async function playgroundRuns(): Promise<void> {
   await show(VIEW.playground);
-  setPrompt("The Wired is");
+  setPrompt("Signal propagation is");
   await session({ [SETTING.tui_pace]: false, [SETTING.sampling_max_tokens]: 16 });
   await startRun(playgroundRun);
   await until(() => !isLive(playgroundRun.store.get()), "the run's last `done`");
@@ -86,17 +87,43 @@ async function playgroundRuns(): Promise<void> {
   check(run.phase === "finished", `the run ended as ${run.phase}: ${run.error}`);
   check(!!side && side.generated > 0 && side.done !== "", "the side has tokens and a reason it stopped");
   await until(() => text(".body .output").endsWith(pieces(side?.items ?? [])), "the output to show every token it was sent");
-  check(text(".body .output .prefix").includes("The Wired is"), "the prompt stands dimmed before the tokens");
+  check(text(".body .output .prefix").includes("Signal propagation is"), "the prompt stands dimmed before the tokens");
   check(text(".statsrow").includes(`${side?.generated} tokens`), "the stats row counts the tokens");
 }
 
 async function playgroundRetunes(): Promise<void> {
   await show(VIEW.playground);
+  const beforeModel = models.get().current;
+  const loadedIds = new Set<string>();
+  try {
+    const loaded = (await call(OP.models_loaded, {})) as { models?: { model_id?: string }[] };
+    for (const m of loaded?.models ?? []) {
+      if (m.model_id) loadedIds.add(m.model_id);
+    }
+  } catch {
+    // fall back to model catalog order
+  }
+  const candidates = models.get().list.filter((m) => runnable(m) && modelSupportsFp32(m));
+  const cur = currentModel();
+  const fp32Model =
+    (cur && runnable(cur) && modelSupportsFp32(cur) && cur.precision?.supports_n64 !== false && (loadedIds.size === 0 || loadedIds.has(cur.id)) ? cur : undefined) ??
+    candidates.find((m) => loadedIds.has(m.id) && m.precision?.supports_n64 !== false) ??
+    candidates.find((m) => loadedIds.has(m.id)) ??
+    (cur && runnable(cur) && modelSupportsFp32(cur) ? cur : undefined) ??
+    candidates.find((m) => m.precision?.supports_n64 !== false) ??
+    candidates[0];
+  check(fp32Model !== undefined, "a runnable model that supports fp32");
+  if (fp32Model && fp32Model.id !== beforeModel) highlight(fp32Model.id);
+
   // a built-in prompt (a run on a few words can end at its first token), and paced, so
   // that the run is still going when the precision changes
   await loadPresets();
-  setPrompt(presets.get().find((p) => p.mode !== "chat")?.text ?? "The Wired is not merely a network of computers");
-  await session({ [SETTING.tui_pace]: true, [SETTING.sampling_max_tokens]: 64 });
+  setPrompt(presets.get().find((p) => p.mode !== "chat")?.text ?? "Quantized weights store low-bit approximations so inference");
+  await session({
+    [SETTING.tui_pace]: true,
+    [SETTING.sampling_max_tokens]: 64,
+    ...(fp32Model?.precision?.supports_n64 !== false ? { [SETTING.sampling_precision]: "n64-qat" } : {}),
+  });
   try {
     await startRun(playgroundRun);
     await until(() => playgroundRun.store.get().phase === "running" && (playgroundRun.store.get().sides[0]?.generated ?? 0) >= 2, "two tokens of a paced run");
@@ -108,7 +135,8 @@ async function playgroundRetunes(): Promise<void> {
     await until(() => !isLive(playgroundRun.store.get()), "the run to stop");
     check(playgroundRun.store.get().phase === "stopped", "a stopped run keeps what was shown");
   } finally {
-    setPrompt("The Wired is");
+    setPrompt("Signal propagation is");
+    if (beforeModel && models.get().current !== beforeModel) highlight(beforeModel);
     await session({ [SETTING.tui_pace]: null, [SETTING.sampling_max_tokens]: null, [SETTING.sampling_precision]: null });
   }
 }
@@ -127,7 +155,7 @@ async function markupStaysText(): Promise<void> {
     check((document.querySelector<HTMLTextAreaElement>(`.body textarea`)?.value ?? "") === hostile, "the prompt box holds the markup as typed");
     check(!document.title.includes("owned"), "markup in a prompt ran");
   } finally {
-    setPrompt("The Wired is");
+    setPrompt("Signal propagation is");
     await session({ [SETTING.sampling_max_tokens]: null });
   }
 }
@@ -135,7 +163,7 @@ async function markupStaysText(): Promise<void> {
 async function arenaRuns(): Promise<void> {
   await show(VIEW.arena);
   await until(() => arena.get().slots.length >= 1 && arena.get().plan !== null, "the arena's slots and their plan");
-  setPrompt("The Wired is");
+  setPrompt("Signal propagation is");
   await session({ [SETTING.tui_pace]: false, [SETTING.sampling_max_tokens]: 8 });
   try {
     await startRun(arenaRun);

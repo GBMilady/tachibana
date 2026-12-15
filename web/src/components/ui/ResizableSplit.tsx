@@ -71,8 +71,11 @@ export function ResizableSplit({
 
   // Keep the center stage usable on nonstandard / split-screen window sizes
   const bothOpen = Boolean(left) && !leftCollapsed && Boolean(right) && !rightCollapsed;
-  const leftCap = containerW > 0 ? Math.max(188, bothOpen ? Math.floor((containerW - 320) / 2) : Math.floor(containerW * 0.42)) : maxLeft;
-  const rightCap = containerW > 0 ? Math.max(188, bothOpen ? Math.floor((containerW - 320) / 2) : Math.floor(containerW * 0.42)) : maxRight;
+  const minCenter = 240;
+  const maxBoth = Math.max(120, Math.floor((containerW - minCenter) / 2));
+  const maxSingle = Math.max(140, Math.floor(containerW * 0.42));
+  const leftCap = containerW > 0 ? Math.min(maxLeft, bothOpen ? maxBoth : maxSingle) : maxLeft;
+  const rightCap = containerW > 0 ? Math.min(maxRight, bothOpen ? maxBoth : maxSingle) : maxRight;
   const leftPx = Math.min(rawLeft, leftCap);
   const rightPx = Math.min(rawRight, rightCap);
 
@@ -141,6 +144,7 @@ export function ResizableSplit({
       ref={rootRef}
       className={`rsplit ${hasLeft ? "has-left" : ""} ${hasRight ? "has-right" : ""} ${leftCollapsed ? "left-collapsed" : ""} ${rightCollapsed ? "right-collapsed" : ""} ${className}`.trim()}
       data-mode={dataMode}
+      data-narrow={isVeryNarrow ? "true" : undefined}
       style={vars({
         "--split-left": hasLeft && !leftCollapsed ? `${leftPx}px` : "0px",
         "--split-right": hasRight && !rightCollapsed ? `${rightPx}px` : "0px",

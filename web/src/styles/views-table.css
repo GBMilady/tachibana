@@ -79,7 +79,7 @@
 
 /* ------------------------------------------------------------------------------------ lab */
 
-.body[data-view="lab"] { grid-template-columns: 280px minmax(300px, 5fr) minmax(0, 6fr); }
+.body[data-view="lab"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .item.arg { grid-template-columns: var(--gutter) minmax(8ch, 18ch) minmax(0, 1fr) max-content; }
 .item.arg .name { padding-left: calc(var(--depth, 0) * 2ch); }
 .about { flex: none; min-height: 88px; max-height: 40%; overflow: auto; border-top: 1px solid var(--rule); }
@@ -145,19 +145,6 @@
 .view-text .differs { font-weight: 700; text-decoration: underline; text-decoration-color: var(--muted); }
 .row-detail { border-top: 1px solid var(--rule); }
 
-@media (max-width: 899px) {
-  .body[data-view="lab"] { grid-template-columns: minmax(280px, 5fr) minmax(0, 6fr); }
-  /* the operations are a panel: it stays in the page while it is closed, and the keyboard
-     inside it is what opens it */
-  .body[data-view="lab"] > .lab-ops {
-    display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: min(320px, 86%);
-    background: var(--surface); border-right: 1px solid var(--float-edge); box-shadow: var(--float-shadow);
-  }
-  .body[data-view="lab"] > .lab-ops:not(:focus-within) { opacity: 0; pointer-events: none; box-shadow: none; }
-  .body[data-view="lab"] > .lab-ops + .col { border-left: 0; }
-}
 @media (max-width: 699px) {
-  .body[data-view="lab"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
-  .body[data-view="lab"] .lab-result { border-left: 0; border-top: 1px solid var(--rule); }
   .text-pair { grid-template-columns: minmax(0, 1fr); }
 }

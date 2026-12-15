@@ -17,7 +17,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 const HEAD: &str = "\
-tachibana — test, compare and evaluate Lain64 N64 language models
+tachibana — test, compare and evaluate N64 language models
 
 USAGE
   tachibana [--root DIR]                    interactive TUI
@@ -95,7 +95,7 @@ SHORT FORMS (human output)
         [--stop eos|eos+end|eos+end+roles] [--system TEXT] [--prefill TEXT] [--temp T]
         [--top-p P] [--seed S] [--fp32] [--k K]  multi-turn chat with the agent memory;
                                                  script lines start with '>' (user) or
-                                                 '<' (scripted Lain reply)
+                                                 '<' (scripted assistant reply)
   bench [--model ID]... [--tokens N] [--repeats N] [--warmup N] [--prompt-tokens N]...
         [--seed S] [--out DIR]                   generation speed: median and spread
   eval  [--model ID]... [--file F]... [--out DIR] [--no-builtin]
@@ -287,9 +287,9 @@ fn flags_to_args(op: &OpDef, a: &mut Args) -> Result<Value> {
 // ---- today's short forms -------------------------------------------------------------------
 
 const AUTO_MESSAGES: [&str; 8] = [
-    "hey lain, are you still awake?",
+    "hey, are you still awake?",
     "my name is Kirt and i like the hum of old monitors",
-    "tell me about the wired",
+    "tell me about packet routing",
     "what do you think protocol 7 really is?",
     "remember that my cat is named Mika",
     "do you remember what i told you about my cat?",
@@ -308,7 +308,7 @@ fn gen_args(a: &mut Args) -> Result<Value> {
     if let Some(s) = a.value("--system")? {
         o.insert("system".into(), json!(s));
     }
-    let prompt = a.value("--prompt")?.unwrap_or_else(|| if chat { "are you still awake? it's 3am.".into() } else { "The Wired is not merely a network of computers; it is".into() });
+    let prompt = a.value("--prompt")?.unwrap_or_else(|| if chat { "are you still awake? it's 3am.".into() } else { "Residual connections carry information across layers; they".into() });
     o.insert("prompt".into(), json!(prompt));
     if let Some(t) = a.parsed::<f32>("--temp")? {
         o.insert("temperature".into(), json!(t));
@@ -504,7 +504,7 @@ fn print_turn(t: &Value) {
         return;
     }
     let mood = t["mood"].as_str().map(|m| format!("[{m}] ")).unwrap_or_default();
-    println!("   lain ▸ {}{}", mood, s(&t["visible"]).trim_end());
+    println!("   model ▸ {}{}", mood, s(&t["visible"]).trim_end());
     if t["raw"] != t["visible"] {
         println!("   raw  ▸ {}", s(&t["raw"]).trim_end());
     }

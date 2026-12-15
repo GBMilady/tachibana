@@ -17,7 +17,7 @@ use std::time::Instant;
 
 /// Golden-check tolerances of the acceptance spec (`golden`, where the check itself is).
 pub use crate::golden::{MAE_TOL as VERIFY_MAE_TOL, MAX_TOL as VERIFY_MAX_TOL};
-pub const BENCH_TEXT: &str = "The Wired is not merely a network of computers, it is a second layer of reality where memory and record blur together. ";
+pub const BENCH_TEXT: &str = "Residual connections carry information across transformer layers so gradient propagation and inference stay stable across depth. ";
 
 fn model_prop() -> Value {
     json!({"type": "string", "description": "A model ID from `models`, a directory containing config.json and model.safetensors, or an external `provider:model_id`."})
@@ -82,8 +82,8 @@ pub fn generate_schema() -> Value {
     props.insert("min_p".into(), json!({"type": "number", "minimum": 0, "maximum": 1, "description": "Optional min-p threshold forwarded to external providers (e.g. 0 for Inkling 2 Mini)."}));
     props.insert("stop".into(), json!({"type": "string", "enum": ["eos+end", "none"], "default": "eos+end", "description": "Stop tokens: <|eos|> and <|end|> (default), or none."}));
     props.insert("per_token".into(), json!({"type": "boolean", "default": false, "description": "Include tokens: [{id, piece, logprob, entropy, rank}] (default false)."}));
-    props.insert("chat".into(), json!({"type": "boolean", "default": false, "description": "Wrap the prompt as one user turn (Lain-at-NAVI for native models; OpenAI `messages` for external providers)."}));
-    props.insert("system".into(), json!({"type": "string", "description": "System text for `chat` (default: the built-in NAVI line for native models; omitted if unset on external providers)."}));
+    props.insert("chat".into(), json!({"type": "boolean", "default": false, "description": "Wrap the prompt as one user turn (chat template for native models; OpenAI `messages` for external providers)."}));
+    props.insert("system".into(), json!({"type": "string", "description": "System text for `chat` (default: the built-in system prompt for native models; omitted if unset on external providers)."}));
     props.insert("enable_thinking".into(), json!({"type": "boolean", "description": "External providers (e.g. Qwen4): forward `chat_template_kwargs.enable_thinking` when explicitly set."}));
     props.insert("reasoning_effort".into(), json!({"type": "string", "description": "External providers (e.g. Inkling 2 Mini): forward `chat_template_kwargs.reasoning_effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`) only when explicitly set."}));
     props.insert("record".into(), json!({"type": "boolean", "default": false, "description": "Add `record`: the generation as a flag GenerationRecord (prompt ids, every token with its statistics, settings, seed, model and tokenizer hashes, the automatic assessment and reward), which flag_generation and flag_arena take as it is (default false). Under an `adapter` the record carries `adapter` {name, sha256, source, weight_fmt, scale, reference_checked}, so a flag on it does not pass for the base model's output."}));

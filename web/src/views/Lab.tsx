@@ -48,8 +48,8 @@ import {
   updateActiveNotebook,
 } from "../store/drafts";
 import { models } from "../store/models";
-import { argumentsOf, cancelCall, cancelJob, closeResult, fillForm, followLab, formOf, lab, loadForm, loadFormFile, openJob, openResultFile, opKind, runCall, saveForm, selectOp, showResult, toggleRawAll, touch } from "../store/lab";
-import type { LabState } from "../store/lab";
+import { argumentsOf, cancelCall, cancelJob, closeResult, fillForm, followLab, formOf, lab, labSubmodeRunner, loadForm, loadFormFile, openJob, openResultFile, opKind, runCall, saveForm, selectOp, setLabMode, showResult, toggleRawAll, touch } from "../store/lab";
+import type { LabMode, LabState } from "../store/lab";
 import { registerView, setViewShell, status, ui, useStore } from "../store/store";
 import { tables } from "../store/tables";
 import { parseDeepLink, replaceDeepLink } from "../shell/router";
@@ -148,17 +148,65 @@ function save(): void {
 
 function report(): void {
   const l = lab.get();
-  const list = jobs.get();
-  const live = list.filter(isLive).length;
-  const done = list.filter((j) => j.state === "done").length;
-  const calling = l.calls.length;
+  if (l.mode === "form") {
+    const list = jobs.get();
+    const live = list.filter(isLive).length;
+    const done = list.filter((j) => j.state === "done").length;
+    const calling = l.calls.length;
+    setViewShell(VIEW.lab, {
+      // (only a call that blocks makes the button Stop: jobs run side by side with a new Run)
+      running: calling > 0,
+      canRun: l.op !== "",
+      info: live + calling ? `${live + calling} running` : done ? `${done} done` : list.length ? `${list.length} job${list.length === 1 ? "" : "s"}` : "no jobs",
+      readout: calling ? `${l.calls[0]?.op ?? ""}   waiting for its answer` : "",
+      note: "",
+    });
+    return;
+  }
+  if (l.mode === "schedules") {
+    setViewShell(VIEW.lab, {
+      running: false,
+      canRun: false,
+      info: "timers",
+      readout: "Schedules & Timers",
+      note: "Cron, interval, or one-shot triggers managed on the server",
+    });
+    return;
+  }
+  const sub = labSubmodeRunner.get()[l.mode];
   setViewShell(VIEW.lab, {
-    // (only a call that blocks makes the button Stop: jobs run side by side with a new Run)
-    running: calling > 0,
-    canRun: l.op !== "",
-    info: live + calling ? `${live + calling} running` : done ? `${done} done` : list.length ? `${list.length} job${list.length === 1 ? "" : "s"}` : "no jobs",
-    readout: calling ? `${l.calls[0]?.op ?? ""}   waiting for its answer` : "",
+    running: sub?.running ?? false,
+    canRun: sub?.canRun ?? false,
+    info: sub?.info ?? (l.mode === "compositor" ? "DAG" : "Script"),
+    readout: sub?.readout ?? "",
+    note:
+      l.mode === "compositor"
+        ? "Visual DAG Compositor · connect nodes and Run DAG"
+        : "TachibanaScript Notebook · Shift+Enter runs a cell",
   });
+}
+
+function dispatchRun(): void {
+  const m = lab.get().mode;
+  if (m === "form") {
+    void run();
+    return;
+  }
+  if (m === "schedules") {
+    status("Schedules run on their configured trigger or via Run Now.");
+    return;
+  }
+  labSubmodeRunner.get()[m]?.run();
+}
+
+function dispatchStop(): void {
+  const m = lab.get().mode;
+  if (m === "form") {
+    stop();
+    return;
+  }
+  if (m === "schedules") return;
+  labSubmodeRunner.get()[m]?.stop?.();
 }
 
 /** The rows of the jobs pane: this page's calls in flight, then the jobs, newest first. */
@@ -169,6 +217,7 @@ function jobRows(l: LabState, list: JobStatus[]): { id: string; call: boolean }[
 function onKey(key: string, e: Event): boolean {
   const pane = ui.get().pane;
   const l = lab.get();
+  if (l.mode !== "form") return false;
   if ((key === "Enter" || key === "Space") && isControl(e.target)) return false;
   if (pane === PANE.normal) {
     if (key === "Down" || key === "Up") return (moveOp(key === "Down" ? 1 : -1), true);
@@ -208,7 +257,7 @@ function openRequest(request: { op?: OpName; group?: number; fill: Record<string
   const d = tables.get();
   if (request.op) {
     const op = request.op;
-    lab.set((last) => ({ ...last, filter: "", group: null }));
+    lab.set((last) => ({ ...last, mode: "form", filter: "", group: null }));
     void selectOp(op).then((form) => {
       const filled: string[] = [];
       for (const [key, value] of Object.entries(request.fill)) {
@@ -239,11 +288,12 @@ function watchRequests(): void {
 /** Back to a view that has shown nothing (tests). */
 export function resetLabView(): void {
   seen = 0;
+  report();
 }
 
 registerView(VIEW.lab, {
-  run: () => void run(),
-  stop,
+  run: dispatchRun,
+  stop: dispatchStop,
   locals: {
     [LOCAL.lab_form_save]: save,
     [LOCAL.lab_form_load]: () => askPath("Load a form", "Load", "A form file: the operation it names is put into the form, with its arguments.", (path) => void loadFormFile(path)),
@@ -265,6 +315,7 @@ registerView(VIEW.lab, {
 });
 followLab();
 lab.subscribe(report);
+labSubmodeRunner.subscribe(report);
 jobs.subscribe(report);
 ui.subscribe(watchRequests);
 tables.subscribe(watchRequests);
@@ -354,22 +405,15 @@ function Jobs({ l, list }: { l: LabState; list: JobStatus[] }) {
   );
 }
 
-type LabMode = "form" | "compositor" | "notebook" | "schedules";
-
 export function Lab() {
   const d = useStore(tables);
   const l = useStore(lab);
   const list = useStore(jobs);
   const draftState = useStore(drafts);
   const activeModelId = useStore(models, (m) => m.current);
-  const [mode, setModeState] = useState<LabMode>(() => {
-    if (typeof location === "undefined") return "form";
-    const tab = parseDeepLink(location.hash).params.tab;
-    if (tab === "compositor" || tab === "notebook" || tab === "schedules" || tab === "form") return tab;
-    return "form";
-  });
+  const mode = l.mode;
   const setMode = (next: LabMode) => {
-    setModeState(next);
+    setLabMode(next);
     if (typeof location !== "undefined" && parseDeepLink(location.hash).route === VIEW.lab) {
       replaceDeepLink(VIEW.lab, { tab: next === "form" ? undefined : next, op: lab.get().op || undefined });
     }
@@ -379,19 +423,20 @@ export function Lab() {
   const setGraph = updateActiveDag;
   const setNotebook = updateActiveNotebook;
   const [schedDraft, setSchedDraft] = useState<ScheduleDraft | null>(null);
-  // Sync Lab sub-tab when deep-link hash updates externally (e.g. "Fork in DAG" from Artifact Hub)
+  // Sync Lab sub-tab from initial hash & external hash updates (e.g. "Fork in DAG" from Artifact Hub)
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const onHash = () => {
+    const syncFromHash = () => {
       const parsed = parseDeepLink(location.hash);
       if (parsed.route !== VIEW.lab) return;
       const tab = parsed.params.tab;
       if (tab === "compositor" || tab === "notebook" || tab === "schedules" || tab === "form") {
-        setModeState(tab);
+        setLabMode(tab);
       }
     };
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    syncFromHash();
+    window.addEventListener("hashchange", syncFromHash);
+    return () => window.removeEventListener("hashchange", syncFromHash);
   }, []);
   // the Lab opens on its deep-linked op (if valid), else its first operation, and reads that form
   useEffect(() => {

@@ -1,5 +1,5 @@
 // The flag dialog: a reply, the latest window or the whole conversation, flagged with a
-// label, tags, a note, a rating and what Lain should have said (`chat_flag`), and the
+// label, tags, a note, a rating and what the assistant should have said (`chat_flag`), and the
 // export of the ledger as training files (`flags_export`).
 
 import { useState } from "react";

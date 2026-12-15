@@ -196,6 +196,7 @@
   flex-direction: column;
   width: 100%;
   height: 100%;
+  min-width: 0;
   overflow-y: auto;
   padding: var(--s4);
   gap: var(--s4);
@@ -209,6 +210,7 @@
   border-bottom: 1px solid var(--rule);
   padding-bottom: var(--s2);
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .plat-title {
@@ -280,6 +282,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: var(--s3);
+  flex-shrink: 0;
 }
 
 .plat-kpi {
@@ -305,14 +308,16 @@
 
 .plat-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: var(--s3);
+  flex-shrink: 0;
 }
 
 .plat-two {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
   gap: var(--s4);
+  flex-shrink: 0;
 }
 
 @media (max-width: 1120px) {
@@ -329,6 +334,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex-shrink: 0;
   min-width: 0;
   overflow-x: auto;
 }
@@ -466,6 +472,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--s1);
+  flex-shrink: 0;
 }
 
 .plat-gate-banner {
@@ -476,4 +483,5 @@
   display: flex;
   flex-direction: column;
   gap: var(--s2);
+  flex-shrink: 0;
 }

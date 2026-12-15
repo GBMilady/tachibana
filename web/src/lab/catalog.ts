@@ -1,5 +1,5 @@
 // Shared typed descriptor catalog for the Lab DAG Compositor, Stateful Notebook, and Form bridge.
-// Loads all 128 registered ops + Flow & Control node descriptors from `workflow_list { include_catalog: true }`,
+// Loads registered ops + Flow & Control node descriptors from `workflow_list { include_catalog: true }`,
 // with a deterministic fallback from `describe` so offline/test renders always stay populated.
 
 import { call } from "../bus/client";

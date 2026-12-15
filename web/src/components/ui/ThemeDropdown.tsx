@@ -17,12 +17,13 @@ export function ThemeDropdown() {
   const got = useStore(settings);
   const activeTheme = String(rowOf(got, SETTING.display_theme)?.value ?? "");
   const themes = describe?.themes.themes ?? [];
+  const activeLabel = themes.find((t) => t.name === activeTheme)?.label ?? (activeTheme || "default");
   const darkThemes = themes.filter((t) => t.kind === "dark");
   const lightThemes = themes.filter((t) => t.kind === "light");
 
-  const applyTheme = (name: string) => {
+  const applyTheme = (name: string, label: string) => {
     void call(OP.settings_set, { values: { [SETTING.display_theme]: name }, scope: "session" });
-    status(`Theme: ${name}`);
+    status(`Theme: ${label}`);
   };
 
   return (
@@ -32,7 +33,7 @@ export function ThemeDropdown() {
           type="button"
           className="studio-icon-btn"
           aria-label="Switch theme"
-          title={`Theme: ${activeTheme || "default"}`}
+          title={`Theme: ${activeLabel}`}
         >
           <Palette size={14} aria-hidden="true" />
         </button>
@@ -44,9 +45,9 @@ export function ThemeDropdown() {
             <DropdownMenu.Item
               key={t.name}
               className={`rx-menu-item${t.name === activeTheme ? " active" : ""}`}
-              onSelect={() => applyTheme(t.name)}
+              onSelect={() => applyTheme(t.name, t.label)}
             >
-              <span className="rx-menu-name">{t.name}</span>
+              <span className="rx-menu-name">{t.label}</span>
               <span className="rx-menu-check" aria-hidden="true">
                 {t.name === activeTheme ? <Check size={12} /> : null}
               </span>
@@ -60,9 +61,9 @@ export function ThemeDropdown() {
                 <DropdownMenu.Item
                   key={t.name}
                   className={`rx-menu-item${t.name === activeTheme ? " active" : ""}`}
-                  onSelect={() => applyTheme(t.name)}
+                  onSelect={() => applyTheme(t.name, t.label)}
                 >
-                  <span className="rx-menu-name">{t.name}</span>
+                  <span className="rx-menu-name">{t.label}</span>
                   <span className="rx-menu-check" aria-hidden="true">
                     {t.name === activeTheme ? <Check size={12} /> : null}
                   </span>
