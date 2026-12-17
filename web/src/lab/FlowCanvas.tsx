@@ -240,13 +240,19 @@ function FlowCanvasInner({
     });
   }, [graph.edges, nodeLayouts, nodeResults, running, selectedEdgeId]);
 
-  // Fit view on demand (Fit button, Auto-Layout, or loading a workflow)
+  // Fit view on demand (Fit button, Dagre Auto-Layout, or loading a workflow)
   useEffect(() => {
     if (fitNonce <= 0) return;
-    const t = requestAnimationFrame(() => {
-      void rf.fitView({ padding: 0.16, duration: 180 });
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        void rf.fitView({ padding: 0.16, duration: 180 });
+      });
     });
-    return () => cancelAnimationFrame(t);
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
   }, [fitNonce, rf]);
 
   const handleNodeDragStop = useCallback(

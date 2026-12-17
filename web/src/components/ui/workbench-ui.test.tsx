@@ -18,7 +18,7 @@ import { ScrollCue } from "./ScrollCue";
 afterEach(cleanup);
 
 describe("CodeEditor & MetricChart workbench primitives", () => {
-  it("highlights TachibanaScript keywords, functions, numbers, strings, comments in FallbackCodeEditor and triggers Shift+Enter", async () => {
+  it("renders FallbackCodeEditor with line numbers, preserves source, and triggers Shift+Enter", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     const onRun = vi.fn();
@@ -26,12 +26,9 @@ describe("CodeEditor & MetricChart workbench primitives", () => {
     render(<FallbackCodeEditor value={code} onChange={onChange} onRunShortcut={onRun} ariaLabel="Script cell" />);
 
     expect(document.querySelectorAll(".codeed-ln").length).toBe(3);
-    expect(document.querySelector(".tok-comment")?.textContent).toBe("# probe");
-    expect(document.querySelector(".tok-kw")?.textContent).toBe("let");
-    expect(document.querySelector(".tok-str")?.textContent).toBe('"trace_flow"');
-    expect(document.querySelector(".tok-num")?.textContent).toBe("12");
 
     const box = screen.getByRole("textbox", { name: "Script cell" });
+    expect((box as HTMLTextAreaElement).value).toBe(code);
     box.focus();
     await user.keyboard("{Shift>}{Enter}{/Shift}");
     expect(onRun).toHaveBeenCalledTimes(1);

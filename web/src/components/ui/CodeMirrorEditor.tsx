@@ -1,8 +1,10 @@
-// Lazy-loaded CodeMirror 6 IDE editor for TachibanaScript and JSON.
+// Lazy-loaded CodeMirror 6 IDE editor for TachibanaScript, JSON, and Markdown.
 // - Per-request CSP style nonce via `EditorView.cspNonce.of(cspNonce())` (zero unsafe-inline scripts)
 // - Full 18-theme CSS-variable styling (`var(--*)` / `color-mix(...)`, zero raw colors)
 // - Custom TachibanaScript StreamLanguage tokenizer (`@op`, keywords, builtins, comments, strings, numbers)
 // - Live `@op` autocomplete backed by the typed operation registry (`tables.get()?.ops`)
+// - Live `@codemirror/lint` diagnostics (`linter` + `lintGutter`) for JSON and TachibanaScript
+// - `@codemirror/lang-markdown` GFM support for Markdown notebook cells
 // - Shift+Enter / Cmd+Enter execution keymap, Tab indentation, bracket matching, code folding, Mod+F search
 
 import { useEffect, useRef } from "react";
@@ -10,8 +12,11 @@ import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } 
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { json } from "@codemirror/lang-json";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, indentOnInput, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
 import type { StreamParser } from "@codemirror/language";
+import { linter, lintGutter, lintKeymap } from "@codemirror/lint";
+import type { Diagnostic } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
 import type { Extension } from "@codemirror/state";
@@ -22,6 +27,8 @@ import { vars } from "../../controls/vars";
 import { useStore } from "../../store/store";
 import { tables } from "../../store/tables";
 import type { CodeEditorProps, CodeLanguage } from "./CodeEditor";
+
+export type { CodeLanguage };
 
 const TS_KEYWORDS = new Set([
   "let",
@@ -121,6 +128,189 @@ const tachibanaStreamParser: StreamParser<null> = {
 
 export const tachibanaScriptLanguage = StreamLanguage.define(tachibanaStreamParser);
 
+function offsetFromLineCol(text: string, line1: number, col1: number): number {
+  let line = 1;
+  let idx = 0;
+  while (idx < text.length && line < line1) {
+    if (text[idx] === "\n") line += 1;
+    idx += 1;
+  }
+  return Math.min(text.length, idx + Math.max(0, col1 - 1));
+}
+
+/** Live JSON syntax diagnostic provider powered by `JSON.parse`. */
+export function lintJsonSource(text: string): Diagnostic[] {
+  if (!text.trim()) return [];
+  try {
+    JSON.parse(text);
+    return [];
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    let pos = -1;
+    const posMatch = /position\s+(\d+)/i.exec(message);
+    if (posMatch) {
+      pos = Number(posMatch[1]);
+    } else {
+      const lcMatch = /line\s+(\d+)\s+column\s+(\d+)/i.exec(message);
+      if (lcMatch) {
+        pos = offsetFromLineCol(text, Number(lcMatch[1]), Number(lcMatch[2]));
+      }
+    }
+    if (!Number.isFinite(pos) || pos < 0) {
+      pos = text.length > 0 ? text.length - 1 : 0;
+    }
+    const clamped = Math.max(0, Math.min(pos, text.length));
+    const from = clamped === text.length && text.length > 0 ? text.length - 1 : clamped;
+    const to = Math.min(text.length, Math.max(from + 1, from));
+    return [{ from, to, severity: "error", source: "json", message }];
+  }
+}
+
+const MATCH_CLOSER: Record<string, string> = { "(": ")", "{": "}", "[": "]" };
+const IS_OPENER = new Set(["(", "{", "["]);
+const IS_CLOSER = new Set([")", "}", "]"]);
+
+/**
+ * Live TachibanaScript diagnostic provider:
+ * - Unclosed single/double-quoted string literals
+ * - Unbalanced or mismatched `()`, `{}`, `[]` delimiters
+ * - Unknown `@op_name` invocations checked against the live registry (`tables.get()?.ops`)
+ */
+export function lintTachibanaSource(text: string, knownOps?: ReadonlySet<string> | null): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const opsSet =
+    knownOps !== undefined
+      ? knownOps
+      : (() => {
+          const ops = tables.get()?.ops;
+          return ops && ops.length > 0 ? new Set(ops.map((o) => o.name)) : null;
+        })();
+
+  const stack: Array<{ ch: string; pos: number }> = [];
+  const len = text.length;
+  let i = 0;
+
+  while (i < len) {
+    const ch = text[i]!;
+
+    // Comments (# or //) run to end of line
+    if (ch === "#" || (ch === "/" && text[i + 1] === "/")) {
+      while (i < len && text[i] !== "\n") i += 1;
+      continue;
+    }
+
+    // Quoted strings ("..." or '...')
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      let closed = false;
+      let escaped = false;
+      while (i < len) {
+        const c = text[i]!;
+        if (c === "\n") break;
+        if (escaped) {
+          escaped = false;
+        } else if (c === "\\") {
+          escaped = true;
+        } else if (c === quote) {
+          closed = true;
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) {
+        diagnostics.push({
+          from: start,
+          to: Math.max(start + 1, i),
+          severity: "error",
+          source: "tachibanascript",
+          message: `Unclosed ${quote === '"' ? "double" : "single"}-quoted string literal`,
+        });
+      }
+      continue;
+    }
+
+    // Delimiters
+    if (IS_OPENER.has(ch)) {
+      stack.push({ ch, pos: i });
+      i += 1;
+      continue;
+    }
+
+    if (IS_CLOSER.has(ch)) {
+      const top = stack[stack.length - 1];
+      if (!top) {
+        diagnostics.push({
+          from: i,
+          to: i + 1,
+          severity: "error",
+          source: "tachibanascript",
+          message: `Unmatched closing '${ch}'`,
+        });
+      } else if (MATCH_CLOSER[top.ch] === ch) {
+        stack.pop();
+      } else {
+        diagnostics.push({
+          from: i,
+          to: i + 1,
+          severity: "error",
+          source: "tachibanascript",
+          message: `Mismatched '${ch}': expected '${MATCH_CLOSER[top.ch] ?? ""}' for '${top.ch}'`,
+        });
+        // Recover if an earlier opener on the stack matches this closer
+        let matchIdx = -1;
+        for (let k = stack.length - 2; k >= 0; k -= 1) {
+          if (MATCH_CLOSER[stack[k]!.ch] === ch) {
+            matchIdx = k;
+            break;
+          }
+        }
+        if (matchIdx >= 0) {
+          stack.splice(matchIdx, 1);
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    // @op_name invocation
+    if (ch === "@" && i + 1 < len && /[A-Za-z_]/.test(text[i + 1]!)) {
+      const start = i;
+      let j = i + 2;
+      while (j < len && /[A-Za-z0-9_]/.test(text[j]!)) j += 1;
+      const opName = text.slice(start + 1, j);
+      if (opsSet && !opsSet.has(opName)) {
+        diagnostics.push({
+          from: start,
+          to: j,
+          severity: "warning",
+          source: "tachibanascript",
+          message: `Unknown operation '@${opName}' (not in live registry)`,
+        });
+      }
+      i = j;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  for (const unclosed of stack) {
+    diagnostics.push({
+      from: unclosed.pos,
+      to: unclosed.pos + 1,
+      severity: "error",
+      source: "tachibanascript",
+      message: `Unclosed '${unclosed.ch}' (missing '${MATCH_CLOSER[unclosed.ch] ?? ""}')`,
+    });
+  }
+
+  diagnostics.sort((a, b) => a.from - b.from || a.to - b.to);
+  return diagnostics;
+}
+
 /** Live autocomplete source for Tachibana `@ops` + TachibanaScript built-ins. */
 export function tachibanaCompletions(context: CompletionContext): CompletionResult | null {
   // Match `@op_prefix` first (highest priority, auto-triggers immediately after `@`)
@@ -174,6 +364,17 @@ const tachibanaHighlight = HighlightStyle.define([
   { tag: tags.operator, color: "var(--muted)" },
   { tag: tags.punctuation, color: "var(--muted)" },
   { tag: tags.variableName, color: "var(--text)" },
+  // Markdown tokens
+  { tag: tags.heading, color: "var(--accent)", fontWeight: "700" },
+  { tag: tags.strong, color: "var(--text)", fontWeight: "700" },
+  { tag: tags.emphasis, color: "var(--text)", fontStyle: "italic" },
+  { tag: tags.monospace, color: "var(--fp32)" },
+  { tag: tags.link, color: "var(--n64)", textDecoration: "underline" },
+  { tag: tags.url, color: "var(--n64)" },
+  { tag: tags.quote, color: "var(--muted)", fontStyle: "italic" },
+  { tag: tags.list, color: "var(--warn)" },
+  { tag: tags.processingInstruction, color: "var(--muted)" },
+  { tag: tags.meta, color: "var(--muted)" },
 ]);
 
 const tachibanaTheme = EditorView.theme({
@@ -261,6 +462,65 @@ const tachibanaTheme = EditorView.theme({
     fontSize: "11px",
     padding: "6px 8px",
   },
+  ".cm-lintRange-error": {
+    backgroundImage: "none",
+    textDecorationLine: "underline",
+    textDecorationStyle: "wavy",
+    textDecorationColor: "var(--error)",
+    textUnderlineOffset: "2px",
+  },
+  ".cm-lintRange-warning": {
+    backgroundImage: "none",
+    textDecorationLine: "underline",
+    textDecorationStyle: "wavy",
+    textDecorationColor: "var(--warn)",
+    textUnderlineOffset: "2px",
+  },
+  ".cm-lintRange-info": {
+    backgroundImage: "none",
+    textDecorationLine: "underline",
+    textDecorationStyle: "dotted",
+    textDecorationColor: "var(--accent)",
+    textUnderlineOffset: "2px",
+  },
+  ".cm-gutter-lint": {
+    width: "14px",
+  },
+  ".cm-lint-marker": {
+    width: "8px",
+    height: "8px",
+    borderRadius: "50%",
+    margin: "5px auto 0",
+    backgroundImage: "none",
+  },
+  ".cm-lint-marker-error": {
+    content: '""',
+    backgroundColor: "var(--error)",
+  },
+  ".cm-lint-marker-warning": {
+    content: '""',
+    backgroundColor: "var(--warn)",
+  },
+  ".cm-lint-marker-info": {
+    content: '""',
+    backgroundColor: "var(--accent)",
+  },
+  ".cm-diagnostic": {
+    fontFamily: "var(--mono)",
+    fontSize: "11px",
+    padding: "4px 8px",
+    borderLeftWidth: "3px",
+    borderLeftStyle: "solid",
+  },
+  ".cm-diagnostic-error": {
+    borderLeftColor: "var(--error)",
+  },
+  ".cm-diagnostic-warning": {
+    borderLeftColor: "var(--warn)",
+  },
+  ".cm-diagnostic-info": {
+    borderLeftColor: "var(--accent)",
+  },
   ".cm-panels": {
     backgroundColor: "var(--raised)",
     color: "var(--text)",
@@ -277,7 +537,19 @@ const tachibanaTheme = EditorView.theme({
 });
 
 function languageExtensions(lang: CodeLanguage): Extension {
-  if (lang === "json") return [json()];
+  if (lang === "json") {
+    return [
+      json(),
+      linter((view) => lintJsonSource(view.state.doc.toString()), { delay: 250 }),
+      lintGutter(),
+    ];
+  }
+  if (lang === "markdown") {
+    return [
+      markdown({ base: markdownLanguage, completeHTMLTags: false }),
+      EditorView.lineWrapping,
+    ];
+  }
   return [
     tachibanaScriptLanguage,
     autocompletion({
@@ -285,6 +557,8 @@ function languageExtensions(lang: CodeLanguage): Extension {
       activateOnTyping: true,
       maxRenderedOptions: 40,
     }),
+    linter((view) => lintTachibanaSource(view.state.doc.toString()), { delay: 250 }),
+    lintGutter(),
   ];
 }
 
@@ -365,6 +639,7 @@ export default function CodeMirrorEditor({
         ...historyKeymap,
         ...foldKeymap,
         ...completionKeymap,
+        ...lintKeymap,
         indentWithTab,
       ]),
       langComp.current.of(languageExtensions(initialLangRef.current)),

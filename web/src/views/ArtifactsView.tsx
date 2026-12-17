@@ -9,6 +9,7 @@ import { openExplore, setView } from "../actions/effects";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { QKEY } from "../bus/query";
+import { CodeDiffView } from "../components/ui/CodeDiffView";
 import { DataTable } from "../components/ui/DataTable";
 import type { DataTableColumn } from "../components/ui/DataTable";
 import { ResizableSplit } from "../components/ui/ResizableSplit";
@@ -47,6 +48,8 @@ interface HarnessRunSummary {
 }
 
 export type ArtifactCategory = "all" | "traces" | "workflows" | "harness" | "scripts" | "slots" | "training";
+
+export type CompareViewMode = "structural" | "side-by-side" | "unified";
 
 export interface UnifiedArtifactRow {
   rowId: string;
@@ -268,6 +271,7 @@ export function ArtifactsView() {
   const [pinA, setPinA] = useState<{ row: UnifiedArtifactRow; payload: unknown } | null>(null);
   const [pinB, setPinB] = useState<{ row: UnifiedArtifactRow; payload: unknown } | null>(null);
   const [showCompare, setShowCompare] = useState(false);
+  const [compareMode, setCompareMode] = useState<CompareViewMode>("structural");
 
   const artifactsQ = useQuery({
     queryKey: QKEY.artifacts,
@@ -446,18 +450,26 @@ export function ArtifactsView() {
     }
   };
 
-  const diffRows = useMemo(() => {
-    if (!pinA || !pinB) return [];
-    const pa =
-      pinA.payload && typeof pinA.payload === "object" && !Array.isArray(pinA.payload) && "data" in (pinA.payload as Record<string, unknown>)
-        ? (pinA.payload as Record<string, unknown>).data
-        : pinA.payload;
-    const pb =
-      pinB.payload && typeof pinB.payload === "object" && !Array.isArray(pinB.payload) && "data" in (pinB.payload as Record<string, unknown>)
-        ? (pinB.payload as Record<string, unknown>).data
-        : pinB.payload;
-    return computeArtifactDiff(pa, pb);
+  const comparePayloads = useMemo(() => {
+    if (!pinA || !pinB) return null;
+    const unwrap = (payload: unknown) =>
+      payload && typeof payload === "object" && !Array.isArray(payload) && "data" in (payload as Record<string, unknown>)
+        ? (payload as Record<string, unknown>).data
+        : payload;
+    const a = unwrap(pinA.payload);
+    const b = unwrap(pinB.payload);
+    return {
+      a,
+      b,
+      jsonA: JSON.stringify(a, null, 2) ?? "null",
+      jsonB: JSON.stringify(b, null, 2) ?? "null",
+    };
   }, [pinA, pinB]);
+
+  const diffRows = useMemo(() => {
+    if (!comparePayloads) return [];
+    return computeArtifactDiff(comparePayloads.a, comparePayloads.b);
+  }, [comparePayloads]);
 
   const inspectArtifact = inspectMut.mutate;
   const columns = useMemo<DataTableColumn<UnifiedArtifactRow>[]>(
@@ -550,7 +562,7 @@ export function ArtifactsView() {
         className="art-hub-split"
         defaultRight={420}
         minRight={300}
-        maxRight={680}
+        maxRight={920}
         rightLabel="Artifact inspector"
         center={
           <div className="art-hub-table-pane">
@@ -595,26 +607,67 @@ export function ArtifactsView() {
                   <UiBadge tone="accent">A: {pinA ? pinA.row.title : "unpinned"}</UiBadge>
                   <UiBadge tone="warn">B: {pinB ? pinB.row.title : "unpinned"}</UiBadge>
                 </div>
-                {!pinA || !pinB ? (
+                <div className="art-hub-diff-modes" role="group" aria-label="Compare diff view mode">
+                  <UiButton
+                    size="sm"
+                    variant={compareMode === "structural" ? "primary" : "default"}
+                    active={compareMode === "structural"}
+                    aria-pressed={compareMode === "structural"}
+                    onClick={() => setCompareMode("structural")}
+                  >
+                    Structural
+                  </UiButton>
+                  <UiButton
+                    size="sm"
+                    variant={compareMode === "side-by-side" ? "primary" : "default"}
+                    active={compareMode === "side-by-side"}
+                    aria-pressed={compareMode === "side-by-side"}
+                    onClick={() => setCompareMode("side-by-side")}
+                  >
+                    Side-by-Side Diff
+                  </UiButton>
+                  <UiButton
+                    size="sm"
+                    variant={compareMode === "unified" ? "primary" : "default"}
+                    active={compareMode === "unified"}
+                    aria-pressed={compareMode === "unified"}
+                    onClick={() => setCompareMode("unified")}
+                  >
+                    Unified Diff
+                  </UiButton>
+                </div>
+                {!pinA || !pinB || !comparePayloads ? (
                   <UiEmptyState
                     title="Pin two artifacts to diff"
                     description="Click A and B on any two rows in the table to compare metrics, outputs, or recipes side by side."
                   />
-                ) : diffRows.length === 0 ? (
-                  <UiEmptyState title="Payloads match" description="No structural differences detected across inspected fields." />
+                ) : compareMode === "structural" ? (
+                  diffRows.length === 0 ? (
+                    <UiEmptyState title="Payloads match" description="No structural differences detected across inspected fields." />
+                  ) : (
+                    <div className="art-hub-diff-list">
+                      {diffRows.map((d) => (
+                        <div key={d.path} className={`art-hub-diff-row ${d.kind}`}>
+                          <span className="mono cut">{d.path}</span>
+                          <span className="mono cut">{shortVal(d.a)}</span>
+                          <span className="mono cut">
+                            {shortVal(d.b)}
+                            {d.delta !== undefined ? ` (${d.delta >= 0 ? "+" : ""}${d.delta.toFixed(4)})` : ""}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )
                 ) : (
-                  <div className="art-hub-diff-list">
-                    {diffRows.map((d) => (
-                      <div key={d.path} className={`art-hub-diff-row ${d.kind}`}>
-                        <span className="mono cut">{d.path}</span>
-                        <span className="mono cut">{shortVal(d.a)}</span>
-                        <span className="mono cut">
-                          {shortVal(d.b)}
-                          {d.delta !== undefined ? ` (${d.delta >= 0 ? "+" : ""}${d.delta.toFixed(4)})` : ""}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+                  <CodeDiffView
+                    original={comparePayloads.jsonA}
+                    modified={comparePayloads.jsonB}
+                    mode={compareMode}
+                    originalLabel={`A: ${pinA.row.title}`}
+                    modifiedLabel={`B: ${pinB.row.title}`}
+                    language="json"
+                    ariaLabel="Artifact A/B JSON diff"
+                  />
                 )}
               </div>
             ) : !selectedRow ? (

@@ -1,6 +1,6 @@
 // Visual DAG Workflow Compositor reconciled with the Lab typed operation registry.
 // Orchestrates NodePalette, lazy-loaded React Flow (`FlowCanvas`), Undo/Redo history,
-// Kahn-wave auto-layout, toolbar actions, and NodeInspector inside ResizableSplit.
+// Dagre LR/TB auto-layout, toolbar actions, and NodeInspector inside ResizableSplit.
 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -18,10 +18,11 @@ import { TOPIC, topicId } from "../types/events";
 import { loadNodeCatalog, socketsForNode } from "./catalog";
 import type { GraphEdge, GraphNode, GraphNodeKind, NodeDescriptor, WorkflowGraph } from "./catalog";
 import type { FlowNodeResult, NodeLayoutInfo } from "./FlowCanvas";
-import { autoLayoutGraph, computeWaves, MAX_HISTORY, visiblePorts } from "./compositor/graphUtils";
+import { computeWaves, MAX_HISTORY, visiblePorts } from "./compositor/graphUtils";
 import type { WorkflowRunResult, WorkflowSummary } from "./compositor/graphUtils";
 import { NodeInspector } from "./compositor/NodeInspector";
 import { NodePalette } from "./compositor/NodePalette";
+import { autoLayoutGraph } from "./dagLayout";
 
 interface LiveLogLine {
   id: number;
@@ -588,16 +589,30 @@ export function Compositor({
               </button>
             )}
             <button type="button" className="plat-btn" onClick={() => void validateNow()}>Validate</button>
-            <button
-              type="button"
-              className="plat-btn"
-              onClick={() => {
-                commitGraph(autoLayoutGraph(graph));
-                setFitNonce((n) => n + 1);
-              }}
-            >
-              Auto-Layout
-            </button>
+            <div className="comp-layout-grp" role="group" aria-label="Auto-layout direction">
+              <button
+                type="button"
+                className="plat-btn"
+                title="Auto-layout left-to-right (Dagre LR)"
+                onClick={() => {
+                  commitGraph(autoLayoutGraph(graph, "LR", nodeLayouts));
+                  setFitNonce((n) => n + 1);
+                }}
+              >
+                → Layout
+              </button>
+              <button
+                type="button"
+                className="plat-btn"
+                title="Auto-layout top-to-bottom (Dagre TB)"
+                onClick={() => {
+                  commitGraph(autoLayoutGraph(graph, "TB", nodeLayouts));
+                  setFitNonce((n) => n + 1);
+                }}
+              >
+                ↓ Layout
+              </button>
+            </div>
             <button type="button" className="plat-btn" onClick={() => setFitNonce((n) => n + 1)}>Fit</button>
             <button
               type="button"
