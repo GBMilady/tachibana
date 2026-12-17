@@ -61,7 +61,7 @@ binary. It needs Node to build and nothing to run:
 ```bash
 make web        # builds web/dist (packages from the lock file, from the public registry)
 make build      # the page, then the release binary with the page in it
-make test-web   # the page's own checks: types, lint, component and store tests, size budgets
+make test-web   # the page's own checks: types, lint, component and store tests, advisory asset sizes
 ```
 
 `cargo build` alone never needs Node. A binary built without `web/dist` still serves: every

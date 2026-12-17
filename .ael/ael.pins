@@ -279,27 +279,6 @@
         }
       }
     },
-    "measure.web_core_js_bytes": {
-      "verifier_files": {
-        "Makefile": {
-          "content_hash": "344ba6027a94592d3e82c42f1a130128697f75f45a257e2fa413b997bb29fa45"
-        }
-      }
-    },
-    "measure.web_css_bytes": {
-      "verifier_files": {
-        "Makefile": {
-          "content_hash": "344ba6027a94592d3e82c42f1a130128697f75f45a257e2fa413b997bb29fa45"
-        }
-      }
-    },
-    "measure.web_total_js_bytes": {
-      "verifier_files": {
-        "Makefile": {
-          "content_hash": "344ba6027a94592d3e82c42f1a130128697f75f45a257e2fa413b997bb29fa45"
-        }
-      }
-    },
     "state.eval_chat_lab::chat_conversation": {
       "signatures": {
         "crate::chat::Conversation": {

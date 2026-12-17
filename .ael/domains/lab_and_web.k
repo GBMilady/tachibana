@@ -65,42 +65,18 @@ ael.Invariant("web_no_html_sinks_or_inline_code") {
     scope = [ref.component("web_app"), ref.component("web_controls")]
 }
 
-# ---- Measures & Constraints ----
-
-ael.Measure("web_core_js_bytes") {
-    title = "Web core bundle size"
-    statement = "Uncompressed byte size of the main web/dist/assets/app-*.js bundle."
-    scope = [ref.component("web_studio")]
-    unit = "bytes"
-}
-
-ael.Measure("web_total_js_bytes") {
-    title = "Web total JavaScript size"
-    statement = "Uncompressed byte size of all JavaScript bundles including lazy-loaded Three.js, CodeMirror, and React Flow chunks."
-    scope = [ref.component("web_studio")]
-    unit = "bytes"
-}
-
-ael.Measure("web_css_bytes") {
-    title = "Web stylesheet size"
-    statement = "Uncompressed byte size of the built web/dist/assets/*.css stylesheets."
-    scope = [ref.component("web_studio")]
-    unit = "bytes"
-}
-
-ael.Constraint("web_bundle_budget") {
-    title = "Web SPA uncompressed bundle budgets"
-    category = "resource"
-    statement = "CI enforces uncompressed SPA budgets of <960 KiB core JS, <3.5 MiB total JS (with heavy 3D/editor chunks code-split), and <176 KiB CSS."
-    scope = [ref.component("web_studio")]
-    bounds = [
-        ael.Bound { measure = ref.measure("web_core_js_bytes"), op = "<", limit = 983040 }
-        ael.Bound { measure = ref.measure("web_total_js_bytes"), op = "<", limit = 3670016 }
-        ael.Bound { measure = ref.measure("web_css_bytes"), op = "<", limit = 180224 }
-    ]
-}
-
 # ---- Decisions ----
+
+ael.Decision("web_advisory_bundle_telemetry") {
+    title = "Web asset sizes are advisory telemetry, not hard CI caps"
+    statement = "make test-web prints uncompressed core JS, total JS, and CSS byte sizes as advisory telemetry without enforcing hard byte caps."
+    rationale = "Tachibana is a local/homelab workbench whose SPA assets are embedded in the binary; arbitrary uncompressed byte ceilings caused churn against legitimate workbench libraries while real security invariants are enforced separately."
+    motivated_by = [ref.requirement("interactive_workbenches")]
+    governs = [ref.component("web_studio")]
+    rejected_alternatives = {
+        hard_uncompressed_byte_budgets = "Enforcing <960 KiB core JS, <3.5 MiB total JS, and <176 KiB CSS in Makefile blocked legitimate workbench libraries and drifted repeatedly across docs and CI."
+    }
+}
 
 ael.Decision("rust_registry_generates_web_contract") {
     title = "Rust operation registry generates web contract"
@@ -226,16 +202,4 @@ impl.Bind(ref.invariant("web_no_html_sinks_or_inline_code")) {
         impl.symbol("the_page_source_has_no_sinks", purpose="Scans web/src for dangerous HTML injection sinks.")
         impl.symbol("the_built_page_has_nothing_inline", purpose="Scans built web/dist HTML for inline script, style, or event handler attributes.")
     ]
-}
-
-impl.Bind(ref.measure("web_core_js_bytes")) {
-    verified_by = [impl.file("Makefile", "test-web target checks web/dist/assets/app-*.js < 983040 bytes.")]
-}
-
-impl.Bind(ref.measure("web_total_js_bytes")) {
-    verified_by = [impl.file("Makefile", "test-web target checks web/dist/assets/*.js < 3670016 bytes.")]
-}
-
-impl.Bind(ref.measure("web_css_bytes")) {
-    verified_by = [impl.file("Makefile", "test-web target checks web/dist/assets/*.css < 180224 bytes.")]
 }

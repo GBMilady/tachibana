@@ -19,7 +19,7 @@ jobs:
         run: cargo test --test production_platform
 
   web:
-    name: Web UI Typecheck, Lint, Tests & Bundle Budget
+    name: Web UI Typecheck, Lint, Tests & Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

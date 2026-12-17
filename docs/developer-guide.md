@@ -111,8 +111,9 @@ when the engine or the fixtures change.
    rules.
 3. `npm test` — Vitest component and store tests.
 4. `npm run build` — the Vite production build.
-5. Bundle budgets (enforced by the Makefile): core app script under 768 KiB,
-   all script under 1.75 MiB, stylesheet under 96 KiB, uncompressed.
+5. Advisory asset size telemetry (printed by the Makefile): uncompressed byte
+   sizes for the core app script, all JavaScript chunks, and the stylesheet
+   (informational only — no hard byte cap).
 
 The Rust side of the page's rules is `cargo test --test web_page`, part of
 `make test`: it regenerates the contract in memory and fails on drift, checks the
@@ -142,7 +143,7 @@ push and pull request.
 | Job | Runs |
 |---|---|
 | Rust & Production Platform Tests | `make test`, then `cargo test --test production_platform` |
-| Web UI Typecheck, Lint, Tests & Bundle Budget | `make test-web` |
+| Web UI Typecheck, Lint, Tests & Build | `make test-web` |
 | Machine-Checked Documentation | `make check-docs` |
 
 All three must be green before a change lands.

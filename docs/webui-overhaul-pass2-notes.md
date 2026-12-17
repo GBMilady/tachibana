@@ -37,11 +37,11 @@ This document records the architecture, security policy, and library decisions i
 
 ---
 
-## 3. Code-Splitting & Bundle Budgets
+## 3. Code-Splitting & Asset Size Telemetry
 
-`web/vite.config.ts` splits heavy dependencies into dedicated Rollup/Rolldown chunks (`three`, `codemirror`, `xyflow`, `tanstack`, `radix`) so initial core load stays fast:
+`web/vite.config.ts` splits heavy dependencies into dedicated Rollup/Rolldown chunks (`three`, `codemirror`, `xyflow`, `tanstack`, `radix`) so initial core load stays fast. Hard uncompressed byte caps were retired in favor of advisory size printouts in `make test-web`:
 
-- **Core app chunk (`app-*.js`):** ~556 KiB uncompressed (~171 KiB gzip), budget `< 983,040 B` (960 KiB).
-- **Total JS across all chunks (including lazy Three.js, CodeMirror 6, React Flow, TanStack, Radix):** ~2.23 MiB uncompressed, budget `< 3,670,016 B` (3.5 MiB).
-- **Combined stylesheet (`app-*.css`):** ~115 KiB uncompressed (~20 KiB gzip), budget `< 180,224 B` (176 KiB).
+- **Core app chunk (`app-*.js`):** ~614 KiB uncompressed (~187 KiB gzip).
+- **Total JS across all chunks (including lazy Three.js, CodeMirror 6, React Flow, TanStack, Radix):** ~2.18 MiB uncompressed (~656 KiB gzip).
+- **Combined stylesheet (`app-*.css`):** ~128 KiB uncompressed (~22 KiB gzip).
 - **Source & built-page security gates (`tests/web_page.rs`):** `web/dist/index.html` retains zero inline `<script>`, zero inline `<style>`, zero `style=` attributes, and zero inline event handlers; `web/src/**/*.{ts,tsx,css}` retains zero raw CSS colors and zero DOM injection sinks.
