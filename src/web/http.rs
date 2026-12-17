@@ -37,7 +37,7 @@ pub const LINGER_TIME: Duration = Duration::from_secs(2);
 /// while inline `style` attributes are allowed for third-party canvas/UI layout transforms
 /// (React Flow, Radix Popper/Tooltip, TanStack Virtual).
 pub const POLICY: [(&str, &str); 6] = [
-    ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+    ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
     ("X-Content-Type-Options", "nosniff"),
     ("Referrer-Policy", "no-referrer"),
     ("Cross-Origin-Resource-Policy", "same-origin"),
@@ -49,7 +49,7 @@ pub const POLICY: [(&str, &str); 6] = [
 /// for dynamic style-sheet engines (CodeMirror 6 `style-mod`). `script-src` stays strictly `'self'`.
 pub fn page_csp(nonce: &str) -> String {
     format!(
-        "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-{nonce}'; style-src-elem 'self' 'nonce-{nonce}'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-{nonce}'; style-src-elem 'self' 'nonce-{nonce}'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )
 }
 
@@ -451,5 +451,7 @@ mod tests {
             assert_eq!(h.contains("Connection: close"), close);
         }
         assert!(!head(200, "text/event-stream", None, &[], true).contains("Content-Length"));
+        assert!(POLICY[0].1.contains("font-src 'self';"));
+        assert!(page_csp("abcd").contains("font-src 'self';"));
     }
 }

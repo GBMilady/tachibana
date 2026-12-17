@@ -618,10 +618,25 @@ impl Inner {
                 Out::Answer(Response::new(200, http::HTML, body).with("Content-Security-Policy", http::page_csp(&nonce)))
             }
             "/themes.css" => Out::Answer(Response::new(200, http::CSS, self.themes_css.clone())),
-            path => match path.strip_prefix("/assets/").and_then(|name| self.assets.file(name)) {
-                Some(asset) => Out::Answer(Response::new(200, asset.content_type, asset.bytes)),
-                None => refuse(404, "There is nothing at this address."),
-            },
+            path => {
+                let accept_gzip = r
+                    .headers
+                    .iter()
+                    .filter(|(n, _)| n == "accept-encoding")
+                    .any(|(_, v)| assets::accepts_gzip(Some(v)));
+                match path.strip_prefix("/assets/").and_then(|name| self.assets.file_encoded(name, accept_gzip)) {
+                    Some(asset) => {
+                        let mut resp = Response::new(200, asset.content_type, asset.bytes);
+                        if asset.gzip {
+                            resp = resp
+                                .with("Content-Encoding", "gzip")
+                                .with("Vary", "Accept-Encoding");
+                        }
+                        Out::Answer(resp)
+                    }
+                    None => refuse(404, "There is nothing at this address."),
+                }
+            }
         }
     }
 
@@ -634,12 +649,16 @@ impl Inner {
         let arguments = body.remove("arguments").unwrap_or_else(|| json!({}));
         let call_id = body.remove("call_id");
         let scope = body.remove("scope");
+        let node = body.remove("node");
+        let node_ok = matches!(&node, None | Some(Value::Null)) || matches!(&node, Some(Value::String(s)) if s.is_empty() || s == "local");
         let label = |v: Option<Value>, max: usize| match v {
             None | Some(Value::Null) => Ok(None),
             Some(Value::String(s)) if !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control) => Ok(Some(s)),
             Some(_) => Err(()),
         };
-        let (Some(Value::String(op)), true, Ok(call_id), Ok(scope), true) = (op, arguments.is_object(), label(call_id, 128), label(scope, 64), body.is_empty()) else {
+        let (Some(Value::String(op)), true, Ok(call_id), Ok(scope), true, true) =
+            (op, arguments.is_object(), label(call_id, 128), label(scope, 64), node_ok, body.is_empty())
+        else {
             return refuse(400, NOT_A_CALL);
         };
         let mut caller = Caller::web(client);

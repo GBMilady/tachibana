@@ -27,7 +27,7 @@ const WAIT: Duration = Duration::from_secs(30);
 /// What every response must carry (the server's own table is private: these are the
 /// values the design fixes, spelled out again).
 const POLICY: [(&str, &str); 6] = [
-    ("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+    ("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
     ("x-content-type-options", "nosniff"),
     ("referrer-policy", "no-referrer"),
     ("cross-origin-resource-policy", "same-origin"),
@@ -458,7 +458,7 @@ fn every_response_carries_the_policy() {
                 assert_eq!(nonce.len(), 32, "nonce should be 32 hex chars: {nonce}");
                 assert!(nonce.bytes().all(|b| b.is_ascii_hexdigit()), "nonce must be hex: {nonce}");
                 let expected = format!(
-                    "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-{nonce}'; style-src-elem 'self' 'nonce-{nonce}'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+                    "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-{nonce}'; style-src-elem 'self' 'nonce-{nonce}'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
                 );
                 assert_eq!(r.header(name), Some(expected.as_str()), "index CSP mismatch");
             } else {
@@ -1049,4 +1049,58 @@ fn the_page_does_not_stop_a_context_it_does_not_own() {
     let status = ctx.call(&terminal, "t2", "job_status", json!({"job_id": job_id})).unwrap();
     assert!(matches!(status["state"].as_str(), Some("queued" | "running")), "the page stopped the terminal's job: {status}");
     ctx.call(&terminal, "t3", "job_cancel", json!({"job_id": job_id})).unwrap();
+}
+
+#[test]
+fn assets_serve_fonts_and_precompressed_gzip() {
+    // 1. Font MIME types served from --assets DIR (uncompressed).
+    let assets = doors::door_dir("web", "fonts-assets");
+    std::fs::create_dir_all(assets.join("assets")).unwrap();
+    std::fs::write(assets.join("index.html"), "<!doctype html><html><head></head><body>fonts</body></html>").unwrap();
+    std::fs::write(assets.join("assets/katex.woff2"), b"WOFF2").unwrap();
+    std::fs::write(assets.join("assets/katex.woff"), b"WOFF1").unwrap();
+    std::fs::write(assets.join("assets/katex.ttf"), b"TTF00").unwrap();
+    let w_dir = Web::start("fonts", &["--no-settings", "--assets", assets.to_str().unwrap()], &[]);
+    for (file, mime, expected) in [
+        ("katex.woff2", "font/woff2", b"WOFF2".as_slice()),
+        ("katex.woff", "font/woff", b"WOFF1".as_slice()),
+        ("katex.ttf", "font/ttf", b"TTF00".as_slice()),
+    ] {
+        let r = get_with(&w_dir, &format!("/assets/{file}"), &with(page_headers(&w_dir), &[("Accept-Encoding", Some("gzip"))]));
+        assert_eq!(r.status, 200, "{file}");
+        assert_eq!(r.header("content-type"), Some(mime), "{file}");
+        assert!(r.header("content-encoding").is_none(), "disk assets are not gzip-encoded: {file}");
+        assert_eq!(r.body.as_slice(), expected, "{file}");
+    }
+    drop(w_dir);
+    let _ = std::fs::remove_dir_all(&assets);
+
+    // 2. Embedded assets serve pre-compressed gzip when Accept-Encoding includes gzip,
+    //    and decompress transparently when it does not.
+    if tachibana::web::PAGE_BUILT {
+        let w = Web::open("gzip-assets");
+        let index = get_with(&w, "/", &page_headers(&w));
+        assert_eq!(index.status, 200);
+        assert!(index.header("content-security-policy").unwrap_or_default().contains("font-src 'self';"));
+        let html = index.text();
+        let start = html.find("/assets/").expect("embedded index references at least one /assets/ file");
+        let end = html[start..].find('"').expect("closing quote for /assets/ path") + start;
+        let asset_path = &html[start..end];
+
+        let gz = get_with(&w, asset_path, &with(page_headers(&w), &[("Accept-Encoding", Some("br, gzip"))]));
+        assert_eq!(gz.status, 200, "{asset_path}");
+        assert_eq!(gz.header("content-encoding"), Some("gzip"), "{asset_path}");
+        assert_eq!(gz.header("vary"), Some("Accept-Encoding"), "{asset_path}");
+        assert!(gz.body.starts_with(&[0x1f, 0x8b]), "{asset_path} gzip magic");
+
+        let plain = get_with(&w, asset_path, &page_headers(&w));
+        assert_eq!(plain.status, 200, "{asset_path}");
+        assert!(plain.header("content-encoding").is_none(), "{asset_path}");
+
+        let mut dec = flate2::read::GzDecoder::new(gz.body.as_slice());
+        let mut decoded = Vec::new();
+        dec.read_to_end(&mut decoded).expect("decode gzipped embedded asset");
+        assert_eq!(decoded, plain.body, "{asset_path} gzip payload must match uncompressed body");
+        assert!(gz.body.len() < plain.body.len(), "{asset_path} gzip should shrink JS/CSS payload");
+    }
 }

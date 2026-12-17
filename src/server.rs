@@ -437,7 +437,7 @@ async fn security_headers_middleware(
     if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
         h.insert(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+            HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
         );
     }
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
@@ -605,10 +605,10 @@ async fn index_html(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
     let nonce = crate::web::assets::new_csp_nonce();
     let body = state.assets.index_with_nonce(&csrf, &theme, Some(&nonce));
     let csp = format!(
-        "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-{nonce}'; style-src-elem 'self' 'nonce-{nonce}'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-{nonce}'; style-src-elem 'self' 'nonce-{nonce}'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     );
     let csp_val = HeaderValue::from_str(&csp).unwrap_or_else(|_| {
-        HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
     });
     (
         StatusCode::OK,
@@ -634,14 +634,30 @@ async fn favicon_ico() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-async fn asset_file(State(state): State<Arc<AppState>>, Path(name): Path<String>) -> Response {
-    match state.assets.file(&name) {
-        Some(asset) => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, HeaderValue::from_static(asset.content_type))],
-            asset.bytes,
-        )
-            .into_response(),
+async fn asset_file(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    let accept_gzip = headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .any(|v| assets::accepts_gzip(v.to_str().ok()));
+    match state.assets.file_encoded(&name, accept_gzip) {
+        Some(asset) => {
+            let mut resp = (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, HeaderValue::from_static(asset.content_type))],
+                asset.bytes,
+            )
+                .into_response();
+            if asset.gzip {
+                let h = resp.headers_mut();
+                h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            }
+            resp
+        }
         None => (StatusCode::NOT_FOUND, "Not found").into_response(),
     }
 }
@@ -1158,4 +1174,101 @@ async fn mcp_post(
 async fn mcp_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     // Streamable HTTP MCP SSE channel for server-initiated notifications & bus events
     api_events(State(state), headers, Query(EventsQuery { after: None, topics: None })).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn router_csp_has_font_src_and_assets_are_not_double_compressed() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/root_tiny");
+        let ctx = Ctx::open(root).expect("open fixture ctx");
+        let assets = Assets::open(None, false).expect("open embedded assets");
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+        let state = AppState::new(ctx, assets, false, &ServeOptions::default(), shutdown_tx);
+        let router = build_router(state.clone());
+
+        // 1. Both `/` and `/healthz` include `font-src 'self';` in Content-Security-Policy.
+        let index_resp = router
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(index_resp.status(), StatusCode::OK);
+        let index_csp = index_resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(index_csp.contains("font-src 'self';"), "index CSP missing font-src: {index_csp}");
+        let index_bytes = axum::body::to_bytes(index_resp.into_body(), usize::MAX).await.unwrap();
+        let index_html = String::from_utf8_lossy(&index_bytes).into_owned();
+
+        let health_resp = router
+            .clone()
+            .oneshot(Request::builder().uri("/healthz").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(health_resp.status(), StatusCode::OK);
+        let health_csp = health_resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(health_csp.contains("font-src 'self';"), "middleware CSP missing font-src: {health_csp}");
+
+        // 2. When a built page is embedded, `/assets/{name}` with `Accept-Encoding: gzip`
+        //    is served single-gzipped (NOT double-compressed by CompressionLayer) and matches
+        //    the uncompressed body after a single gunzip pass.
+        if assets::BUILT {
+            let start = index_html.find("/assets/").expect("index references an asset");
+            let end = index_html[start..].find('"').expect("closing quote") + start;
+            let asset_uri = &index_html[start..end];
+
+            let gz_resp = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(asset_uri)
+                        .header(header::ACCEPT_ENCODING, "gzip")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(gz_resp.status(), StatusCode::OK);
+            assert_eq!(
+                gz_resp.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()),
+                Some("gzip")
+            );
+            let vary = gz_resp
+                .headers()
+                .get(header::VARY)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            assert!(
+                vary.to_ascii_lowercase().contains("accept-encoding"),
+                "expected Vary: Accept-Encoding, got {vary:?}"
+            );
+            let gz_bytes = axum::body::to_bytes(gz_resp.into_body(), usize::MAX).await.unwrap();
+
+            let plain_resp = router
+                .oneshot(Request::builder().uri(asset_uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(plain_resp.status(), StatusCode::OK);
+            assert!(plain_resp.headers().get(header::CONTENT_ENCODING).is_none());
+            let plain_bytes = axum::body::to_bytes(plain_resp.into_body(), usize::MAX).await.unwrap();
+
+            let mut dec = flate2::read::GzDecoder::new(gz_bytes.as_ref());
+            let mut decoded = Vec::new();
+            dec.read_to_end(&mut decoded).expect("single gzip pass decodes cleanly");
+            assert_eq!(decoded, plain_bytes.as_ref(), "CompressionLayer must not double-compress pre-gzipped assets");
+        }
+
+        state.stopping.store(true, Ordering::SeqCst);
+    }
 }

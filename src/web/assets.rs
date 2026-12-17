@@ -11,8 +11,10 @@
 //! at all: it is written from `themes::THEMES`, the table every front end shares.
 
 use crate::themes::{Role, THEMES};
+use flate2::read::GzDecoder;
 use rand::rngs::OsRng;
 use rand::RngCore;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 mod embedded {
@@ -45,10 +47,42 @@ pub const SELFTEST_PREFIX: &str = "selftest";
 
 const NOTICE: &str = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>tachibana</title>\n<link rel=\"stylesheet\" href=\"/themes.css\">\n</head>\n<body>\n<h1>tachibana web</h1>\n<p>The server is running, and this binary was built without the page.</p>\n<p>Build the page with <code>make web</code> and build the binary again, or start the server with <code>--assets DIR</code> on a built page.</p>\n</body>\n</html>\n";
 
-/// A file of the page.
+/// A file of the page (uncompressed).
+#[allow(dead_code)]
 pub struct Asset {
     pub content_type: &'static str,
     pub bytes: Vec<u8>,
+}
+
+/// A file of the page, optionally pre-compressed with gzip.
+pub struct EncodedAsset {
+    pub content_type: &'static str,
+    pub bytes: Vec<u8>,
+    pub gzip: bool,
+}
+
+/// Whether an `Accept-Encoding` header value accepts `gzip` (case-insensitive token match,
+/// rejecting explicit `q=0` opt-outs).
+pub fn accepts_gzip(header: Option<&str>) -> bool {
+    let Some(raw) = header else { return false };
+    raw.split(',').any(|part| {
+        let mut segs = part.split(';');
+        let encoding = segs.next().unwrap_or_default().trim();
+        if !encoding.eq_ignore_ascii_case("gzip") {
+            return false;
+        }
+        for param in segs {
+            let Some((k, v)) = param.split_once('=') else { continue };
+            if k.trim().eq_ignore_ascii_case("q") {
+                if let Ok(q) = v.trim().parse::<f32>() {
+                    if q <= 0.0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    })
 }
 
 /// Where the page comes from.
@@ -75,6 +109,8 @@ pub fn content_type(name: &str) -> Option<&'static str> {
         "png" => "image/png",
         "ico" => "image/x-icon",
         "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
         "txt" => "text/plain; charset=utf-8",
         _ => return None,
     })
@@ -108,12 +144,39 @@ impl Assets {
     }
 
     /// `/assets/<name>`: a file of the built page's `assets` directory.
-    pub fn file(&self, name: &str) -> Option<Asset> {
+    ///
+    /// Embedded assets are stored pre-compressed with gzip at build time. When `accept_gzip`
+    /// is true, those bytes are returned directly (`gzip: true`) with zero runtime compression;
+    /// otherwise they are decompressed on the fly (`gzip: false`). Files served from `--assets DIR`
+    /// are always returned raw (`gzip: false`).
+    pub fn file_encoded(&self, name: &str, accept_gzip: bool) -> Option<EncodedAsset> {
         if !is_name(name) || (name.starts_with(SELFTEST_PREFIX) && !self.selftest) {
             return None;
         }
         let content_type = content_type(name)?;
-        Some(Asset { content_type, bytes: self.raw(&format!("assets/{name}"))? })
+        let key = format!("assets/{name}");
+        match &self.dir {
+            Some(_) => Some(EncodedAsset { content_type, bytes: self.raw(&key)?, gzip: false }),
+            None => {
+                if let Some((_, gz)) = embedded::FILES_GZ.iter().find(|(n, _)| *n == key) {
+                    if accept_gzip {
+                        return Some(EncodedAsset { content_type, bytes: gz.to_vec(), gzip: true });
+                    }
+                    let mut dec = GzDecoder::new(*gz);
+                    let mut raw = Vec::new();
+                    dec.read_to_end(&mut raw).ok()?;
+                    return Some(EncodedAsset { content_type, bytes: raw, gzip: false });
+                }
+                let bytes = embedded::FILES.iter().find(|(n, _)| *n == key).map(|(_, b)| b.to_vec())?;
+                Some(EncodedAsset { content_type, bytes, gzip: false })
+            }
+        }
+    }
+
+    /// `/assets/<name>`: a file of the built page's `assets` directory (uncompressed).
+    #[allow(dead_code)]
+    pub fn file(&self, name: &str) -> Option<Asset> {
+        self.file_encoded(name, false).map(|a| Asset { content_type: a.content_type, bytes: a.bytes })
     }
 
     /// `index.html` for one session: its request token in a `<meta>`, the theme in force
@@ -236,5 +299,66 @@ mod tests {
         assert!(String::from_utf8(a.index("ab", "copland")).unwrap().contains("built"));
         assert!(Assets::open(Some(&dir), true).unwrap().file("selftest-x.js").is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn font_content_types_are_mapped() {
+        assert_eq!(content_type("katex.woff2"), Some("font/woff2"));
+        assert_eq!(content_type("katex.woff"), Some("font/woff"));
+        assert_eq!(content_type("katex.ttf"), Some("font/ttf"));
+    }
+
+    #[test]
+    fn accepts_gzip_parses_tokens() {
+        assert!(accepts_gzip(Some("gzip")));
+        assert!(accepts_gzip(Some("deflate, gzip, br")));
+        assert!(accepts_gzip(Some("br, GZIP;q=0.8")));
+        assert!(!accepts_gzip(None));
+        assert!(!accepts_gzip(Some("")));
+        assert!(!accepts_gzip(Some("br, deflate")));
+        assert!(!accepts_gzip(Some("gzip;q=0")));
+        assert!(!accepts_gzip(Some("br, gzip; q=0.0")));
+        assert!(!accepts_gzip(Some("x-gzip")));
+    }
+
+    #[test]
+    fn file_encoded_gzip_and_decompressed_round_trip() {
+        // Directory mode always returns raw bytes with gzip=false, even when accept_gzip=true.
+        let dir = std::env::temp_dir().join(format!("tachibana-assets-gz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("index.html"), "<html><head></head><body>ok</body></html>").unwrap();
+        std::fs::write(dir.join("assets/katex.woff2"), b"font-bytes").unwrap();
+        let disk = Assets::open(Some(&dir), false).unwrap();
+        let disk_asset = disk.file_encoded("katex.woff2", true).expect("disk font asset");
+        assert!(!disk_asset.gzip);
+        assert_eq!(disk_asset.content_type, "font/woff2");
+        assert_eq!(disk_asset.bytes, b"font-bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Embedded mode serves pre-compressed gzip bytes when accept_gzip=true and exact decompressed bytes when false.
+        if BUILT {
+            let embedded_assets = Assets::open(None, true).unwrap();
+            assert!(!embedded::FILES_GZ.is_empty(), "built page should embed gzipped assets");
+            for (key, _) in embedded::FILES_GZ {
+                let name = key.strip_prefix("assets/").expect("assets/ prefix");
+                if content_type(name).is_none() {
+                    continue;
+                }
+                let gz = embedded_assets.file_encoded(name, true).expect("gzip asset");
+                assert!(gz.gzip, "{name} should be served gzipped");
+                assert!(gz.bytes.starts_with(&[0x1f, 0x8b]), "{name} should have gzip magic header");
+                let plain = embedded_assets.file_encoded(name, false).expect("plain asset");
+                assert!(!plain.gzip, "{name} should be served uncompressed when accept_gzip=false");
+                assert_eq!(gz.content_type, plain.content_type);
+                let mut dec = GzDecoder::new(gz.bytes.as_slice());
+                let mut roundtrip = Vec::new();
+                dec.read_to_end(&mut roundtrip).expect("valid gzip stream");
+                assert_eq!(roundtrip, plain.bytes, "{name} gzip round-trip mismatch");
+                let compat = embedded_assets.file(name).expect("compat file()");
+                assert_eq!(compat.content_type, plain.content_type);
+                assert_eq!(compat.bytes, plain.bytes);
+            }
+        }
     }
 }
