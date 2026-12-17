@@ -9,8 +9,25 @@ import { errorText } from "../bus/errors";
 import { QKEY } from "../bus/query";
 import type { ClusterReply } from "../components/ui/ClusterPill";
 import { CodeEditor } from "../components/ui/CodeEditor";
+import { UiRadixSelect, UiSwitch } from "../components/ui/primitives";
+import type { UiSelectOption } from "../components/ui/primitives";
 import { OP } from "../gen/ids";
 import { status, useStore } from "../store/store";
+
+const BROADCAST_OP_OPTIONS: readonly UiSelectOption[] = [
+  { value: OP.models, label: "Models (list)" },
+  { value: OP.models_loaded, label: "Loaded models" },
+  { value: OP.resources, label: "Resources (RAM & CPU)" },
+  { value: OP.jobs, label: "Active & queued jobs" },
+  { value: OP.adapters, label: "Cart-LoRA adapters" },
+  { value: OP.prompts, label: "Prompt library" },
+  { value: OP.settings_get, label: "Effective settings" },
+  { value: OP.artifacts_list, label: "Captured artifacts" },
+  { value: OP.eval, label: "Eval suite" },
+  { value: OP.bench, label: "Benchmark" },
+  { value: OP.score, label: "Score prompt" },
+  { value: OP.generate, label: "Generate completion" },
+];
 
 function fmtGiB(bytes?: number | null): string {
   if (!bytes) return "—";
@@ -208,10 +225,12 @@ export function ClusterView() {
               <span>Tags (csv)</span>
               <input className="plat-input" value={peerTags} onChange={(e) => setPeerTags(e.target.value)} />
             </label>
-            <label className="plat-check">
-              <input type="checkbox" checked={insecureTls} onChange={(e) => setInsecureTls(e.target.checked)} />
-              <span>Self-signed TLS</span>
-            </label>
+            <UiSwitch
+              checked={insecureTls}
+              onCheckedChange={setInsecureTls}
+              label="Self-signed TLS"
+              className="plat-check"
+            />
             <button type="button" className="plat-btn primary" onClick={() => void addPeer()}>Add Peer</button>
           </div>
         </div>
@@ -219,10 +238,16 @@ export function ClusterView() {
         <div className="plat-card">
           <div className="plat-title">Cluster-Wide Parallel Broadcast</div>
           <div className="plat-form-row">
-            <label className="login-field">
-              <span>Operation</span>
-              <input className="plat-input" value={bcastOp} onChange={(e) => setBcastOp(e.target.value)} />
-            </label>
+            <div className="login-field">
+              <label htmlFor="cluster-bcast-op">Operation</label>
+              <UiRadixSelect
+                id="cluster-bcast-op"
+                ariaLabel="Operation"
+                value={bcastOp}
+                onValueChange={setBcastOp}
+                options={BROADCAST_OP_OPTIONS}
+              />
+            </div>
             <button type="button" className="plat-btn primary" onClick={() => void runBroadcast()}>Broadcast to Online Nodes</button>
           </div>
           <CodeEditor language="json" ariaLabel="Broadcast arguments JSON" minRows={4} value={bcastArgs} onChange={(next) => setBcastArgs(next)} />

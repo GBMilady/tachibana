@@ -1,0 +1,123 @@
+/* Print & PDF export stylesheet for Eval, Artifacts, Observatory, and Platform reports.
+   Uses strictly theme custom properties (`var(--*)`), `transparent`, and `none` — zero raw colors. */
+
+@page {
+  margin: 12mm;
+}
+
+@media print {
+  html,
+  body,
+  #app,
+  .app,
+  .app-studio,
+  .studio-main,
+  .body,
+  .col,
+  .pane,
+  .scroll,
+  .plat-view,
+  .art-hub,
+  .art-hub-split,
+  .art-hub-table-pane,
+  .art-hub-inspector,
+  .dt-scroll,
+  .dt-scroll.dt-virtual,
+  .rsplit,
+  .rsplit-group,
+  .rsplit-panel,
+  .rsplit-pane,
+  .rsplit-center {
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  .app,
+  .app-studio,
+  .studio-main,
+  .body {
+    display: block !important;
+    grid-template-columns: none !important;
+    grid-template-rows: none !important;
+  }
+
+  /* Hide interactive shell chrome, menus, toolbars, resize sashes, and floating overlays */
+  .studio-rail,
+  .studio-bar,
+  .menubar,
+  .tabs,
+  .strip,
+  .status,
+  .toast-stack,
+  .layer,
+  .cmdk-backdrop,
+  .rsplit-controls,
+  .rsplit-sash,
+  .scroll-cue-btn,
+  .studio-quickbar,
+  .plat-actions,
+  .art-hub-filters,
+  .art-hub-row-acts,
+  .rx-popover,
+  .rx-menu,
+  .rx-tooltip,
+  .rx-select-content,
+  pre.selftest-report {
+    display: none !important;
+  }
+
+  /* Strip screen-only shadows and scroll gradient hints */
+  .scroll,
+  .comp-palette-list,
+  .comp-inspector,
+  .x3d-dock-scroll,
+  .nb-cells,
+  .plat-view,
+  .plat-card,
+  .ui-card,
+  .eb-card,
+  .float {
+    box-shadow: none !important;
+    background-image: none !important;
+  }
+
+  /* Unstick sticky headers so they flow cleanly across pages */
+  .table th,
+  .dt-table thead th {
+    position: static !important;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr,
+  .plat-kpi,
+  .plat-card,
+  .ui-card,
+  .eval-chart-wrap,
+  .bars {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Expand preformatted blocks & JSON outputs fully for PDF capture */
+  .plat-pre,
+  .art-hub-pre,
+  .output {
+    max-height: none !important;
+    max-width: none !important;
+    overflow: visible !important;
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+  }
+
+  .col + .col {
+    border-left: 0;
+    border-top: 1px solid var(--rule);
+    margin-top: var(--s3);
+    padding-top: var(--s3);
+  }
+}

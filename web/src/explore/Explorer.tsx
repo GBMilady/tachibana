@@ -156,6 +156,12 @@ export default function Explorer() {
         patchExplore({ autoOrbit: !cur.autoOrbit });
         return;
       }
+      if (e.key === "l" || e.key === "L") {
+        e.preventDefault();
+        e.stopPropagation();
+        patchExplore({ showLabels: !cur.showLabels });
+        return;
+      }
       if (e.key === "0") {
         e.preventDefault();
         e.stopPropagation();

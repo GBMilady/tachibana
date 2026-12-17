@@ -750,8 +750,38 @@
 }
 
 .rsplit-sash:hover::after,
-.rsplit-sash:focus-visible::after {
+.rsplit-sash:focus-visible::after,
+.rsplit-sash[data-separator="hover"]::after,
+.rsplit-sash[data-separator="active"]::after {
   background: var(--accent);
+}
+
+.rsplit-sash[data-separator="hover"],
+.rsplit-sash[data-separator="active"] {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.rsplit-group {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.rsplit-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.rsplit-group .rsplit-pane,
+.rsplit-group .rsplit-center {
+  width: 100%;
+  height: 100%;
+  flex: 1 1 auto;
 }
 
 .rsplit-controls {
@@ -1828,4 +1858,375 @@
 
 .art-hub-diff-row.changed {
   border-color: color-mix(in srgb, var(--warn) 55%, var(--rule));
+}
+
+/* ---- Full Radix UI Primitives (Select, Popover, Tabs, Switch, Slider) ---- */
+
+.ui-input,
+.ui-select {
+  height: var(--ctl-h, 30px);
+  line-height: 1;
+  padding: 0 10px;
+  border-radius: var(--ctl-r, 4px);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--t-small, 12px);
+  min-width: 0;
+}
+
+.ui-input-sm,
+.ui-select-sm {
+  height: var(--ctl-h-sm, 26px);
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.ui-input:focus,
+.ui-select:focus {
+  outline: none;
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 24%, transparent);
+}
+
+/* Radix Select */
+.rx-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--ctl-h, 30px);
+  min-width: 132px;
+  padding: 0 9px 0 10px;
+  border-radius: var(--ctl-r, 4px);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--t-small, 12px);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color var(--quick), box-shadow var(--quick), background var(--quick);
+}
+
+.rx-select-trigger.sm {
+  height: var(--ctl-h-xs, 24px);
+  min-width: 96px;
+  padding: 0 6px 0 8px;
+  font-size: 11px;
+}
+
+.rx-select-trigger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--rule));
+}
+
+.rx-select-trigger:focus-visible,
+.rx-select-trigger[data-state="open"] {
+  outline: none;
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 24%, transparent);
+}
+
+.rx-select-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rx-select-trigger[data-placeholder] {
+  color: var(--muted);
+}
+
+.rx-select-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  flex: none;
+}
+
+.rx-select-content {
+  z-index: 95;
+  min-width: var(--radix-select-trigger-width, 160px);
+  max-height: min(320px, var(--radix-select-content-available-height, 320px));
+  overflow: hidden;
+  border-radius: var(--card-r, 6px);
+  border: 1px solid var(--float-edge);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--float-shadow);
+}
+
+.rx-select-viewport {
+  padding: 4px;
+}
+
+.rx-select-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: var(--ctl-r, 4px);
+  font-size: var(--t-small, 12px);
+  line-height: 18px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+}
+
+.rx-select-item[data-highlighted] {
+  background: var(--sel);
+  color: var(--text);
+}
+
+.rx-select-item[data-state="checked"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.rx-select-item[data-disabled] {
+  color: var(--faint);
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.rx-select-check {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+  flex: none;
+}
+
+.rx-select-scroll-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  background: var(--raised);
+  color: var(--muted);
+  cursor: default;
+}
+
+/* Radix Popover */
+.rx-popover {
+  z-index: 92;
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border-radius: var(--card-r, 6px);
+  border: 1px solid var(--float-edge);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--float-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rx-popover:focus {
+  outline: none;
+}
+
+.rx-popover-arrow {
+  fill: var(--raised);
+  stroke: var(--float-edge);
+  stroke-width: 1px;
+}
+
+.rx-popover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: var(--t-small, 12px);
+}
+
+.rx-popover-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: var(--t-small, 12px);
+}
+
+/* Radix Tabs */
+.rx-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rx-tabs-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--ctl-r, 4px);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.rx-tabs-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--ctl-h-sm, 26px);
+  padding: 0 10px;
+  border-radius: 3px;
+  font-size: var(--t-small, 12px);
+  line-height: 1;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--quick), color var(--quick);
+}
+
+.rx-tabs-list.sm .rx-tabs-trigger {
+  height: 20px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.rx-tabs-trigger:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.rx-tabs-trigger[data-state="active"] {
+  background: color-mix(in srgb, var(--accent) 20%, var(--raised));
+  color: var(--text);
+  font-weight: 600;
+}
+
+.rx-tabs-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rx-tabs-content {
+  min-width: 0;
+}
+
+/* Radix Switch */
+.rx-switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--t-small, 12px);
+  line-height: 1;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.rx-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 32px;
+  height: 18px;
+  padding: 2px;
+  border-radius: 99px;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  cursor: pointer;
+  flex: none;
+  transition: background var(--quick), border-color var(--quick);
+}
+
+.rx-switch[data-state="checked"] {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.rx-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 36%, transparent);
+}
+
+.rx-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rx-switch-thumb {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+  transform: translateX(0);
+  transition: transform var(--quick), background var(--quick);
+}
+
+.rx-switch-thumb[data-state="checked"] {
+  background: var(--onprimary);
+  transform: translateX(14px);
+}
+
+.rx-switch-lbl {
+  color: var(--text);
+}
+
+/* Radix Slider */
+.rx-slider {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 90px;
+  height: 20px;
+  user-select: none;
+  touch-action: none;
+}
+
+.rx-slider[data-disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rx-slider-track {
+  position: relative;
+  flex-grow: 1;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--rule);
+  overflow: hidden;
+}
+
+.rx-slider-range {
+  position: absolute;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+}
+
+.rx-slider-thumb {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background: var(--raised);
+  cursor: grab;
+  transition: transform var(--quick), box-shadow var(--quick);
+}
+
+.rx-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+.rx-slider-thumb:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 34%, transparent);
+}
+
+.rx-slider-thumb:active {
+  cursor: grabbing;
 }

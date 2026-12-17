@@ -1,19 +1,23 @@
 // 1. CATHEDRAL — Layer Traversal & Architecture Tower (supports both full report AND live frames!)
 
 import * as THREE from "three";
+import { createLabelSprite } from "../labels3d";
 import { categoryColor, heatColor } from "../palette";
 import {
   makeFlowTubeMaterial,
   makeGridFloor,
-  makeTextSprite,
 } from "../shaders";
 import type { FlowStep } from "../types";
-import { buildStandbyScene, disposeGroup, setPick } from "./shared";
+import { buildStandbyScene, CATHEDRAL_LAYOUT, cathedralDepthY, disposeGroup, setPick } from "./shared";
 import type { BuiltScene, PickMeta, SceneBuildInput } from "./shared";
 
 export function buildCathedral(input: SceneBuildInput): BuiltScene {
   const { report, liveFrames, step, depthIndex, interventions, showGhost, showSkips, showLabels, palette: p } = input;
   const root = new THREE.Group();
+  const labelsGroup = new THREE.Group();
+  labelsGroup.name = "cathedral-labels";
+  labelsGroup.visible = showLabels;
+  root.add(labelsGroup);
   const animatedMaterials: THREE.ShaderMaterial[] = [];
   const pickables: THREE.Object3D[] = [];
   const instanceMeta = new Map<THREE.InstancedMesh, PickMeta[]>();
@@ -31,9 +35,8 @@ export function buildCathedral(input: SceneBuildInput): BuiltScene {
   const hasAnchor = report ? report.arch.has_anchor : false;
   const curStep: FlowStep | null = report ? (report.steps[Math.min(step, report.steps.length - 1)] ?? null) : null;
 
-  const floorGap = 1.45;
-  const baseY = 0.65;
-  const topY = baseY + (nLayers + 1) * floorGap;
+  const { floorGap, baseY, embedRadius, deckRadius } = CATHEDRAL_LAYOUT;
+  const topY = cathedralDepthY(nLayers + 1);
   root.add(makeGridFloor(p, 32, -0.02));
 
   // Normalize norms across depths for visual scale
@@ -45,7 +48,7 @@ export function buildCathedral(input: SceneBuildInput): BuiltScene {
   // 1. Central Residual Stream Spine Conduit (embed -> L0..LN-1 -> final_norm)
   const spinePts: THREE.Vector3[] = [];
   for (let d = 0; d <= nLayers + 1; d++) {
-    spinePts.push(new THREE.Vector3(0, baseY + d * floorGap, 0));
+    spinePts.push(new THREE.Vector3(0, cathedralDepthY(d), 0));
   }
   const spineCurve = new THREE.CatmullRomCurve3(spinePts);
   const spineMat = makeFlowTubeMaterial(p.accent, p.focus, 0.62, 1.35, 0, false);
@@ -54,7 +57,6 @@ export function buildCathedral(input: SceneBuildInput): BuiltScene {
   root.add(spineMesh);
 
   // Embed floor disc (depth 0)
-  const embedRadius = 2.1;
   const embedGeo = new THREE.CylinderGeometry(embedRadius, embedRadius * 1.05, 0.08, 48);
   const embedActive = depthIndex === 0;
   const embedMat = new THREE.MeshStandardMaterial({
@@ -84,14 +86,15 @@ export function buildCathedral(input: SceneBuildInput): BuiltScene {
   );
   root.add(embedMesh);
 
-  if (showLabels) {
-    const lbl = makeTextSprite(`EMBED "${curStep?.piece ?? live?.piece ?? ""}"`, p.text, p.raised, 0.42, true);
-    lbl.position.set(0, baseY + 0.35, embedRadius + 0.65);
-    root.add(lbl);
+  if (!report && live) {
+    const lbl = createLabelSprite("embed", `"${live.piece.replace(/\n/g, "↵")}"`, p, { accent: true, scale: 0.46 });
+    if (lbl) {
+      lbl.position.set(-deckRadius - 1.48, baseY + 0.14, 0);
+      labelsGroup.add(lbl);
+    }
   }
 
   // 2. Transformer Layer Decks (L0 .. LN-1)
-  const deckRadius = 2.85;
   const forcedByLayer = new Map<number, Set<number>>();
   const bannedByLayer = new Map<number, Set<number>>();
   const editedLayerSet = new Set<number>();
@@ -323,12 +326,14 @@ export function buildCathedral(input: SceneBuildInput): BuiltScene {
       }
     }
 
-    // Layer label + Logit Lens floating pill
-    if (showLabels) {
-      const predTxt = lensTop ? ` → "${lensTop.piece.replace(/\n/g, "↵")}"` : "";
-      const tag = makeTextSprite(`L${l}${predTxt}`, isDepthFocused ? p.focus : p.text, p.raised, isDepthFocused ? 0.44 : 0.34, isDepthFocused);
-      tag.position.set(-deckRadius - 1.35, y + 0.15, 0);
-      root.add(tag);
+    // Layer plane tags for completed reports come from hi-DPI `buildObservatoryLabels`;
+    // during live streaming (before report arrives), show a lightweight tag in `labelsGroup`.
+    if (!report) {
+      const tag = createLabelSprite(`L${l}`, "", p, { accent: isDepthFocused, scale: isDepthFocused ? 0.46 : 0.38 });
+      if (tag) {
+        tag.position.set(-deckRadius - 1.48, y + 0.14, 0);
+        labelsGroup.add(tag);
+      }
     }
   }
 
@@ -410,10 +415,19 @@ export function buildCathedral(input: SceneBuildInput): BuiltScene {
       pickables,
     );
     root.add(pillar);
-    if (showLabels) {
-      const sp = makeTextSprite(`"${pr.piece.replace(/\n/g, "↵")}" ${(pr.prob * 100).toFixed(0)}%`, col, p.raised, idx === 0 ? 0.44 : 0.32, idx === 0);
-      sp.position.set(px, topY + h + 0.42, pz);
-      root.add(sp);
+    const sp = createLabelSprite(
+      `"${pr.piece.replace(/\n/g, "↵")}"`,
+      `${(pr.prob * 100).toFixed(0)}%`,
+      p,
+      {
+        accent: idx === 0,
+        tint: col,
+        scale: idx === 0 ? 0.46 : 0.38,
+      },
+    );
+    if (sp) {
+      sp.position.set(px, topY + h + 0.44, pz);
+      labelsGroup.add(sp);
     }
   });
 
@@ -421,6 +435,7 @@ export function buildCathedral(input: SceneBuildInput): BuiltScene {
   const camDist = Math.max(10.5, nLayers * 1.45);
   return {
     root,
+    labelsGroup,
     animatedMaterials,
     pickables,
     instanceMeta,

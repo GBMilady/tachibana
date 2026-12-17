@@ -387,6 +387,12 @@
   align-items: flex-end;
 }
 
+.plat-switch-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .plat-input,
 .plat-select {
   height: var(--ctl-h);

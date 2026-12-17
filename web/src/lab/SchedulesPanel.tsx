@@ -6,9 +6,22 @@ import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { QKEY } from "../bus/query";
 import { CodeEditor } from "../components/ui/CodeEditor";
+import { UiRadixSelect, UiSwitch } from "../components/ui/primitives";
+import type { UiSelectOption } from "../components/ui/primitives";
 import { OP } from "../gen/ids";
 import { status } from "../store/store";
 import type { WorkflowGraph } from "./Compositor";
+
+const TARGET_KIND_OPTIONS: readonly UiSelectOption[] = [
+  { value: "workflow", label: "Visual DAG Workflow" },
+  { value: "script", label: "TachibanaScript" },
+];
+
+const TRIGGER_MODE_OPTIONS: readonly UiSelectOption[] = [
+  { value: "every_s", label: "Interval (seconds)" },
+  { value: "delay_s", label: "One-shot Timer (seconds)" },
+  { value: "cron", label: "Cron (5-field UTC)" },
+];
 
 interface ScheduleItem {
   id: string;
@@ -45,6 +58,7 @@ export function SchedulesPanel({
   const [delayS, setDelayS] = useState("60");
   const [cronExpr, setCronExpr] = useState("*/15 * * * *");
   const [kind, setKind] = useState<"workflow" | "script">(draft?.kind ?? "script");
+  const [startEnabled, setStartEnabled] = useState(true);
   const [workflowId, setWorkflowId] = useState(draft?.workflow?.id ?? "tpl-circuit-observatory");
   const [scriptSource, setScriptSource] = useState(draft?.scriptSource ?? "let t = @tokenize(text: \"Hello, world.\", bos: true)\nemit(len(t.ids))");
 
@@ -79,7 +93,7 @@ export function SchedulesPanel({
             ? { kind: "workflow", graph: draft.workflow }
             : { kind: "workflow", id: workflowId }
           : { kind: "script", source: scriptSource };
-      const args: Record<string, unknown> = { name: name.trim() || "Lab Timer", target, enabled: true };
+      const args: Record<string, unknown> = { name: name.trim() || "Lab Timer", target, enabled: startEnabled };
       if (triggerMode === "every_s") args.every_s = Math.max(5, Number(everyS) || 60);
       else if (triggerMode === "delay_s") args.delay_s = Math.max(1, Number(delayS) || 30);
       else args.cron = cronExpr.trim();
@@ -130,21 +144,26 @@ export function SchedulesPanel({
             <span>Name</span>
             <input className="plat-input" value={name} onChange={(e) => setName(e.target.value)} />
           </label>
-          <label className="login-field">
-            <span>Target Type</span>
-            <select className="plat-select" value={kind} onChange={(e) => setKind(e.target.value as "workflow" | "script")}>
-              <option value="workflow">Visual DAG Workflow</option>
-              <option value="script">TachibanaScript</option>
-            </select>
-          </label>
-          <label className="login-field">
-            <span>Trigger</span>
-            <select className="plat-select" value={triggerMode} onChange={(e) => setTriggerMode(e.target.value as "every_s" | "delay_s" | "cron")}>
-              <option value="every_s">Interval (seconds)</option>
-              <option value="delay_s">One-shot Timer (seconds)</option>
-              <option value="cron">Cron (5-field UTC)</option>
-            </select>
-          </label>
+          <div className="login-field">
+            <label htmlFor="sched-target-kind">Target Type</label>
+            <UiRadixSelect
+              id="sched-target-kind"
+              ariaLabel="Target Type"
+              value={kind}
+              onValueChange={(v) => setKind(v as "workflow" | "script")}
+              options={TARGET_KIND_OPTIONS}
+            />
+          </div>
+          <div className="login-field">
+            <label htmlFor="sched-trigger-mode">Trigger</label>
+            <UiRadixSelect
+              id="sched-trigger-mode"
+              ariaLabel="Trigger"
+              value={triggerMode}
+              onValueChange={(v) => setTriggerMode(v as "every_s" | "delay_s" | "cron")}
+              options={TRIGGER_MODE_OPTIONS}
+            />
+          </div>
           {triggerMode === "every_s" && (
             <label className="login-field">
               <span>Every (s, min 5)</span>
@@ -163,6 +182,12 @@ export function SchedulesPanel({
               <input className="plat-input" value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} />
             </label>
           )}
+          <UiSwitch
+            checked={startEnabled}
+            onCheckedChange={setStartEnabled}
+            label="Enabled"
+            className="plat-check"
+          />
           <button type="button" className="plat-btn primary" onClick={() => void createSchedule()}>
             Create Schedule
           </button>
@@ -213,9 +238,14 @@ export function SchedulesPanel({
                 <td>
                   <div className="plat-actions">
                     <button type="button" className="plat-btn" onClick={() => void act(s.id, "run_now")}>Run Now</button>
-                    <button type="button" className="plat-btn" onClick={() => void act(s.id, s.enabled ? "disable" : "enable")}>
-                      {s.enabled ? "Pause" : "Resume"}
-                    </button>
+                    <span className="plat-switch-cell">
+                      <UiSwitch
+                        checked={s.enabled}
+                        onCheckedChange={(next) => void act(s.id, next ? "enable" : "disable")}
+                        label={s.enabled ? "On" : "Paused"}
+                        ariaLabel={`${s.enabled ? "Pause" : "Resume"} ${s.name}`}
+                      />
+                    </span>
                     <button type="button" className="plat-btn danger" onClick={() => void act(s.id, "delete")}>Delete</button>
                   </div>
                 </td>

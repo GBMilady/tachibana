@@ -44,6 +44,8 @@ export interface ChaseTrack {
 
 export interface BuiltScene {
   root: THREE.Group;
+  /** Optional scene-local 3D labels group whose `.visible` toggles live without geometry rebuild. */
+  labelsGroup?: THREE.Group;
   animatedMaterials: THREE.ShaderMaterial[];
   /** Raycastable objects; InstancedMesh entries provide per-instance `PickMeta[]`. */
   pickables: THREE.Object3D[];
@@ -172,6 +174,189 @@ export function mapCoord(pt: [number, number, number], bounds: { center: [number
     z = Math.max(-clampRadius, Math.min(clampRadius, z));
   }
   return new THREE.Vector3(x, y + yOffset, z);
+}
+
+/** Shared geometry constants for Holo Lattice horizontal slabs so 3D labels lock cleanly onto planes. */
+export const LATTICE_LAYOUT = {
+  paneSize: 6.8,
+  halfPane: 3.4,
+  zGap: 2.85,
+} as const;
+
+/** Shared geometry constants for Cathedral layer decks so 3D labels align cleanly along the tower. */
+export const CATHEDRAL_LAYOUT = {
+  floorGap: 1.45,
+  baseY: 0.65,
+  embedRadius: 2.1,
+  deckRadius: 2.85,
+} as const;
+
+export function latticeDepthZ(depthIndex: number, nDepths: number): number {
+  const zTotal = Math.max(1, nDepths - 1) * LATTICE_LAYOUT.zGap;
+  return zTotal * 0.5 - depthIndex * LATTICE_LAYOUT.zGap;
+}
+
+export function cathedralDepthY(depthIndex: number): number {
+  return CATHEDRAL_LAYOUT.baseY + depthIndex * CATHEDRAL_LAYOUT.floorGap;
+}
+
+export function computeLatticeBounds(
+  report: FlowReport | null,
+  compareReport?: FlowReport | null,
+): { center: [number, number, number]; inv: number } {
+  const allCoords: [number, number, number][] = [];
+  if (report) {
+    for (const st of report.steps) {
+      for (const pt of st.trajectory) allCoords.push(pt);
+      if (st.base_trajectory) for (const pt of st.base_trajectory) allCoords.push(pt);
+    }
+  }
+  if (compareReport) {
+    for (const st of compareReport.steps) {
+      for (const pt of st.trajectory) allCoords.push(pt);
+    }
+  }
+  return normalizeBounds(allCoords, 2.55, true);
+}
+
+export function mapLatticePoint(
+  pt: [number, number, number],
+  depthIndex: number,
+  nDepths: number,
+  bounds: { center: [number, number, number]; inv: number },
+): THREE.Vector3 {
+  const halfPane = LATTICE_LAYOUT.halfPane;
+  const x = Math.max(-halfPane + 0.45, Math.min(halfPane - 0.45, (pt[0] - bounds.center[0]) * bounds.inv));
+  const y = Math.max(-halfPane + 0.45, Math.min(halfPane - 0.45, (pt[1] - bounds.center[1]) * bounds.inv));
+  const zSub = Math.max(-0.35, Math.min(0.35, (pt[2] - bounds.center[2]) * bounds.inv * 0.14));
+  return new THREE.Vector3(x, y, latticeDepthZ(depthIndex, nDepths) + zSub);
+}
+
+export function cleanTokenPiece(piece: string): string {
+  return piece.replace(/\r?\n/g, "↵").replace(/\t/g, "⇥");
+}
+
+export function shortDepthTag(depthName: string, depthIndex: number, nDepths: number): string {
+  if (depthName === "embed" || depthIndex === 0) return "embed";
+  if (depthName === "final_norm" || depthName === "final" || depthIndex === nDepths - 1) return "final";
+  if (depthName.startsWith("resid_post.")) return `L${depthName.slice("resid_post.".length)}`;
+  return depthName;
+}
+
+export interface ObservatoryLayerAnchor {
+  depthIndex: number;
+  tag: string;
+  subtext: string;
+  pos: THREE.Vector3;
+  focused: boolean;
+}
+
+export interface ObservatoryCometCallout {
+  text: string;
+  subtext: string;
+  pos: THREE.Vector3;
+  offsetY: number;
+}
+
+export interface ObservatoryAnchorSet {
+  layers: ObservatoryLayerAnchor[];
+  cometCallout: ObservatoryCometCallout | null;
+}
+
+/**
+ * Compute exact 3D label anchors for `lattice` and `cathedral` modes using the shared
+ * slab and comet geometry formulas so 3D callout sprites lock directly onto the slabs
+ * and the active residual comet head.
+ */
+export function computeObservatoryAnchors(
+  report: FlowReport | null,
+  stepIdx: number,
+  mode: ExploreMode,
+  depthIndex = -1,
+  compareReport?: FlowReport | null,
+): ObservatoryAnchorSet {
+  if (!report || (mode !== "lattice" && mode !== "cathedral")) {
+    return { layers: [], cometCallout: null };
+  }
+  const nLayers = report.arch.n_layers;
+  const nDepths = mode === "lattice" ? report.depths.length : Math.max(report.depths.length, nLayers + 2);
+  const clampedStep = Math.max(0, Math.min(stepIdx, Math.max(0, report.steps.length - 1)));
+  const curStep = report.steps[clampedStep] ?? null;
+
+  const layers: ObservatoryLayerAnchor[] = [];
+
+  if (mode === "lattice") {
+    for (let d = 0; d < nDepths; d++) {
+      const depthName = report.depths[d] ?? (d === 0 ? "embed" : d === nDepths - 1 ? "final_norm" : `resid_post.${d - 1}`);
+      const tag = shortDepthTag(depthName, d, nDepths);
+      const lensTop = curStep?.depth_lens[d]?.[0];
+      const norm = curStep?.depth_norms[d];
+      const subtext = lensTop
+        ? `"${cleanTokenPiece(lensTop.piece)}" ${(lensTop.prob * 100).toFixed(0)}%`
+        : norm !== undefined
+          ? `‖h‖ ${norm.toFixed(2)}`
+          : "";
+      layers.push({
+        depthIndex: d,
+        tag,
+        subtext,
+        pos: new THREE.Vector3(0, LATTICE_LAYOUT.halfPane + 0.56, latticeDepthZ(d, nDepths)),
+        focused: depthIndex === d,
+      });
+    }
+
+    let cometCallout: ObservatoryCometCallout | null = null;
+    if (curStep && nDepths > 0) {
+      const bounds = computeLatticeBounds(report, compareReport);
+      const lastD = Math.max(0, nDepths - 1);
+      const lastPt: [number, number, number] = curStep.trajectory[lastD] ?? [0, 0, 0];
+      const head = mapLatticePoint(lastPt, lastD, nDepths, bounds);
+      const offsetY = 0.62;
+      const top1 = curStep.top_logits[0];
+      cometCallout = {
+        text: `t${curStep.step} "${cleanTokenPiece(curStep.piece)}"`,
+        subtext: top1 ? `→ "${cleanTokenPiece(top1.piece)}" ${(top1.prob * 100).toFixed(0)}%` : `H ${curStep.entropy.toFixed(2)}`,
+        pos: new THREE.Vector3(head.x, head.y + offsetY, head.z),
+        offsetY,
+      };
+    }
+    return { layers, cometCallout };
+  }
+
+  // Cathedral vertical tower layout
+  for (let d = 0; d < nDepths; d++) {
+    const depthName = report.depths[d] ?? (d === 0 ? "embed" : d === nDepths - 1 ? "final_norm" : `resid_post.${d - 1}`);
+    const tag = shortDepthTag(depthName, d, nDepths);
+    const lensTop = curStep?.depth_lens[d]?.[0];
+    const norm = curStep?.depth_norms[d];
+    const subtext = lensTop
+      ? `"${cleanTokenPiece(lensTop.piece)}" ${(lensTop.prob * 100).toFixed(0)}%`
+      : norm !== undefined
+        ? `‖h‖ ${norm.toFixed(2)}`
+        : "";
+    layers.push({
+      depthIndex: d,
+      tag,
+      subtext,
+      pos: new THREE.Vector3(-CATHEDRAL_LAYOUT.deckRadius - 1.48, cathedralDepthY(d) + 0.14, 0),
+      focused: depthIndex === d,
+    });
+  }
+
+  let cometCallout: ObservatoryCometCallout | null = null;
+  if (curStep) {
+    const topY = cathedralDepthY(nLayers + 1);
+    const top1 = curStep.top_logits[0];
+    const pillarH = top1 ? 0.22 + top1.prob * 2.4 : 0.4;
+    const offsetY = 1.08;
+    cometCallout = {
+      text: `t${curStep.step} "${cleanTokenPiece(curStep.piece)}"`,
+      subtext: top1 ? `→ "${cleanTokenPiece(top1.piece)}" ${(top1.prob * 100).toFixed(0)}%` : `H ${curStep.entropy.toFixed(2)}`,
+      pos: new THREE.Vector3(0, topY + pillarH + offsetY, 0),
+      offsetY,
+    };
+  }
+  return { layers, cometCallout };
 }
 
 /** Build a glowing holographic horizontal preview lattice before the first trace has run. */

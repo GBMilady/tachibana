@@ -401,6 +401,7 @@
 .x3d-hud-meta {
   position: absolute;
   left: var(--s2);
+  right: 96px;
   bottom: var(--s2);
   display: flex;
   flex-wrap: wrap;
@@ -674,17 +675,161 @@
   color: var(--busy);
 }
 
-.x3d-bloom-ctl {
+.x3d-labels-btn[aria-pressed="true"] {
+  background: var(--sel);
+  color: var(--focus);
+}
+
+.x3d-bloom-pill {
   display: inline-flex;
   align-items: center;
-  gap: var(--s1);
-  padding: 0 var(--s1);
+  gap: 2px;
+  padding: 0 2px 0 var(--s1);
+  border-left: 1px solid var(--rule);
+  margin-left: 2px;
   font-size: var(--t-key);
 }
 
-.x3d-bloom-ctl input[type="range"] {
-  width: 58px;
-  accent-color: var(--accent);
+.x3d-bloom-lbl {
+  margin-right: 2px;
+  font-size: var(--t-key);
+}
+
+.x3d-bloom-opt {
+  padding: 0 5px;
+  min-width: 0;
+}
+
+.x3d-bloom-opt[aria-pressed="true"] {
+  background: var(--sel);
+  color: var(--busy);
+}
+
+/* ------------------------------------------------ Interactive 3D Axis Orientation Gizmo */
+
+.x3d-gizmo {
+  position: absolute;
+  right: var(--s2);
+  bottom: var(--s2);
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--raised) 76%, transparent);
+  border: 1px solid color-mix(in srgb, var(--rule) 85%, transparent);
+  pointer-events: auto;
+  user-select: none;
+  z-index: 4;
+}
+
+.x3d-gizmo-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.x3d-gizmo-ring {
+  fill: none;
+  stroke: color-mix(in srgb, var(--rule) 65%, transparent);
+  stroke-width: 1;
+}
+
+.x3d-gizmo-stem {
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+
+.x3d-gizmo-stem.x3d-axis-x {
+  stroke: var(--error);
+}
+
+.x3d-gizmo-stem.x3d-axis-y {
+  stroke: var(--good);
+}
+
+.x3d-gizmo-stem.x3d-axis-z {
+  stroke: var(--accent);
+}
+
+.x3d-gizmo-neg {
+  opacity: 0.42;
+}
+
+.x3d-gizmo-neg.x3d-axis-x {
+  fill: var(--error);
+}
+
+.x3d-gizmo-neg.x3d-axis-y {
+  fill: var(--good);
+}
+
+.x3d-gizmo-neg.x3d-axis-z {
+  fill: var(--accent);
+}
+
+.x3d-gizmo-origin {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--text) 65%, var(--surface));
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+  z-index: 10;
+}
+
+.x3d-gizmo-origin:hover {
+  border-color: var(--focus);
+  background: var(--focus);
+}
+
+.x3d-gizmo-axis {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--rule);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  color: var(--surface);
+  cursor: pointer;
+  transform: translate(-50%, -50%) translate(var(--ax-x, 0px), var(--ax-y, 0px)) scale(var(--ax-s, 1));
+  opacity: var(--ax-o, 1);
+  z-index: var(--ax-z, 12);
+  transition: border-color 120ms ease;
+}
+
+.x3d-gizmo-axis.x3d-axis-x {
+  background: var(--error);
+  border-color: color-mix(in srgb, var(--error) 85%, var(--text));
+}
+
+.x3d-gizmo-axis.x3d-axis-y {
+  background: var(--good);
+  border-color: color-mix(in srgb, var(--good) 85%, var(--text));
+}
+
+.x3d-gizmo-axis.x3d-axis-z {
+  background: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 85%, var(--text));
+}
+
+.x3d-gizmo-axis:hover,
+.x3d-gizmo-axis:focus-visible {
+  border-color: var(--text);
+  outline: 1px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .x3d-gold-pill {

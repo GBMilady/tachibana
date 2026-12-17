@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { call } from "../bus/client";
 import type * as Client from "../bus/client";
@@ -6,7 +7,9 @@ import { OP } from "../gen/ids";
 import { models } from "../store/models";
 import { computeCompare } from "./compare";
 import Explorer from "./Explorer";
+import { buildObservatoryLabels, createLabelSprite, disposeLabelsGroup } from "./labels3d";
 import { readPalette } from "./palette";
+import { computeObservatoryAnchors } from "./scenes/shared";
 import {
   addNeuronEdit,
   addNeuronEdits,
@@ -215,6 +218,10 @@ beforeEach(() => {
     mode: "lattice",
     speed: 0.2,
     followCam: false,
+    showLabels: true,
+    bloomStrength: 0.65,
+    cameraPreset: "iso",
+    cameraSignal: 0,
     compareA: null,
     compareB: null,
     playing: false,
@@ -383,5 +390,141 @@ describe("3D Observatory", () => {
     expect(screen.getByText("Divergence Summary")).toBeTruthy();
     expect(screen.getByText("Layer Residual Drift & Router")).toBeTruthy();
     expect(screen.getByText(/Top Neuron Shifts/)).toBeTruthy();
+  });
+
+  it("handles labels3d safely in jsdom when 2D canvas context is unavailable and builds hi-DPI sprites when available", () => {
+    const palette = readPalette();
+
+    // jsdom has no native 2D canvas backend -> must guard cleanly with zero errors
+    const getCtxSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    try {
+      expect(createLabelSprite("L0", "Wired 45%", palette)).toBeNull();
+      const emptyLattice = buildObservatoryLabels(SAMPLE_REPORT, 0, "lattice", palette);
+      expect(emptyLattice).toBeInstanceOf(THREE.Group);
+      expect(emptyLattice.children).toHaveLength(0);
+
+      const emptyCathedral = buildObservatoryLabels(SAMPLE_REPORT, 1, "cathedral", palette);
+      expect(emptyCathedral).toBeInstanceOf(THREE.Group);
+      expect(emptyCathedral.children).toHaveLength(0);
+
+      const emptyNull = buildObservatoryLabels(null, 0, "lattice", palette);
+      expect(emptyNull.children).toHaveLength(0);
+    } finally {
+      getCtxSpy.mockRestore();
+    }
+
+    // Verify exact shared anchor alignment for lattice & cathedral
+    const latticeAnchors = computeObservatoryAnchors(SAMPLE_REPORT, 0, "lattice");
+    expect(latticeAnchors.layers.map((l) => l.tag)).toEqual(["embed", "L0", "L1", "final"]);
+    expect(latticeAnchors.cometCallout?.text).toContain("The");
+    expect(latticeAnchors.cometCallout?.subtext).toContain("Wired");
+
+    const cathedralAnchors = computeObservatoryAnchors(SAMPLE_REPORT, 1, "cathedral");
+    expect(cathedralAnchors.layers.map((l) => l.tag)).toEqual(["embed", "L0", "L1", "final"]);
+    expect(cathedralAnchors.cometCallout?.text).toContain("wired");
+
+    // Verify hi-DPI sprite generation + disposal tracking when a 2D context is available
+    const mockGrad = { addColorStop: vi.fn() };
+    const mockCtx = {
+      font: "",
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      textAlign: "center",
+      textBaseline: "middle",
+      measureText: vi.fn(() => ({ width: 54 })),
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      createLinearGradient: vi.fn(() => mockGrad),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      closePath: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      clip: vi.fn(),
+      fillRect: vi.fn(),
+      fillText: vi.fn(),
+    } as unknown as CanvasRenderingContext2D;
+
+    const mockSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(mockCtx);
+    try {
+      const group = buildObservatoryLabels(SAMPLE_REPORT, 0, "lattice", palette, { anisotropy: 4 });
+      // 4 layer plane tags (embed, L0, L1, final) + 1 comet head callout
+      expect(group.children).toHaveLength(5);
+      const first = group.children[0] as THREE.Sprite;
+      expect(first).toBeInstanceOf(THREE.Sprite);
+      expect(first.renderOrder).toBe(10);
+      expect(first.material.depthTest).toBe(false);
+      expect(first.material.map?.colorSpace).toBe(THREE.SRGBColorSpace);
+      expect(first.material.map?.anisotropy).toBe(4);
+
+      const texDispose = vi.spyOn(first.material.map!, "dispose");
+      const matDispose = vi.spyOn(first.material, "dispose");
+      disposeLabelsGroup(group);
+      expect(texDispose).toHaveBeenCalledTimes(1);
+      expect(matDispose).toHaveBeenCalledTimes(1);
+      expect(group.children).toHaveLength(0);
+    } finally {
+      mockSpy.mockRestore();
+    }
+  });
+
+  it("toggles 3D Labels and Bloom intensity pills live from the Viewport3D HUD", () => {
+    render(<Explorer />);
+
+    const labelsBtn = screen.getByRole("button", { name: "Labels" });
+    expect(labelsBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(explore.get().showLabels).toBe(true);
+
+    fireEvent.click(labelsBtn);
+    expect(explore.get().showLabels).toBe(false);
+    expect(labelsBtn.getAttribute("aria-pressed")).toBe("false");
+
+    // Keyboard shortcut L also toggles Labels back on
+    fireEvent.keyDown(window, { key: "l" });
+    expect(explore.get().showLabels).toBe(true);
+
+    // Bloom Off / Low / High intensity pills
+    const offBtn = screen.getByRole("button", { name: "Off" });
+    const lowBtn = screen.getByRole("button", { name: "Low" });
+    const highBtn = screen.getByRole("button", { name: "High" });
+    expect(lowBtn.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(offBtn);
+    expect(explore.get().bloomStrength).toBe(0);
+    expect(offBtn.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(highBtn);
+    expect(explore.get().bloomStrength).toBeGreaterThan(0.9);
+    expect(highBtn.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(lowBtn);
+    expect(explore.get().bloomStrength).toBeGreaterThan(0);
+    expect(explore.get().bloomStrength).toBeLessThan(0.8);
+  });
+
+  it("triggers smooth camera presets when clicking X, Y, Z, and Origin on the 3D Axis Orientation Gizmo", () => {
+    render(<Explorer />);
+
+    const sig0 = explore.get().cameraSignal;
+    fireEvent.click(screen.getByRole("button", { name: /Side view \(X axis\)/i }));
+    expect(explore.get().cameraPreset).toBe("side");
+    expect(explore.get().cameraSignal).toBe(sig0 + 1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Top view \(Y axis\)/i }));
+    expect(explore.get().cameraPreset).toBe("top");
+    expect(explore.get().cameraSignal).toBe(sig0 + 2);
+
+    fireEvent.click(screen.getByRole("button", { name: /Front view \(Z axis\)/i }));
+    expect(explore.get().cameraPreset).toBe("front");
+    expect(explore.get().cameraSignal).toBe(sig0 + 3);
+
+    fireEvent.click(screen.getByRole("button", { name: /Reset camera to Isometric view/i }));
+    expect(explore.get().cameraPreset).toBe("iso");
+    expect(explore.get().cameraSignal).toBe(sig0 + 4);
   });
 });

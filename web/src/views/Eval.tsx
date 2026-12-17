@@ -10,7 +10,8 @@ import { isControl } from "../actions/focus";
 import { call } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { HorizontalBarChart } from "../components/ui/MetricChart";
-import { UiButton } from "../components/ui/primitives";
+import { UiButton, UiPopover, UiRadixSelect, UiSlider, UiSwitch } from "../components/ui/primitives";
+import type { UiSelectOption } from "../components/ui/primitives";
 import { useLayoutStore } from "../store/layout";
 import { Meter } from "../controls/Meter";
 import { Pane } from "../controls/Pane";
@@ -494,6 +495,12 @@ function table(d: Describe, m: EvalMirror, sort: Sort | null): { columns: TableC
   return { columns, rows };
 }
 
+const EVAL_VARIANT_OPTIONS: readonly UiSelectOption[] = [
+  { value: "all", label: "All precisions" },
+  { value: "quant", label: "N64-QAT only" },
+  { value: "fp32", label: "FP32 only" },
+];
+
 export function Eval() {
   const d = useStore(tables);
   const get = useStore(settings);
@@ -502,6 +509,8 @@ export function Eval() {
   const layoutMode = useLayoutStore((s) => s.mode);
   const [filterText, setFilterText] = useState("");
   const [variantKind, setVariantKind] = useState<"all" | "quant" | "fp32">("all");
+  const [showChart, setShowChart] = useState(true);
+  const [chartLimit, setChartLimit] = useState(16);
   useStore(models, (s) => s.list);
   // (a page that opens on this view never "enters" it)
   useEffect(enter, []);
@@ -556,27 +565,61 @@ export function Eval() {
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
             />
-            <div className="studio-quick-group" role="group" aria-label="Variant filter">
-              <UiButton size="sm" active={variantKind === "all"} onClick={() => setVariantKind("all")}>All</UiButton>
-              <UiButton size="sm" active={variantKind === "quant"} onClick={() => setVariantKind("quant")}>Quant</UiButton>
-              <UiButton size="sm" active={variantKind === "fp32"} onClick={() => setVariantKind("fp32")}>FP32</UiButton>
-            </div>
+            <UiRadixSelect
+              size="sm"
+              ariaLabel="Precision filter"
+              value={variantKind}
+              onValueChange={(v) => setVariantKind(v as "all" | "quant" | "fp32")}
+              options={EVAL_VARIANT_OPTIONS}
+            />
+            <UiSwitch
+              checked={showChart}
+              onCheckedChange={setShowChart}
+              label="Chart"
+            />
             <span className="spacer" />
             <span className="studio-quick-lbl mono">
               {list.length}/{allOrdered.length} rows
             </span>
+            <UiPopover
+              ariaLabel="Eval display options"
+              trigger={<UiButton size="sm">Display</UiButton>}
+            >
+              <div className="rx-popover-row">
+                <span>Comparison chart</span>
+                <UiSwitch checked={showChart} onCheckedChange={setShowChart} ariaLabel="Toggle comparison chart" />
+              </div>
+              <div className="rx-popover-col">
+                <div className="rx-popover-row">
+                  <span>Chart max rows</span>
+                  <span className="mono muted">{chartLimit}</span>
+                </div>
+                <UiSlider
+                  ariaLabel="Chart max rows"
+                  min={4}
+                  max={24}
+                  step={1}
+                  value={[chartLimit]}
+                  onValueChange={(vals) => setChartLimit(vals[0] ?? 16)}
+                />
+              </div>
+              <div className="rx-popover-row">
+                <UiButton size="sm" onClick={copyCsv}>Copy CSV</UiButton>
+                <UiButton size="sm" onClick={() => window.print()}>Print report</UiButton>
+              </div>
+            </UiPopover>
             <UiButton size="sm" onClick={copyCsv}>Copy CSV</UiButton>
           </div>
         ) : null}
         <div className="scroll">
           <Table label="Eval results" columns={columns} rows={rows} selected={current ? String(current.index) : ""} onSelect={(key) => select(Number(key))} onOpen={(key) => (select(Number(key)), modelActions())} sort={sort ? { key: sort.column, descending: sort.descending } : undefined} onSort={sortBy} />
-          {list.length > 1 ? (
+          {showChart && list.length > 1 ? (
             <div className="eval-chart-wrap">
               <HorizontalBarChart
                 title="Cross-Entropy Comparison"
                 lowerIsBetter
                 formatValue={(v) => v.toFixed(3)}
-                items={list.slice(0, 16).map(({ row, index }) => ({
+                items={list.slice(0, chartLimit).map(({ row, index }) => ({
                   id: `${index}-${row.model_id}-${row.variant}`,
                   label: `${row.model_id} · ${row.variant}`,
                   value: row.ce,

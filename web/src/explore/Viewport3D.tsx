@@ -1,10 +1,10 @@
 // Interactive Three.js WebGL2 viewport for the 3D Observatory:
-// - HDR Post-Processing Bloom Pipeline (`EffectComposer` + `RenderPass` + `UnrealBloomPass` + `OutputPass`)
+// - HDR Post-Processing Pipeline (`EffectComposer` -> `RenderPass` -> `UnrealBloomPass` -> `OutputPass` -> `ShaderPass(FXAAShader)`)
+// - Hi-DPI 2D-canvas 3D callout labels (`buildObservatoryLabels`) with live `.visible` toggle
+// - Smooth 360ms `easeOutCubic` camera flight interpolation (cancels cleanly on OrbitControls drag)
+// - Interactive bottom-right 3D Axis Orientation Gizmo synced to `camera.quaternion`
 // - Cinematic 3rd-Person Follow Camera (`followCam`) gliding behind the golden residual comet head
-//   through the horizontal sky-blue holographic glass grids
-// - Smooth 60fps neuron-by-neuron front-to-back traversal (`traverseT`)
-// - Damped OrbitControls + smooth camera fly-to presets + raycast hover HUD + click-to-edit surgery
-// - Clean WebGL fallback when WebGL is unavailable (e.g., jsdom tests)
+// - Clean WebGL fallback & `webglcontextlost` / `webglcontextrestored` recovery
 
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
@@ -12,15 +12,18 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { FXAAShader } from "three/examples/jsm/shaders/FXAAShader.js";
 import { TextButton } from "../controls/TextButton";
 import { vars } from "../controls/vars";
 import { useStore } from "../store/store";
+import { buildObservatoryLabels, disposeLabelsGroup } from "./labels3d";
 import { readPalette, watchTheme } from "./palette";
 import type { ScenePalette } from "./palette";
+import { useCustomObservatoryScenes } from "./sceneRegistry";
 import { buildObservatoryScene, cameraForPreset } from "./scenes";
 import type { BuiltScene, PickMeta } from "./scenes";
-import { useCustomObservatoryScenes } from "./sceneRegistry";
 import { explore, patchExplore, queryTokenNeighbors, resolveCompareRef, triggerCameraPreset } from "./store";
 import type { CameraPreset, ExploreMode } from "./types";
 
@@ -40,6 +43,44 @@ const PRESETS: { id: CameraPreset; label: string }[] = [
   { id: "side", label: "Side" },
 ];
 
+export const BLOOM_LEVELS = [
+  { id: "off", label: "Off", strength: 0 },
+  { id: "low", label: "Low", strength: 0.55 },
+  { id: "high", label: "High", strength: 1.05 },
+] as const;
+
+type BloomTier = (typeof BLOOM_LEVELS)[number]["id"];
+
+function bloomTierOf(strength: number): BloomTier {
+  if (strength <= 0.01) return "off";
+  if (strength <= 0.78) return "low";
+  return "high";
+}
+
+const CAMERA_FLIGHT_MS = 360;
+const GIZMO_RADIUS = 24;
+
+interface CameraFlight {
+  startPos: THREE.Vector3;
+  startTarget: THREE.Vector3;
+  endPos: THREE.Vector3;
+  endTarget: THREE.Vector3;
+  startTimeMs: number;
+  durationMs: number;
+}
+
+interface GizmoAxisRefs {
+  lineX: SVGLineElement | null;
+  lineY: SVGLineElement | null;
+  lineZ: SVGLineElement | null;
+  negX: SVGCircleElement | null;
+  negY: SVGCircleElement | null;
+  negZ: SVGCircleElement | null;
+  btnX: HTMLButtonElement | null;
+  btnY: HTMLButtonElement | null;
+  btnZ: HTMLButtonElement | null;
+}
+
 function createWebGL(canvas: HTMLCanvasElement): THREE.WebGLRenderer | null {
   try {
     return new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "high-performance" });
@@ -48,12 +89,48 @@ function createWebGL(canvas: HTMLCanvasElement): THREE.WebGLRenderer | null {
   }
 }
 
+function startCameraFlight(
+  st: { camera: THREE.PerspectiveCamera; controls: OrbitControls; flyTo: CameraFlight | null },
+  endPos: THREE.Vector3,
+  endTarget: THREE.Vector3,
+  durationMs = CAMERA_FLIGHT_MS,
+): void {
+  st.flyTo = {
+    startPos: st.camera.position.clone(),
+    startTarget: st.controls.target.clone(),
+    endPos: endPos.clone(),
+    endTarget: endTarget.clone(),
+    startTimeMs: performance.now(),
+    durationMs,
+  };
+}
+
+function findCometCallout(group: THREE.Group): THREE.Sprite | null {
+  for (const child of group.children) {
+    if (child instanceof THREE.Sprite && child.userData.role === "comet-callout") {
+      return child;
+    }
+  }
+  return null;
+}
+
 export function Viewport3D() {
   const s = useStore(explore);
   const customScenes = useCustomObservatoryScenes();
   const allModes = [...MODES, ...customScenes.map((cs) => ({ id: cs.id as ExploreMode, key: cs.key, label: cs.label }))];
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const gizmoRefs = useRef<GizmoAxisRefs>({
+    lineX: null,
+    lineY: null,
+    lineZ: null,
+    negX: null,
+    negY: null,
+    negZ: null,
+    btnX: null,
+    btnY: null,
+    btnZ: null,
+  });
   const [noWebGL, setNoWebGL] = useState(false);
   const [contextLost, setContextLost] = useState(false);
   const [webglEpoch, setWebglEpoch] = useState(0);
@@ -63,6 +140,7 @@ export function Viewport3D() {
     renderer: THREE.WebGLRenderer;
     composer: EffectComposer;
     bloomPass: UnrealBloomPass;
+    fxaaPass: ShaderPass;
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     controls: OrbitControls;
@@ -70,8 +148,10 @@ export function Viewport3D() {
     rimLight: THREE.DirectionalLight;
     hemi: THREE.HemisphereLight;
     built: BuiltScene | null;
+    labelsGroup: THREE.Group | null;
+    cometCalloutSprite: THREE.Sprite | null;
     palette: ScenePalette;
-    flyTo: { pos: THREE.Vector3; target: THREE.Vector3; t: number } | null;
+    flyTo: CameraFlight | null;
     lastFocus: THREE.Vector3 | undefined;
     lastMode: ExploreMode | null;
     /** Smooth 60fps front-to-back traversal cursor (synced with store.traverseT). */
@@ -86,14 +166,23 @@ export function Viewport3D() {
     }
   }, [s.traverseT, s.step]);
 
-  // Update bloom strength smoothly without recreating composer
+  // Update bloom strength & enable flag live without recreating composer
   useEffect(() => {
-    if (threeRef.current) {
-      threeRef.current.bloomPass.strength = s.bloomStrength;
-    }
+    const st = threeRef.current;
+    if (!st) return;
+    st.bloomPass.strength = s.bloomStrength;
+    st.bloomPass.enabled = s.bloomStrength > 0.001;
   }, [s.bloomStrength]);
 
-  // 1. Mount renderer, HDR UnrealBloomPass composer, camera, lights, OrbitControls, ResizeObserver, RAF loop
+  // Toggle 3D labels visibility live with zero geometry rebuild
+  useEffect(() => {
+    const st = threeRef.current;
+    if (!st) return;
+    if (st.labelsGroup) st.labelsGroup.visible = s.showLabels;
+    if (st.built?.labelsGroup) st.built.labelsGroup.visible = s.showLabels;
+  }, [s.showLabels]);
+
+  // 1. Mount renderer, HDR Bloom + OutputPass + FXAA composer, camera, lights, OrbitControls, ResizeObserver, RAF loop
   useEffect(() => {
     const host = hostRef.current;
     const canvas = canvasRef.current;
@@ -126,16 +215,23 @@ export function Viewport3D() {
     composer.setPixelRatio(dpr);
     composer.setSize(w, h);
     const renderPass = new RenderPass(scene, camera);
+    const initialBloom = explore.get().bloomStrength;
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(w, h),
-      explore.get().bloomStrength,
+      initialBloom,
       0.42,
       0.78,
     );
+    bloomPass.enabled = initialBloom > 0.001;
     const outputPass = new OutputPass();
+    const fxaaPass = new ShaderPass(FXAAShader);
+    const fxaaResUniform = fxaaPass.uniforms["resolution"] as { value: THREE.Vector2 } | undefined;
+    fxaaResUniform?.value.set(1 / (w * dpr), 1 / (h * dpr));
+
     composer.addPass(renderPass);
     composer.addPass(bloomPass);
     composer.addPass(outputPass);
+    composer.addPass(fxaaPass);
 
     const controls = new OrbitControls(camera, canvas);
     controls.enableDamping = true;
@@ -157,6 +253,7 @@ export function Viewport3D() {
       renderer,
       composer,
       bloomPass,
+      fxaaPass,
       scene,
       camera,
       controls,
@@ -164,14 +261,21 @@ export function Viewport3D() {
       rimLight,
       hemi,
       built: null as BuiltScene | null,
+      labelsGroup: null as THREE.Group | null,
+      cometCalloutSprite: null as THREE.Sprite | null,
       palette,
-      flyTo: null as { pos: THREE.Vector3; target: THREE.Vector3; t: number } | null,
+      flyTo: null as CameraFlight | null,
       lastFocus: undefined as THREE.Vector3 | undefined,
       lastMode: null as ExploreMode | null,
       liveT: explore.get().traverseT,
       lastSyncAt: 0,
     };
     threeRef.current = state;
+
+    const onControlStart = () => {
+      state.flyTo = null;
+    };
+    controls.addEventListener("start", onControlStart);
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
@@ -188,11 +292,15 @@ export function Viewport3D() {
       const r = host.getBoundingClientRect();
       const rw = Math.max(1, Math.floor(r.width));
       const rh = Math.max(1, Math.floor(r.height));
+      const curDpr = Math.min(window.devicePixelRatio || 1, 2);
       camera.aspect = rw / rh;
       camera.updateProjectionMatrix();
+      renderer.setPixelRatio(curDpr);
       renderer.setSize(rw, rh, false);
+      composer.setPixelRatio(curDpr);
       composer.setSize(rw, rh);
       bloomPass.resolution.set(rw, rh);
+      fxaaResUniform?.value.set(1 / (rw * curDpr), 1 / (rh * curDpr));
     };
     const ro = new ResizeObserver(onResize);
     ro.observe(host);
@@ -306,12 +414,20 @@ export function Viewport3D() {
         state.built.dispose();
         state.built = null;
       }
+      if (state.labelsGroup) {
+        scene.remove(state.labelsGroup);
+        disposeLabelsGroup(state.labelsGroup);
+        state.labelsGroup = null;
+        state.cometCalloutSprite = null;
+      }
       const cmpA = resolveCompareRef(cur, cur.compareA);
       const cmpB = resolveCompareRef(cur, cur.compareB);
+      const primary = cmpA?.report ?? cur.report;
+      const compareRep = cmpB?.report ?? null;
       const next = buildObservatoryScene({
         mode: cur.mode,
-        report: cmpA?.report ?? cur.report,
-        compareReport: cmpB?.report ?? null,
+        report: primary,
+        compareReport: compareRep,
         liveFrames: cur.liveFrames,
         step: cur.step,
         depthIndex: cur.depthIndex,
@@ -326,25 +442,71 @@ export function Viewport3D() {
         neighbors: cur.neighbors,
         neighborOrigin: cur.neighborOrigin,
         palette: state.palette,
-        pixelRatio: renderer!.getPixelRatio(),
+        pixelRatio: state.renderer.getPixelRatio(),
       });
       state.built = next;
+      if (next.labelsGroup) next.labelsGroup.visible = cur.showLabels;
       scene.add(next.root);
+
+      const obsLabels = buildObservatoryLabels(primary, cur.step, cur.mode, state.palette, {
+        depthIndex: cur.depthIndex,
+        anisotropy: state.renderer.capabilities.getMaxAnisotropy(),
+        compareReport: compareRep,
+      });
+      obsLabels.visible = cur.showLabels;
+      state.labelsGroup = obsLabels;
+      state.cometCalloutSprite = findCometCallout(obsLabels);
+      scene.add(obsLabels);
+
       if (state.lastMode !== cur.mode) {
         state.lastMode = cur.mode;
         if (!cur.followCam) {
-          state.flyTo = { pos: next.defaultCamera.pos.clone(), target: next.defaultCamera.target.clone(), t: 0 };
+          startCameraFlight(state, next.defaultCamera.pos, next.defaultCamera.target);
         }
       }
     }
 
-    // Reusable temp vectors for 60fps cinematic 3rd-person chase camera
+    // Reusable temp vectors & quaternion for zero-allocation 60fps loop + axis gizmo sync
     const headPos = new THREE.Vector3();
     const tangent = new THREE.Vector3();
     const upVec = new THREE.Vector3(0, 1, 0);
     const rightVec = new THREE.Vector3();
     const desiredCam = new THREE.Vector3();
     const desiredLook = new THREE.Vector3();
+    const invQuat = new THREE.Quaternion();
+    const axisTmp = new THREE.Vector3();
+
+    const syncAxis = (
+      ux: number,
+      uy: number,
+      uz: number,
+      lineEl: SVGLineElement | null,
+      negEl: SVGCircleElement | null,
+      btnEl: HTMLButtonElement | null,
+    ) => {
+      axisTmp.set(ux, uy, uz).applyQuaternion(invQuat);
+      const sx = axisTmp.x * GIZMO_RADIUS;
+      const sy = -axisTmp.y * GIZMO_RADIUS;
+      const sz = axisTmp.z;
+      if (lineEl) {
+        lineEl.setAttribute("x2", sx.toFixed(1));
+        lineEl.setAttribute("y2", sy.toFixed(1));
+      }
+      if (negEl) {
+        negEl.setAttribute("cx", (-sx * 0.7).toFixed(1));
+        negEl.setAttribute("cy", (-sy * 0.7).toFixed(1));
+      }
+      if (btnEl) {
+        const scale = 0.86 + (sz + 1) * 0.11;
+        const opacity = 0.54 + (sz + 1) * 0.23;
+        const zOrder = Math.round((sz + 1) * 10) + 1;
+        btnEl.style.setProperty("--ax-x", `${sx.toFixed(1)}px`);
+        btnEl.style.setProperty("--ax-y", `${sy.toFixed(1)}px`);
+        btnEl.style.setProperty("--ax-s", scale.toFixed(3));
+        btnEl.style.setProperty("--ax-o", opacity.toFixed(3));
+        btnEl.style.setProperty("--ax-z", String(zOrder));
+      }
+    };
 
     const timer = new THREE.Timer();
     let raf = 0;
@@ -383,7 +545,7 @@ export function Viewport3D() {
           }
         }
 
-        // Update golden comet head, wisp reveal progress, and cinematic 3rd-person follow cam!
+        // Update golden comet head, floating token callout, wisp reveal progress, and 3rd-person follow cam
         if (built.chaseTrack) {
           const t = Math.max(0.001, Math.min(0.999, state.liveT));
           built.chaseTrack.curve.getPointAt(t, headPos);
@@ -391,6 +553,10 @@ export function Viewport3D() {
           built.chaseTrack.comet.position.copy(headPos);
           built.chaseTrack.comet.rotation.z = elapsed * 1.4;
           built.chaseTrack.comet.rotation.y = elapsed * 0.9;
+          if (state.cometCalloutSprite) {
+            const oy = (state.cometCalloutSprite.userData.offsetY as number | undefined) ?? 0.62;
+            state.cometCalloutSprite.position.set(headPos.x, headPos.y + oy, headPos.z);
+          }
           for (const pm of built.chaseTrack.progressMaterials) {
             if (pm.uniforms.uProgress) pm.uniforms.uProgress.value = t;
           }
@@ -399,7 +565,7 @@ export function Viewport3D() {
             rightVec.crossVectors(tangent, upVec);
             if (rightVec.lengthSq() < 1e-4) rightVec.set(1, 0, 0);
             else rightVec.normalize();
-            // Cinematic 3rd-person shoulder cam behind & slightly above-right of the golden residual stream!
+            // Cinematic 3rd-person shoulder cam behind & slightly above-right of the golden residual stream
             desiredCam
               .copy(headPos)
               .addScaledVector(tangent, -4.25)
@@ -415,13 +581,26 @@ export function Viewport3D() {
 
       controls.autoRotate = !cur.followCam && cur.autoOrbit;
       if (!cur.followCam && state.flyTo) {
-        state.flyTo.t = Math.min(1, state.flyTo.t + dt * 3.2);
-        const ease = 1 - Math.pow(1 - state.flyTo.t, 3);
-        camera.position.lerp(state.flyTo.pos, Math.min(1, ease * 0.25 + 0.08));
-        controls.target.lerp(state.flyTo.target, Math.min(1, ease * 0.25 + 0.08));
-        if (state.flyTo.t >= 1) state.flyTo = null;
+        const f = state.flyTo;
+        const rawT = Math.min(1, Math.max(0, (performance.now() - f.startTimeMs) / f.durationMs));
+        const ease = 1 - Math.pow(1 - rawT, 3);
+        camera.position.lerpVectors(f.startPos, f.endPos, ease);
+        controls.target.lerpVectors(f.startTarget, f.endTarget, ease);
+        if (rawT >= 1) {
+          camera.position.copy(f.endPos);
+          controls.target.copy(f.endTarget);
+          state.flyTo = null;
+        }
       }
       controls.update();
+
+      // Sync bottom-right 3D Axis Orientation Gizmo to camera's inverse quaternion
+      invQuat.copy(camera.quaternion).invert();
+      const g = gizmoRefs.current;
+      syncAxis(1, 0, 0, g.lineX, g.negX, g.btnX);
+      syncAxis(0, 1, 0, g.lineY, g.negY, g.btnY);
+      syncAxis(0, 0, 1, g.lineZ, g.negZ, g.btnZ);
+
       composer.render();
     };
     rebuildScene();
@@ -431,28 +610,38 @@ export function Viewport3D() {
       cancelAnimationFrame(raf);
       stopTheme();
       ro.disconnect();
+      controls.removeEventListener("start", onControlStart);
       canvas.removeEventListener("webglcontextlost", onContextLost);
       canvas.removeEventListener("webglcontextrestored", onContextRestored);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("pointerleave", onPointerLeave);
+      if (state.labelsGroup) {
+        scene.remove(state.labelsGroup);
+        disposeLabelsGroup(state.labelsGroup);
+      }
       if (state.built) {
         scene.remove(state.built.root);
         state.built.dispose();
       }
       controls.dispose();
+      fxaaPass.dispose();
+      bloomPass.dispose();
       composer.dispose();
       renderer.dispose();
       threeRef.current = null;
     };
   }, [webglEpoch]);
 
-  // 2. Rebuild 3D geometry cleanly whenever relevant scene state changes
+  // 2. Rebuild 3D geometry & Observatory labels cleanly whenever relevant scene state changes
   const cmpAResolved = resolveCompareRef(s, s.compareA);
   const cmpBResolved = resolveCompareRef(s, s.compareB);
   const primaryReport = cmpAResolved?.report ?? s.report;
   const cmpBReport = cmpBResolved?.report ?? null;
+  // In lattice/cathedral, toggling Labels flips `labelsGroup.visible` live without geometry rebuild;
+  // other modes still read `showLabels` during their scene build.
+  const sceneBuildShowLabels = s.mode === "lattice" || s.mode === "cathedral" ? true : s.showLabels;
 
   useEffect(() => {
     const st = threeRef.current;
@@ -462,6 +651,13 @@ export function Viewport3D() {
       st.built.dispose();
       st.built = null;
     }
+    if (st.labelsGroup) {
+      st.scene.remove(st.labelsGroup);
+      disposeLabelsGroup(st.labelsGroup);
+      st.labelsGroup = null;
+      st.cometCalloutSprite = null;
+    }
+    const liveShowLabels = explore.get().showLabels;
     const next = buildObservatoryScene({
       mode: s.mode,
       report: primaryReport,
@@ -473,7 +669,7 @@ export function Viewport3D() {
       showGhost: s.showGhost,
       showAlternates: s.showAlternates,
       showSkips: s.showSkips,
-      showLabels: s.showLabels,
+      showLabels: sceneBuildShowLabels,
       attnThreshold: s.attnThreshold,
       classFilter: s.classFilter,
       externalCloud: s.externalCloud,
@@ -483,11 +679,23 @@ export function Viewport3D() {
       pixelRatio: st.renderer.getPixelRatio(),
     });
     st.built = next;
+    if (next.labelsGroup) next.labelsGroup.visible = liveShowLabels;
     st.scene.add(next.root);
+
+    const obsLabels = buildObservatoryLabels(primaryReport, s.step, s.mode, st.palette, {
+      depthIndex: s.depthIndex,
+      anisotropy: st.renderer.capabilities.getMaxAnisotropy(),
+      compareReport: cmpBReport,
+    });
+    obsLabels.visible = liveShowLabels;
+    st.labelsGroup = obsLabels;
+    st.cometCalloutSprite = findCometCallout(obsLabels);
+    st.scene.add(obsLabels);
+
     if (st.lastMode !== s.mode) {
       st.lastMode = s.mode;
       if (!explore.get().followCam) {
-        st.flyTo = { pos: next.defaultCamera.pos.clone(), target: next.defaultCamera.target.clone(), t: 0 };
+        startCameraFlight(st, next.defaultCamera.pos, next.defaultCamera.target);
       }
     }
   }, [
@@ -501,7 +709,7 @@ export function Viewport3D() {
     s.showGhost,
     s.showAlternates,
     s.showSkips,
-    s.showLabels,
+    sceneBuildShowLabels,
     s.attnThreshold,
     s.classFilter,
     s.externalCloud,
@@ -509,13 +717,13 @@ export function Viewport3D() {
     s.neighborOrigin,
   ]);
 
-  // 3. Respond to explicit camera preset triggers
+  // 3. Respond to explicit camera preset triggers & Axis Gizmo clicks with smooth 360ms flight
   useEffect(() => {
     const st = threeRef.current;
     if (!st || !st.built || s.cameraSignal === 0) return;
     if (s.cameraPreset === "follow") return;
     const target = cameraForPreset(s.cameraPreset, st.built.defaultCamera, st.lastFocus);
-    st.flyTo = { pos: target.pos, target: target.target, t: 0 };
+    startCameraFlight(st, target.pos, target.target);
   }, [s.cameraPreset, s.cameraSignal]);
 
   const activeStep = s.report?.steps[Math.min(s.step, (s.report?.steps.length ?? 1) - 1)];
@@ -523,6 +731,7 @@ export function Viewport3D() {
   const classes = s.externalCloud
     ? [...new Set(s.externalCloud.points.map((pt) => pt.class))].sort()
     : [...new Set((s.report?.cloud ?? []).map((pt) => pt.class))].sort();
+  const activeBloomTier = bloomTierOf(s.bloomStrength);
 
   // Compute live depth waypoint label for the 3rd-person HUD readout
   const curDepthIdx = s.report
@@ -560,7 +769,7 @@ export function Viewport3D() {
         </>
       )}
 
-      {/* Top HUD Bar: 6 Visualization Modes + 3rd-Person Chase + Camera Presets + Bloom */}
+      {/* Top HUD Bar: 6 Visualization Modes + 3rd-Person Chase + Camera Presets + Labels + Bloom */}
       <div className="x3d-hud-top">
         <div className="x3d-modes" role="tablist" aria-label="3D visualization mode">
           {allModes.map((m) => (
@@ -601,7 +810,12 @@ export function Viewport3D() {
           <TextButton className="small" pressed={s.autoOrbit} onPress={() => patchExplore({ autoOrbit: !s.autoOrbit, followCam: false })}>
             Orbit
           </TextButton>
-          <TextButton className="small" pressed={s.showLabels} onPress={() => patchExplore({ showLabels: !s.showLabels })}>
+          <TextButton
+            className="small x3d-labels-btn"
+            pressed={s.showLabels}
+            tip="Toggle 3D callout labels (L)"
+            onPress={() => patchExplore({ showLabels: !s.showLabels })}
+          >
             Labels
           </TextButton>
           {s.mode === "lattice" ? (
@@ -619,17 +833,20 @@ export function Viewport3D() {
               Skips
             </TextButton>
           ) : null}
-          <label className="x3d-bloom-ctl">
-            <span className="muted">Bloom</span>
-            <input
-              type="range"
-              min="0"
-              max="1.8"
-              step="0.05"
-              value={s.bloomStrength}
-              onChange={(e) => patchExplore({ bloomStrength: Number(e.target.value) })}
-            />
-          </label>
+          <div className="x3d-bloom-pill" role="group" aria-label="Bloom intensity">
+            <span className="muted x3d-bloom-lbl">Bloom</span>
+            {BLOOM_LEVELS.map((lvl) => (
+              <TextButton
+                key={lvl.id}
+                className="small x3d-bloom-opt"
+                pressed={activeBloomTier === lvl.id}
+                tip={`Bloom intensity: ${lvl.label}`}
+                onPress={() => patchExplore({ bloomStrength: lvl.strength })}
+              >
+                {lvl.label}
+              </TextButton>
+            ))}
+          </div>
         </div>
 
         {/* Mode-specific secondary HUD controls flow cleanly inside HUD stack (never overlapping camera bar!) */}
@@ -707,6 +924,116 @@ export function Viewport3D() {
         ) : (
           <span className="x3d-pill muted">Press Run Trace to illuminate the holographic lattice · Key C toggles 3rd-person chase</span>
         )}
+      </div>
+
+      {/* Bottom-right interactive 3D Axis Orientation Gizmo (synced to camera.quaternion every frame) */}
+      <div className="x3d-gizmo" role="group" aria-label="3D axis orientation gizmo">
+        <svg className="x3d-gizmo-svg" viewBox="-38 -38 76 76" aria-hidden="true">
+          <circle className="x3d-gizmo-ring" cx="0" cy="0" r="34" />
+          <circle
+            ref={(el) => {
+              gizmoRefs.current.negX = el;
+            }}
+            className="x3d-gizmo-neg x3d-axis-x"
+            cx="-16"
+            cy="0"
+            r="2.6"
+          />
+          <circle
+            ref={(el) => {
+              gizmoRefs.current.negY = el;
+            }}
+            className="x3d-gizmo-neg x3d-axis-y"
+            cx="0"
+            cy="16"
+            r="2.6"
+          />
+          <circle
+            ref={(el) => {
+              gizmoRefs.current.negZ = el;
+            }}
+            className="x3d-gizmo-neg x3d-axis-z"
+            cx="10"
+            cy="-10"
+            r="2.6"
+          />
+          <line
+            ref={(el) => {
+              gizmoRefs.current.lineX = el;
+            }}
+            className="x3d-gizmo-stem x3d-axis-x"
+            x1="0"
+            y1="0"
+            x2="24"
+            y2="0"
+          />
+          <line
+            ref={(el) => {
+              gizmoRefs.current.lineY = el;
+            }}
+            className="x3d-gizmo-stem x3d-axis-y"
+            x1="0"
+            y1="0"
+            x2="0"
+            y2="-24"
+          />
+          <line
+            ref={(el) => {
+              gizmoRefs.current.lineZ = el;
+            }}
+            className="x3d-gizmo-stem x3d-axis-z"
+            x1="0"
+            y1="0"
+            x2="-14"
+            y2="14"
+          />
+        </svg>
+        <button
+          type="button"
+          className="x3d-gizmo-origin"
+          aria-label="Reset camera to Isometric view"
+          title="Isometric view (0)"
+          onClick={() => triggerCameraPreset("iso")}
+        />
+        <button
+          ref={(el) => {
+            gizmoRefs.current.btnX = el;
+          }}
+          type="button"
+          className="x3d-gizmo-axis x3d-axis-x"
+          aria-label="Align camera to Side view (X axis)"
+          title="Side view (+X)"
+          style={vars({ "--ax-x": "24px", "--ax-y": "0px", "--ax-s": 1, "--ax-o": 1, "--ax-z": 12 })}
+          onClick={() => triggerCameraPreset("side")}
+        >
+          X
+        </button>
+        <button
+          ref={(el) => {
+            gizmoRefs.current.btnY = el;
+          }}
+          type="button"
+          className="x3d-gizmo-axis x3d-axis-y"
+          aria-label="Align camera to Top view (Y axis)"
+          title="Top view (+Y)"
+          style={vars({ "--ax-x": "0px", "--ax-y": "-24px", "--ax-s": 1, "--ax-o": 1, "--ax-z": 12 })}
+          onClick={() => triggerCameraPreset("top")}
+        >
+          Y
+        </button>
+        <button
+          ref={(el) => {
+            gizmoRefs.current.btnZ = el;
+          }}
+          type="button"
+          className="x3d-gizmo-axis x3d-axis-z"
+          aria-label="Align camera to Front view (Z axis)"
+          title="Front view (+Z)"
+          style={vars({ "--ax-x": "-14px", "--ax-y": "14px", "--ax-s": 1, "--ax-o": 1, "--ax-z": 12 })}
+          onClick={() => triggerCameraPreset("front")}
+        >
+          Z
+        </button>
       </div>
 
       {/* Floating 3D Raycast Hover Card (positioned strictly via CSS custom properties --x / --y) */}

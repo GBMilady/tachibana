@@ -3,19 +3,22 @@
 //    Paths, Accurate Front-to-Back Vector Coordinates, & 3rd-Person Chase Camera Track!
 
 import * as THREE from "three";
+import { createLabelSprite } from "../labels3d";
 import {
   makeEmberStreamMaterial,
   makeFlowTubeMaterial,
   makeGoldenWispMaterial,
   makeGridFloor,
   makeHoloGridMaterial,
-  makeTextSprite,
 } from "../shaders";
 import type { FlowStep, InterventionDraft } from "../types";
 import {
   buildStandbyScene,
+  computeLatticeBounds,
   disposeGroup,
-  normalizeBounds,
+  LATTICE_LAYOUT,
+  latticeDepthZ,
+  mapLatticePoint,
   setPick,
 } from "./shared";
 import type {
@@ -45,6 +48,10 @@ export function buildHoloLattice(input: SceneBuildInput): BuiltScene {
   if (!report && !live) return buildStandbyScene(p);
 
   const root = new THREE.Group();
+  const labelsGroup = new THREE.Group();
+  labelsGroup.name = "lattice-labels";
+  labelsGroup.visible = showLabels;
+  root.add(labelsGroup);
   const animatedMaterials: THREE.ShaderMaterial[] = [];
   const progressMaterials: THREE.ShaderMaterial[] = [];
   const pickables: THREE.Object3D[] = [];
@@ -54,37 +61,18 @@ export function buildHoloLattice(input: SceneBuildInput): BuiltScene {
   const nDepths = report ? report.depths.length : nLayers + 2;
   const curStep: FlowStep | null = report ? (report.steps[Math.min(step, report.steps.length - 1)] ?? null) : null;
 
-  // Horizontal front-to-back layout along Z (+zFront -> -zBack)
-  const paneSize = 6.8;
-  const halfPane = paneSize * 0.5;
-  const zGap = 2.85;
+  // Horizontal front-to-back layout along Z (+zFront -> -zBack), shared with labels3d anchors
+  const { paneSize, halfPane, zGap } = LATTICE_LAYOUT;
   const zTotal = Math.max(1, nDepths - 1) * zGap;
   const zFront = zTotal * 0.5;
-  const zOfDepth = (d: number) => zFront - d * zGap;
+  const zOfDepth = (d: number) => latticeDepthZ(d, nDepths);
 
   // Subtle architectural floor far below the floating holographic cube prism
   root.add(makeGridFloor(p, Math.max(40, zTotal + 18), -halfPane - 1.25));
 
   // Normalize accurate PCA (x, y) coordinates onto each glass pane's [-2.55, +2.55] coordinate field
-  const allCoords: [number, number, number][] = [];
-  if (report) {
-    for (const st of report.steps) {
-      for (const pt of st.trajectory) allCoords.push(pt);
-      if (st.base_trajectory) for (const pt of st.base_trajectory) allCoords.push(pt);
-    }
-  }
-  if (compareReport) {
-    for (const st of compareReport.steps) {
-      for (const pt of st.trajectory) allCoords.push(pt);
-    }
-  }
-  const bounds = normalizeBounds(allCoords, 2.55, true);
-  const mapToPlane = (pt: [number, number, number], d: number): THREE.Vector3 => {
-    const x = Math.max(-halfPane + 0.45, Math.min(halfPane - 0.45, (pt[0] - bounds.center[0]) * bounds.inv));
-    const y = Math.max(-halfPane + 0.45, Math.min(halfPane - 0.45, (pt[1] - bounds.center[1]) * bounds.inv));
-    const zSub = Math.max(-0.35, Math.min(0.35, (pt[2] - bounds.center[2]) * bounds.inv * 0.14));
-    return new THREE.Vector3(x, y, zOfDepth(d) + zSub);
-  };
+  const bounds = computeLatticeBounds(report, compareReport);
+  const mapToPlane = (pt: [number, number, number], d: number): THREE.Vector3 => mapLatticePoint(pt, d, nDepths, bounds);
 
   // Primary golden residual stream waypoints (exact front-to-back PCA coordinates at every depth)
   const streamPts: THREE.Vector3[] = [];
@@ -196,13 +184,15 @@ export function buildHoloLattice(input: SceneBuildInput): BuiltScene {
     frameLines.position.set(0, 0, z);
     root.add(frameLines);
 
-    // Layer label perched crisply above the holographic pane
-    if (showLabels) {
-      const shortName = depthName.replace("resid_post.", "L");
-      const predStr = lensTop ? ` · "${lensTop.piece.replace(/\n/g, "↵")}"` : "";
-      const lbl = makeTextSprite(`${shortName}${predStr}`, isFocused ? p.goldCore : p.holoSky, p.raised, isFocused ? 0.42 : 0.32, isFocused);
-      lbl.position.set(0, halfPane + 0.48, z);
-      root.add(lbl);
+    // Layer slab callouts for completed reports are rendered via hi-DPI `buildObservatoryLabels`;
+    // during live streaming (before report arrives), show a lightweight tag in `labelsGroup`.
+    if (!report) {
+      const shortName = depthName === "final_norm" ? "final" : depthName.replace("resid_post.", "L");
+      const lbl = createLabelSprite(shortName, "", p, { accent: isFocused, scale: isFocused ? 0.44 : 0.36 });
+      if (lbl) {
+        lbl.position.set(0, halfPane + 0.56, z);
+        labelsGroup.add(lbl);
+      }
     }
 
     // Organized Neuron Lattice Nodes & Neighboring Neuron Synaptic Filaments on each Layer's Glass Plane!
@@ -562,10 +552,14 @@ export function buildHoloLattice(input: SceneBuildInput): BuiltScene {
       if (vec.lengthSq() > 1e-8) {
         const dir = vec.clone().normalize();
         root.add(new THREE.ArrowHelper(dir, origin, len, p.busy.getHex(), 0.28, 0.15));
-        if (showLabels) {
-          const sp = makeTextSprite(`${dv.label} (${dv.scale >= 0 ? "+" : ""}${dv.scale.toFixed(1)})`, p.busy, p.raised, 0.32, true);
+        const sp = createLabelSprite(dv.label, `${dv.scale >= 0 ? "+" : ""}${dv.scale.toFixed(1)}`, p, {
+          accent: true,
+          tint: p.busy,
+          scale: 0.42,
+        });
+        if (sp) {
           sp.position.copy(origin).addScaledVector(dir, len + 0.36);
-          root.add(sp);
+          labelsGroup.add(sp);
         }
       }
     }
@@ -657,15 +651,25 @@ export function buildHoloLattice(input: SceneBuildInput): BuiltScene {
       pickables,
     );
     root.add(bar);
-    if (showLabels) {
-      const sp = makeTextSprite(`"${pr.piece.replace(/\n/g, "↵")}" ${(pr.prob * 100).toFixed(0)}%`, idx === 0 ? p.goldCore : p.holoSky, p.raised, idx === 0 ? 0.4 : 0.3, idx === 0);
-      sp.position.set(barLen - 0.5, py, exitZ);
-      root.add(sp);
+    const sp = createLabelSprite(
+      `"${pr.piece.replace(/\n/g, "↵")}"`,
+      `${(pr.prob * 100).toFixed(0)}%`,
+      p,
+      {
+        accent: idx === 0,
+        tint: idx === 0 ? p.goldCore : p.holoSky,
+        scale: idx === 0 ? 0.46 : 0.38,
+      },
+    );
+    if (sp) {
+      sp.position.set(barLen - 0.45, py, exitZ);
+      labelsGroup.add(sp);
     }
   });
 
   return {
     root,
+    labelsGroup,
     animatedMaterials,
     pickables,
     instanceMeta,

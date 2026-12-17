@@ -1,6 +1,6 @@
 // An open menu: entries with their value now and their keys, rules between groups, the
 // highlighted entry filled, and a foot that says what the highlighted entry does or why it
-// is unavailable here. It hangs under its name in the bar.
+// is unavailable here. It hangs under its name in the bar, viewport-clamped on both axes.
 
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import { isShown } from "../actions/focus";
@@ -26,8 +26,14 @@ export function Menu({ sources }: { sources: Sources }) {
       const anchor = isShown(named) ? named : document.querySelector<HTMLElement>(".menu-fold");
       const box = anchor?.getBoundingClientRect();
       if (!box || !ref.current) return;
-      const x = Math.max(8, Math.min(box.left, window.innerWidth - ref.current.offsetWidth - 8));
-      setPlace({ x, y: box.bottom, room: Math.max(120, window.innerHeight - box.bottom - 8) });
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const menuW = ref.current.offsetWidth || 340;
+      const maxX = Math.max(8, vw - menuW - 8);
+      const x = Math.max(8, Math.min(box.left, maxX));
+      const y = Math.max(8, Math.min(box.bottom, Math.max(8, vh - 128)));
+      const room = Math.max(120, vh - y - 8);
+      setPlace({ x, y, room });
     };
     lay();
     window.addEventListener("resize", lay);
@@ -41,12 +47,23 @@ export function Menu({ sources }: { sources: Sources }) {
 
   if (!menu) return null;
   const name = viewDef(sources.describe, sources.view).menus[menu.index] ?? "Menu";
+  const activeEntry = entries[menu.active];
+  const activeId = activeEntry ? `menu-entry-${menu.index}-${menu.active}` : undefined;
   return (
-    <div ref={ref} className="menu float" role="menu" aria-label={name} style={vars({ "--x": px(place.x), "--y": px(place.y), "--max-h": px(place.room) })}>
+    <div
+      ref={ref}
+      className="menu float"
+      role="menu"
+      aria-label={name}
+      aria-orientation="vertical"
+      aria-activedescendant={activeId}
+      style={vars({ "--x": px(place.x), "--y": px(place.y), "--max-h": px(place.room) })}
+    >
       {entries.map((e, i) => (
         <Fragment key={e.id}>
           {e.sep && i > 0 ? <div className="menu-sep" role="separator" /> : null}
           <button
+            id={`menu-entry-${menu.index}-${i}`}
             type="button"
             className="menu-entry"
             role={e.checked === undefined ? "menuitem" : "menuitemradio"}
@@ -55,6 +72,7 @@ export function Menu({ sources }: { sources: Sources }) {
             aria-checked={e.checked}
             data-active={String(i === menu.active)}
             onMouseEnter={() => setActive(i, entries)}
+            onFocus={() => setActive(i, entries)}
             onClick={() => choose(i, 1, entries)}
             onContextMenu={(ev) => {
               ev.preventDefault();
@@ -67,7 +85,7 @@ export function Menu({ sources }: { sources: Sources }) {
           </button>
         </Fragment>
       ))}
-      <div className="menu-foot">{entries[menu.active]?.foot ?? ""}</div>
+      <div className="menu-foot">{activeEntry?.foot ?? ""}</div>
     </div>
   );
 }
