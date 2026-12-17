@@ -1,0 +1,989 @@
+{
+  "entities": {
+    "invariant.chat_memory_card_preserved": {
+      "verifier_symbols": {
+        "tests::chat::composer_drops_the_oldest_turns_to_leave_the_reply_budget": {
+          "file": "tests/chat.rs",
+          "signature_hash": "3907329d66bd3d1baef2d098db23357bfd2658d6cb8ae007e0b62dd5ab5cb255",
+          "body_hash": "9fd357548ace7d4e84b554be427a00f6c1b56b66efaacc9c6737d46163febb94"
+        },
+        "tests::chat::system_text_goes_before_the_card_and_refused_turns_are_not_history": {
+          "file": "tests/chat.rs",
+          "signature_hash": "1a6f7b09572bc3ed6b2b984b0dd67bc65dce6b15e8d5bdb00dad46a82e4dfe12",
+          "body_hash": "3912e4c85c053a8f425d7a380f0be7dc7116385b24fb195e8d696ec27f6a6c5e"
+        }
+      }
+    },
+    "invariant.cli_structured_exit_codes": {
+      "verifier_symbols": {
+        "tests::cli::exit_codes": {
+          "file": "tests/cli.rs",
+          "signature_hash": "754b9ea5f11917fc5a71b054d2e703f32af6c807b3750275cddc782166ab1051",
+          "body_hash": "f48d23c182f75b0b80eca7b4c2149c86c1a805dd346435ac7fd39e39f01da117"
+        },
+        "tests::cli::memory_guard_refusal_is_exit_3_and_every_cli_scope_overrides_it": {
+          "file": "tests/cli.rs",
+          "signature_hash": "edfb03dbd6167ba0188118d55823e98f75476c1b9074f331816b87f9a6de6c99",
+          "body_hash": "18cdc5c1afe44c9f5215859a6117414a4acec8196682c050fd8532ce94d4dd8e"
+        }
+      }
+    },
+    "invariant.cluster_no_privilege_escalation": {
+      "verifier_symbols": {
+        "crate::cluster::tests::hop_guard_restores_previous_context_and_rejects_self_urls": {
+          "file": "src/cluster.rs",
+          "signature_hash": "7d468203a6a68b8f21c32bff5285f792de238798f37f1c7883f521a7fb239046",
+          "body_hash": "34e238dedaf4a712a5e98e88b26acbb90c48abb7347b47d108f66a417bd43a15"
+        },
+        "tests::production_platform::red_team_security_hardening_all_seven_findings": {
+          "file": "tests/production_platform.rs",
+          "signature_hash": "d71bcbe29022e352603dcbd790c1d54dfe26de15d66b23429f9604cb9dc41edb",
+          "body_hash": "15e439670bb0002a790f8ec35f97a6c0c7b8f343aa51b703eb2cc0f0406c51f4"
+        }
+      }
+    },
+    "invariant.cow_fork_parity": {
+      "verifier_symbols": {
+        "crates::tachibana-core::src::transformer::tests::hybrid_gated_deltanet_ssm_and_moe_shared_expert_parity_and_cow_fork": {
+          "file": "crates/tachibana-core/src/transformer.rs",
+          "signature_hash": "3d1e8f2fe9d7de548d8b190c5e1e8340d6c4d520e9c9b65e2c8a3d74cd309577",
+          "body_hash": "11de1efb36e59bf93b3ff411699a9de34bd0549fdab0ad772d7662730abefe6c"
+        },
+        "tests::core_phase2::cow_session_fork_shares_prefix_pages_and_matches_fresh_sessions_across_all_architectures": {
+          "file": "tests/core_phase2.rs",
+          "signature_hash": "7d7bd2b6a8565eb2cc410c2b7e9b12d17943da407f077e4fea4cad1b1cc39522",
+          "body_hash": "f43162350d4c0173f28e724fa66aa6d9b02ad56f01cf3f32e67e355c6f112b5b"
+        }
+      }
+    },
+    "invariant.daemon_csrf_and_auth_gate": {
+      "verifier_symbols": {
+        "tests::production_platform::auth_acl_http_mcp_and_remote_client_end_to_end": {
+          "file": "tests/production_platform.rs",
+          "signature_hash": "9c7ef292bbcd4281a992db9497ee7e724b14213bf5b2e36922207db95cc13df2",
+          "body_hash": "87579ab4c8be99d2bcea1bfa19822c01d7d132fabc0bdaf647761037999d5c98"
+        },
+        "tests::production_platform::red_team_security_hardening_all_seven_findings": {
+          "file": "tests/production_platform.rs",
+          "signature_hash": "d71bcbe29022e352603dcbd790c1d54dfe26de15d66b23429f9604cb9dc41edb",
+          "body_hash": "15e439670bb0002a790f8ec35f97a6c0c7b8f343aa51b703eb2cc0f0406c51f4"
+        }
+      }
+    },
+    "invariant.event_ring_tenant_isolation": {
+      "verifier_symbols": {
+        "tests::production_platform::red_team_security_hardening_all_seven_findings": {
+          "file": "tests/production_platform.rs",
+          "signature_hash": "d71bcbe29022e352603dcbd790c1d54dfe26de15d66b23429f9604cb9dc41edb",
+          "body_hash": "15e439670bb0002a790f8ec35f97a6c0c7b8f343aa51b703eb2cc0f0406c51f4"
+        }
+      }
+    },
+    "invariant.fail_closed_rbac": {
+      "verifier_symbols": {
+        "crate::auth::tests::every_registered_op_has_explicit_rbac_role": {
+          "file": "src/auth.rs",
+          "signature_hash": "53b3a7da6dd76fa79004d2d252adebb26997b4038eea2951737f23761b70e835",
+          "body_hash": "670b052f1fe90d8b7c222296a099237f1b3c2e186c3cb18f932640e20112204a"
+        }
+      }
+    },
+    "invariant.fused_quant_kernel_parity": {
+      "verifier_symbols": {
+        "crates::tachibana-core::src::quant_kernels::tests::fused_kernels_match_dequant_for_every_dtype": {
+          "file": "crates/tachibana-core/src/quant_kernels.rs",
+          "signature_hash": "4eb6a6f75abe7b13051416d4bc273d0c9b5234d3d18b835f1aa4db48d67b246e",
+          "body_hash": "8bf8ff4798108c18080e947ff5652517706bad8ec582e54d573589fbcb3b2f0b"
+        },
+        "crates::tachibana-core::src::state::tests::q8_0_kv_page_handles_inf_and_nan_without_producing_nan": {
+          "file": "crates/tachibana-core/src/state.rs",
+          "signature_hash": "fcdb644c8d0105c7be9d72eec7377da5c9629c1aebe93df978bb044a31f967e1",
+          "body_hash": "5dc0670aae4178fa81432072c53a401846a0c8c017066fd617b9a5e7636419c1"
+        }
+      }
+    },
+    "invariant.headless_settings_isolation": {
+      "verifier_symbols": {
+        "crate::settings::tests::a_corrupt_or_foreign_file_is_refused_whole_and_left_alone": {
+          "file": "src/settings.rs",
+          "signature_hash": "49a1ac94cde00f8dc1961ad378403d1f4c4904d9865e1c1fa20e50ff887520fa",
+          "body_hash": "a3a5a1a7559877b428729b8deae9f525d2f32c1293dbda3a2e96e373261b3e8d"
+        },
+        "tests::settings::a_hostile_settings_file_never_reaches_a_headless_run": {
+          "file": "tests/settings.rs",
+          "signature_hash": "f19c40ad3c3a533bf928763f0ca1e1a4dfa0fb754e1b69ab6e5a2450d99b9f99",
+          "body_hash": "69f3571db2754b3691413f76be35c3e5b51b02fcad6349d99bd17650801f2fc1"
+        }
+      }
+    },
+    "invariant.job_terminal_states_irreversible": {
+      "verifier_symbols": {
+        "tests::resources::a_cancel_during_admission_never_shows_running_after_cancelled": {
+          "file": "tests/resources.rs",
+          "signature_hash": "de29503c628b21007cd4e22a458d37dbe08b1634a8ec138eeb519553637f1992",
+          "body_hash": "6bec01328ee992cf9cd306e8b5cbfdd4ff9656852e7e5bf580edc33f30c270dc"
+        },
+        "tests::resources::cancel_racing_admission_keeps_every_history_in_order": {
+          "file": "tests/resources.rs",
+          "signature_hash": "84b9790ea32b21a6f0df8626afd30417dd212d92ad360b7709691f58f97d8ed0",
+          "body_hash": "8db0a61447ce778fcfa2162e6f41cec284e4457f61138e24d1272d2a8758701f"
+        }
+      }
+    },
+    "invariant.local_web_loopback_and_single_use_code": {
+      "verifier_symbols": {
+        "tests::web::binds_loopback_only": {
+          "file": "tests/web.rs",
+          "signature_hash": "84278a8d44e01bcad32811941c96f1724f9ded80abf0844c01fe23e75a5fe67a",
+          "body_hash": "2c23d3da64f650b66b5522049af7fa21ef3fb105d18df85a6fa450cda5ec4a9f"
+        },
+        "tests::web::foreign_host_is_refused": {
+          "file": "tests/web.rs",
+          "signature_hash": "bab8d5a30536976f73df1f55900bb10c094b4d3a3664e0b4e2600deba1648ca1",
+          "body_hash": "8c18b19c179d9e7e5e98d6471b5ac0b8dfbee6cb68c631b246d608c788ad9ee8"
+        },
+        "tests::web::no_cors_headers_anywhere": {
+          "file": "tests/web.rs",
+          "signature_hash": "a31b926ab5104a70b91fe16bb0820e38762e005353d0e310602bbed523398d4c",
+          "body_hash": "eb261ccbd4c7fb07a30aa1cc8aa0eabac5872db5fd01d779f6d2171dd1a674fd"
+        },
+        "tests::web::the_code_works_once": {
+          "file": "tests/web.rs",
+          "signature_hash": "0baa81c382e4bd5d360f5109f1517923b48451d7e60d66fb66061e122862e245",
+          "body_hash": "68db526223210537fe92ff841a1b9dc015b4209e85d4782fa22b8dfef3ccb569"
+        }
+      }
+    },
+    "invariant.mcp_stdout_exclusivity": {
+      "verifier_symbols": {
+        "tests::cli::library_never_prints_to_stdout": {
+          "file": "tests/cli.rs",
+          "signature_hash": "14805e34ebf366ff13ba264bbd79a20f5d1d222361e022c49e7f02020a58944e",
+          "body_hash": "9493e7ff9e134c051ba63e1c91279f81899ef8b24e9c7ba8043548849be0b8a0"
+        }
+      }
+    },
+    "invariant.memory_governor_no_swap_admission": {
+      "verifier_symbols": {
+        "tests::bus::a_refusal_is_the_same_through_every_door": {
+          "file": "tests/bus.rs",
+          "signature_hash": "25c499aef427cd3ba413d4963734a304c62491b3ea0d34283cc7c44523410a7f",
+          "body_hash": "9e8e3bb4356379b917c10c3dfd9bd2dd25cb33a2aee217d700c66b89c9336419"
+        },
+        "tests::resources::every_scope_overrides_and_the_most_specific_wins": {
+          "file": "tests/resources.rs",
+          "signature_hash": "810c2696cc189160b1bd785638427cacb93eefd1e077bd1ec73e513125ded066",
+          "body_hash": "1712c99e06ab4e392e823c3b01eaa6ecdc980e6c69337d57dbe51c349b981ddc"
+        },
+        "tests::resources::fits_is_ok_and_over_budget_follows_the_policy": {
+          "file": "tests/resources.rs",
+          "signature_hash": "3bdf5a9d6a40ca1a6eac615057693b103d7e90e89126be591d4eb4dce749aab4",
+          "body_hash": "c50aadd685815ff60cef39ee8af504230695ad15e00933dcc7bfe587b5a86cad"
+        }
+      }
+    },
+    "invariant.monotonic_key_attenuation": {
+      "verifier_symbols": {
+        "crate::auth::tests::password_hashing_demotion_and_scope_attenuation": {
+          "file": "src/auth.rs",
+          "signature_hash": "6f519e859bc28cabf154a0139da66575564d65f0cba5bd7960887ecaaf0f3c06",
+          "body_hash": "dc295c1a9015eebdb54a641b4b58caddb80df9f4699c964952ab56b2fcf9618c"
+        },
+        "crate::auth::tests::revoke_key_as_enforces_role_and_sibling_budgets_share_parent_quota": {
+          "file": "src/auth.rs",
+          "signature_hash": "17fec397aabc89e165902338d2b08f41fe545ae0ac85afdf97fe2a2a8af021ae",
+          "body_hash": "675e272403e94da8739db3b8af204f6db703c6f1e66a979c737eb848a00de155"
+        }
+      }
+    },
+    "invariant.qat_only_fp32_guard": {
+      "verifier_symbols": {
+        "crates::tachibana-core::src::config::tests::detects_scalefree_qat_vs_standard_qat_vs_fp32_capabilities": {
+          "file": "crates/tachibana-core/src/config.rs",
+          "signature_hash": "21964461b3f46f0f1993e246f80833984e4b23f8b3622ee128c8db303ce1aea2",
+          "body_hash": "89010a5587b766712c4b79596221a82e3f7f998733838ad289abb185090d8045"
+        }
+      }
+    },
+    "invariant.sandbox_path_containment": {
+      "verifier_symbols": {
+        "crate::auth::tests::every_schema_path_argument_is_covered_by_sandbox": {
+          "file": "src/auth.rs",
+          "signature_hash": "0b671a0a3ecf8abdc67f3d776596ad9ca8bef2da5d14cf32a3bc42a3c4c3872b",
+          "body_hash": "850a00fe2f6cfcba3627160b77b7470d3bb88acb7000192cdca7ce91dac45fa0"
+        },
+        "crate::auth::tests::path_sandbox_blocks_readers_and_traversal": {
+          "file": "src/auth.rs",
+          "signature_hash": "7eaab97149239ec13e1e21ae6a03f512ac534e97c5ce3cfccc9799f5fe32b7f8",
+          "body_hash": "ec30479b54c3cd0a9f8043a35ce87276e547eee2f24568a1998bf60bcddc1385"
+        }
+      }
+    },
+    "invariant.timing_equalized_login": {
+      "verifier_symbols": {
+        "crate::auth::tests::nonexistent_user_still_executes_argon2_equalizer": {
+          "file": "src/auth.rs",
+          "signature_hash": "1db58b34c9840e2b4e769f66f6cfa6acc705a211a4a77dddfd9acd88f1d013c7",
+          "body_hash": "9c4e471f8794952e739444e5a4fa8bd47ea69c8bed1fac1e91fe78ffacf31499"
+        }
+      }
+    },
+    "invariant.trace_site_grammar_roundtrip": {
+      "verifier_symbols": {
+        "tests::trace::every_site_label_round_trips_through_the_one_parser": {
+          "file": "tests/trace.rs",
+          "signature_hash": "7cb5c389a7f802049115df0ca978526dae6bfa93e5ea28ffc3079a6a8ce3e279",
+          "body_hash": "392c88227670a2756f411457ec52bf1c54b7249a08d7954824e41031309e9cb9"
+        },
+        "tests::trace::patch_names_why_a_site_is_refused": {
+          "file": "tests/trace.rs",
+          "signature_hash": "357e5d73c2ef858eec05a08a5bc6854fcb09e572281067601834fbf40136a048",
+          "body_hash": "bbc15e65b3bf165d96283d641dcb63f9a80992d29002e4249575ad521247e3e6"
+        }
+      }
+    },
+    "invariant.web_contract_no_drift": {
+      "verifier_symbols": {
+        "tests::web_page::the_web_contract_is_current": {
+          "file": "tests/web_page.rs",
+          "signature_hash": "4b43563eb148f35edf623fbe9de3aa5dc28e9d67b74d830c9823e2b81d9868fb",
+          "body_hash": "2481b499f861a9c29f96044537b76c540b3090fe0deca2ccac61f2ab8e0c30b9"
+        }
+      }
+    },
+    "invariant.web_no_html_sinks_or_inline_code": {
+      "verifier_symbols": {
+        "tests::web_page::the_built_page_has_nothing_inline": {
+          "file": "tests/web_page.rs",
+          "signature_hash": "ea086ee32835872124194a1d86cc4b9f01d9660b97d121d2e5cc8ad517989c27",
+          "body_hash": "3c41c9ecd5b2200ec50d51e1035ea54daab11841a4b296003346adba9b56d55d"
+        },
+        "tests::web_page::the_page_source_has_no_sinks": {
+          "file": "tests/web_page.rs",
+          "signature_hash": "456b5ae4e332af9f77d67b2a1f035635f4ce4a45e2cd0cbdf3c7af8ebe0dcab6",
+          "body_hash": "9e995961005440a87a64b3af2024c4b7ccd09138ea6d3bbdd30600a548e7556c"
+        }
+      }
+    },
+    "invariant.workflow_dag_acyclic": {
+      "verifier_symbols": {
+        "crate::workflow::tests::every_registered_op_has_complete_workflow_descriptor": {
+          "file": "src/workflow.rs",
+          "signature_hash": "008c3f97c9d40c06e6cfb4111121e95c0719148896e13bba52952e8b85d53864",
+          "body_hash": "7c522bf75c9eee62b3f3c4c9c4f2a5a9ba7e7a7d676bcf7a84c214ea743494b2"
+        },
+        "crate::workflow::tests::validates_builtins_and_rejects_cycles": {
+          "file": "src/workflow.rs",
+          "signature_hash": "fef0c720774a5ddab754b76d01e9ff090f17aebf0ae72adea29f53c6accc4898",
+          "body_hash": "10fd91fc12f7729c53eb25e19dc21907908726d5ab230d6cc1596860908ea758"
+        }
+      }
+    },
+    "measure.web_core_js_bytes": {
+      "verifier_files": {
+        "Makefile": {
+          "content_hash": "344ba6027a94592d3e82c42f1a130128697f75f45a257e2fa413b997bb29fa45"
+        }
+      }
+    },
+    "measure.web_css_bytes": {
+      "verifier_files": {
+        "Makefile": {
+          "content_hash": "344ba6027a94592d3e82c42f1a130128697f75f45a257e2fa413b997bb29fa45"
+        }
+      }
+    },
+    "measure.web_total_js_bytes": {
+      "verifier_files": {
+        "Makefile": {
+          "content_hash": "344ba6027a94592d3e82c42f1a130128697f75f45a257e2fa413b997bb29fa45"
+        }
+      }
+    },
+    "state.eval_chat_lab::chat_conversation": {
+      "signatures": {
+        "crate::chat::Conversation": {
+          "file": "src/chat.rs",
+          "signature_hash": "9facb0c612ff8eb592757a0ddf88223115fda9668cbb0ee951e4df7aee3e6b84"
+        }
+      }
+    },
+    "state.ops_platform::audit_log_ring": {
+      "signatures": {
+        "crate::auth::AuditEntry": {
+          "file": "src/auth.rs",
+          "signature_hash": "673b2f1855d0e57e7574f098a1c41cdd2bee63e7e723412a38a10261b80297ae"
+        }
+      }
+    },
+    "state.ops_platform::auth_store": {
+      "signatures": {
+        "crate::auth::AuthManager": {
+          "file": "src/auth.rs",
+          "signature_hash": "e29436b2ec9f3a113e3c85ff9cacc0b8ef1b113339575ca92cb4f1603b92ba9b"
+        }
+      }
+    },
+    "state.ops_platform::cluster_mesh": {
+      "signatures": {
+        "crate::cluster::ClusterManager": {
+          "file": "src/cluster.rs",
+          "signature_hash": "6853c2cc771a7bd96e8be2ca973a034c7c8a52326aaa41f554a382cfda1e91cc"
+        }
+      }
+    },
+    "state.ops_platform::event_ring": {
+      "signatures": {
+        "crate::bus::Bus": {
+          "file": "src/bus.rs",
+          "signature_hash": "24958f042521b56708516bb5edf28ffba637fab77e5ab760b54c20954dc7b09b"
+        }
+      }
+    },
+    "state.ops_platform::harness_runs": {
+      "signatures": {
+        "crate::harness::HarnessManager": {
+          "file": "src/harness.rs",
+          "signature_hash": "1fdf8703f4bdb119f191a099e096b48be69ad17910934b58380cf1e969c4ad49"
+        }
+      }
+    },
+    "state.ops_platform::job_state": {
+      "signatures": {
+        "crate::ops::jobs::JobManager": {
+          "file": "src/ops/jobs.rs",
+          "signature_hash": "577da77f903a1cfd706929108ff792f6237c33b01ddae2b8dfda1cbeb04c4bc9"
+        }
+      }
+    },
+    "state.ops_platform::login_rate_window": {
+      "signatures": {
+        "crate::auth::LoginLimiter": {
+          "file": "src/auth.rs",
+          "signature_hash": "8350e3d376d5427adfa84638c037c43fd3f046e419a4536861c87adf1b395d30"
+        }
+      }
+    },
+    "state.ops_platform::memory_books": {
+      "signatures": {
+        "crate::resources::Governor": {
+          "file": "src/resources.rs",
+          "signature_hash": "238c37d8f9c595551b183f04c53e97199be44f72e4d2b3891b0ca365329d64e5"
+        }
+      }
+    },
+    "state.ops_platform::settings_store": {
+      "signatures": {
+        "crate::settings::Settings": {
+          "file": "src/settings.rs",
+          "signature_hash": "23d0aae3560970e67dac299857972d0d4fd7e93061b2eede504063be518808df"
+        }
+      }
+    },
+    "state.tachibana_core::kv_session": {
+      "signatures": {
+        "crates::tachibana-core::src::state::PagedKvLayer": {
+          "file": "crates/tachibana-core/src/state.rs",
+          "signature_hash": "f7c05d52e285117b30d0d29417b556952c305cebb66279f703d34c9f2acaab5d"
+        }
+      }
+    },
+    "state.tachibana_core::model_weights": {
+      "signatures": {
+        "crates::tachibana-core::src::model::Model": {
+          "file": "crates/tachibana-core/src/model.rs",
+          "signature_hash": "9db71753f1aab21efb2b8b223e98c744bc29105b44fecc455da8328e34bc48aa"
+        }
+      }
+    },
+    "state.transports::daemon_sse_pool": {
+      "signatures": {
+        "crate::server::MAX_SSE_PER_PRINCIPAL": {
+          "file": "src/server.rs",
+          "signature_hash": "aafc4f2f5c6c8728a60ca673fd0d2e0b9264484e4c2875383ee77188934bbc8e"
+        },
+        "crate::server::MAX_SSE_STREAMS": {
+          "file": "src/server.rs",
+          "signature_hash": "a9bdcb9c7e38cbc0e2811683f9bb0d9540f2254be126410b904fe69f73ec8cda"
+        },
+        "crate::server::MAX_TLS_CONNS": {
+          "file": "src/server.rs",
+          "signature_hash": "377cb1b7b2f0ca80b1d246266a1edd5de2752934f185161094af707b49a3f6ef"
+        },
+        "crate::server::SseGuard": {
+          "file": "src/server.rs",
+          "signature_hash": "b4356aa513226866ebd08fddcf5cc7c04613ae8cdc52e881494e90293d02c179"
+        }
+      }
+    },
+    "state.transports::local_web_sessions": {
+      "signatures": {
+        "crate::web::session::Sessions": {
+          "file": "src/web/session.rs",
+          "signature_hash": "ce24b8f0dc9ac228ef5b1dc769d6002f8067c5abd8343191b2705691b93cfd34"
+        }
+      }
+    },
+    "state.web_app::web_bus_stream": {
+      "signatures": {
+        "web::src::bus::events::openStream": {
+          "file": "web/src/bus/events.ts",
+          "signature_hash": "c5fdae2e76a923376f88998ccb4bc264fa1bc18430abd17c95b2ac23290c064b"
+        }
+      }
+    },
+    "operation.cli::cli_run_command": {
+      "signatures": {
+        "crate::real_main": {
+          "file": "src/main.rs",
+          "signature_hash": "044229dffd39c632370d823235c18cacc57b98c7bd1affcdae971aa3550a8bdf"
+        }
+      },
+      "verifier_symbols": {
+        "tests::cli::exit_codes": {
+          "file": "tests/cli.rs",
+          "signature_hash": "754b9ea5f11917fc5a71b054d2e703f32af6c807b3750275cddc782166ab1051",
+          "body_hash": "f48d23c182f75b0b80eca7b4c2149c86c1a805dd346435ac7fd39e39f01da117"
+        },
+        "tests::cli::memory_guard_refusal_is_exit_3_and_every_cli_scope_overrides_it": {
+          "file": "tests/cli.rs",
+          "signature_hash": "edfb03dbd6167ba0188118d55823e98f75476c1b9074f331816b87f9a6de6c99",
+          "body_hash": "18cdc5c1afe44c9f5215859a6117414a4acec8196682c050fd8532ce94d4dd8e"
+        }
+      }
+    },
+    "operation.eval_chat_lab::run_chat_turn": {
+      "signatures": {
+        "crate::chat::run_turn": {
+          "file": "src/chat.rs",
+          "signature_hash": "e0b4cb30f5a2ae9fe71e2c2e05e3443dea27463d6b9ca836767cbca0dc57a39d"
+        }
+      },
+      "verifier_symbols": {
+        "tests::chat::prefix_reuse_matches_reset_and_saves_work": {
+          "file": "tests/chat.rs",
+          "signature_hash": "9a3cced0b36896b8212fcd89b265152ef6582f4a44d94cbe38b77a17c4a4d614",
+          "body_hash": "08eb2c095fa5440afaed563bd815ce7a5b236e0d333b6ea967a5ae6c92fb291c"
+        },
+        "tests::chat::stream_rolls_the_kv_window_past_the_cap": {
+          "file": "tests/chat.rs",
+          "signature_hash": "429cb2c9adf58c006cac0c4037a5e4bfb275c8673da4ad0af456caab4d6ae278",
+          "body_hash": "699fdc0d6d8739f9c1a84924c8b3a3b41745b5068ddab8bb695c671f5787f217"
+        }
+      }
+    },
+    "operation.interp_engine::run_trace_flow": {
+      "signatures": {
+        "crate::trace::flow::run": {
+          "file": "src/trace/flow.rs",
+          "signature_hash": "a3513c2af5824c8f0ca5ab41f14b206591160c2472a7d2e5eb8c980a6b85939d"
+        }
+      },
+      "verifier_symbols": {
+        "crate::trace::flow::tests::flow_traces_dense_and_moe_with_edits_and_doses": {
+          "file": "src/trace/flow.rs",
+          "signature_hash": "e91b0c2ed2b70759317682dced9153292930aa289109f821c6721a324b258577",
+          "body_hash": "7e65e31162dd45710ce1daba6560c72c81b4316ac94382b8af6b8e30df1a06b7"
+        }
+      }
+    },
+    "operation.ops_platform::admit_plan": {
+      "signatures": {
+        "crate::ops::guard::admit": {
+          "file": "src/ops/guard.rs",
+          "signature_hash": "3460abbec4187db79aa3d0e8afcd8f72b3300ceeebf425f40cef5e4840dfbe9a"
+        },
+        "crate::ops::guard::plan_for": {
+          "file": "src/ops/guard.rs",
+          "signature_hash": "276b17b49ba20824c39e5775d33a59f2dfda51943ddf5b02e77a82df196b806a"
+        }
+      },
+      "verifier_symbols": {
+        "tests::resources::fits_is_ok_and_over_budget_follows_the_policy": {
+          "file": "tests/resources.rs",
+          "signature_hash": "3bdf5a9d6a40ca1a6eac615057693b103d7e90e89126be591d4eb4dce749aab4",
+          "body_hash": "c50aadd685815ff60cef39ee8af504230695ad15e00933dcc7bfe587b5a86cad"
+        },
+        "tests::resources::reservations_add_up_across_threads_and_release_on_drop": {
+          "file": "tests/resources.rs",
+          "signature_hash": "9ba56865099f15d0538e020166ef80f47da0c56cfcb2b1b0c2906c39ca09add0",
+          "body_hash": "b7bb6052448292d5fe7342607b8ad80a3fd71a2ff5874ee02b9222a21800f6a0"
+        }
+      }
+    },
+    "operation.ops_platform::authenticate_password": {
+      "signatures": {
+        "crate::auth::AuthManager::authenticate_password": {
+          "file": "src/auth.rs",
+          "signature_hash": "83e6d331add911c812cf768accbe115a19d49e6d4561e530bdf9cee749604dc2"
+        }
+      },
+      "verifier_symbols": {
+        "crate::auth::tests::nonexistent_user_still_executes_argon2_equalizer": {
+          "file": "src/auth.rs",
+          "signature_hash": "1db58b34c9840e2b4e769f66f6cfa6acc705a211a4a77dddfd9acd88f1d013c7",
+          "body_hash": "9c4e471f8794952e739444e5a4fa8bd47ea69c8bed1fac1e91fe78ffacf31499"
+        }
+      }
+    },
+    "operation.ops_platform::authorize_call": {
+      "signatures": {
+        "crate::auth::AuthManager::authorize_call": {
+          "file": "src/auth.rs",
+          "signature_hash": "9d5ca990e643282c34f4bce0150a8e5d5dd6c8a3163fca54e6fef36a6b5a2648"
+        },
+        "crate::auth::check_read_paths_recursive": {
+          "file": "src/auth.rs",
+          "signature_hash": "ddd41cddb75c19d0bcbc62881feaeb0ddec8b9fdd7cf7abbab518ba90a21644c"
+        },
+        "crate::auth::required_role": {
+          "file": "src/auth.rs",
+          "signature_hash": "54d28d4f992cbed2b4e203be0508af5ff4ae08b861989148291605cb980a11e1"
+        }
+      },
+      "verifier_symbols": {
+        "tests::production_platform::auth_acl_http_mcp_and_remote_client_end_to_end": {
+          "file": "tests/production_platform.rs",
+          "signature_hash": "9c7ef292bbcd4281a992db9497ee7e724b14213bf5b2e36922207db95cc13df2",
+          "body_hash": "87579ab4c8be99d2bcea1bfa19822c01d7d132fabc0bdaf647761037999d5c98"
+        }
+      }
+    },
+    "operation.ops_platform::cancel_job": {
+      "signatures": {
+        "crate::ops::jobs::JobManager::cancel": {
+          "file": "src/ops/jobs.rs",
+          "signature_hash": "855a8cca71242b0c22f0575d7bfef918a73b9d04e72d21fd1b316d1273159bf5"
+        }
+      },
+      "verifier_symbols": {
+        "tests::bus::shutdown_cancels_calls_and_jobs": {
+          "file": "tests/bus.rs",
+          "signature_hash": "edae0277130a495a0157fce29b50292d0e93b3790ef86e7a8b0b4ad644217edc",
+          "body_hash": "c5ce18eae9b54e7d87c058ea47f3bc29f459c8a117e2f84285e775ade06286e5"
+        }
+      }
+    },
+    "operation.ops_platform::control_harness_gate": {
+      "signatures": {
+        "crate::harness::HarnessManager::control": {
+          "file": "src/harness.rs",
+          "signature_hash": "98d8a07aa174eb2a228d93054cd4e1c665ec9ecabd3277220ff441d70b80136e"
+        }
+      },
+      "verifier_symbols": {
+        "tests::production_platform::harness_approval_gate_and_workflow_dag_execution": {
+          "file": "tests/production_platform.rs",
+          "signature_hash": "3d622f290bdfef1f49ceec3fe5d3602c436ec6617972e3eba26c9dd5d2c4c35a",
+          "body_hash": "0df688c03e9d6e94d60e69cc5a6e7f3adc36d4db12d202e918cc7ace2289927c"
+        }
+      }
+    },
+    "operation.ops_platform::create_scoped_key": {
+      "signatures": {
+        "crate::auth::AuthManager::create_key_as": {
+          "file": "src/auth.rs",
+          "signature_hash": "9e9b55bf573b498cfd78b8822821240cd8cfb7ba6ce3b7bf46ac55d491741423"
+        }
+      },
+      "verifier_symbols": {
+        "crate::auth::tests::password_hashing_demotion_and_scope_attenuation": {
+          "file": "src/auth.rs",
+          "signature_hash": "6f519e859bc28cabf154a0139da66575564d65f0cba5bd7960887ecaaf0f3c06",
+          "body_hash": "dc295c1a9015eebdb54a641b4b58caddb80df9f4699c964952ab56b2fcf9618c"
+        }
+      }
+    },
+    "operation.ops_platform::dispatch_cluster": {
+      "signatures": {
+        "crate::cluster::ClusterManager::dispatch": {
+          "file": "src/cluster.rs",
+          "signature_hash": "b15255d4c4b0942cad6bf68fb2e90c40629a32f8e21bcb3e3c0e9c12d69fa064"
+        }
+      },
+      "verifier_symbols": {
+        "tests::production_platform::cluster_mesh_two_nodes_dispatch_and_broadcast": {
+          "file": "tests/production_platform.rs",
+          "signature_hash": "b89aac032e2b24c8da1e8af4bb878c95c54716dc652584d45a02ab59a48654ef",
+          "body_hash": "9b5d8c8e65e5f0f6f7c1a8d090647c41dfe7ea3763d955b34138026a6708bdca"
+        }
+      }
+    },
+    "operation.ops_platform::open_and_run_call": {
+      "signatures": {
+        "crate::bus::Call::run": {
+          "file": "src/bus.rs",
+          "signature_hash": "fe7ca5f4ac830c7dc0c1fe30e9a22b60f6027b0705777224054dc0ff7e1111f2"
+        },
+        "crate::bus::Ctx::open_call": {
+          "file": "src/bus.rs",
+          "signature_hash": "66347a1f666f5772a2641455ff6164b20a9f96487012745cd641f158ce201c80"
+        },
+        "crate::ops::run_op": {
+          "file": "src/ops/mod.rs",
+          "signature_hash": "ce9418d35156c7688c5d74337009db7bf9f86f0bae44308e24922c484d677c82"
+        }
+      },
+      "verifier_symbols": {
+        "tests::bus::a_call_in_flight_is_cancelled_through_every_door": {
+          "file": "tests/bus.rs",
+          "signature_hash": "2f56d8b7c600c6916e6d9a6eb0eb04309fc600ea14c4463991e3e5fc5faa410c",
+          "body_hash": "d26a5be1ff436cefe07964a608b5624394983446a45b6a0bea35b8aa684c5070"
+        },
+        "tests::bus::every_op_answers_the_same_through_every_door": {
+          "file": "tests/bus.rs",
+          "signature_hash": "4194a836fbaa9cef6ac0178aaa0e9e47d211687f22e516edd8d70adc0e72f649",
+          "body_hash": "6ad58b716f922db5d331f88d8a5bd526c600ae77a3ce7ddeec4ec9cd5cb45dad"
+        }
+      }
+    },
+    "operation.ops_platform::publish_event": {
+      "signatures": {
+        "crate::bus::Bus::publish": {
+          "file": "src/bus.rs",
+          "signature_hash": "490fb07f6b70c55b0f0edecb90e05c0de235da26a464161e2dc4e8e5fbea8f3f"
+        },
+        "crate::bus::event_visible_to": {
+          "file": "src/bus.rs",
+          "signature_hash": "89699485324ad89d76904c365d2a3f991f865cf36a7e5ad44fe5a00b1f196e9f"
+        }
+      },
+      "verifier_symbols": {
+        "tests::bus::a_call_streams_the_same_events_through_every_door": {
+          "file": "tests/bus.rs",
+          "signature_hash": "ee8081a22911fabb4e4eb25e2916819c697c3ace0e0f86f85b42275bcd194073",
+          "body_hash": "4ba3424ee17934c1633e271ecf3df047f3eae492cba01b2e3173e87ebdea1385"
+        }
+      }
+    },
+    "operation.ops_platform::revoke_scoped_key": {
+      "signatures": {
+        "crate::auth::AuthManager::revoke_key_as": {
+          "file": "src/auth.rs",
+          "signature_hash": "ba64545d663c8e752e00afe5c1c6fbeb0d609645c113222026ba97626bf6ee23"
+        }
+      },
+      "verifier_symbols": {
+        "crate::auth::tests::revoke_key_as_enforces_role_and_sibling_budgets_share_parent_quota": {
+          "file": "src/auth.rs",
+          "signature_hash": "17fec397aabc89e165902338d2b08f41fe545ae0ac85afdf97fe2a2a8af021ae",
+          "body_hash": "675e272403e94da8739db3b8af204f6db703c6f1e66a979c737eb848a00de155"
+        }
+      }
+    },
+    "operation.ops_platform::run_harness_playbook": {
+      "signatures": {
+        "crate::harness::HarnessManager::start_playbook": {
+          "file": "src/harness.rs",
+          "signature_hash": "524f2cd5e58c4e2a5ca001f56180a38cbe2d175be79122a2c275738818df6601"
+        }
+      },
+      "verifier_symbols": {
+        "tests::production_platform::harness_approval_gate_and_workflow_dag_execution": {
+          "file": "tests/production_platform.rs",
+          "signature_hash": "3d622f290bdfef1f49ceec3fe5d3602c436ec6617972e3eba26c9dd5d2c4c35a",
+          "body_hash": "0df688c03e9d6e94d60e69cc5a6e7f3adc36d4db12d202e918cc7ace2289927c"
+        }
+      }
+    },
+    "operation.ops_platform::run_workflow": {
+      "signatures": {
+        "crate::workflow::WorkflowManager::run_graph": {
+          "file": "src/workflow.rs",
+          "signature_hash": "e562aa4979a4121c9881bc445642077bac3dc6559ffd49073d46a73681f97169"
+        },
+        "crate::workflow::validate_graph": {
+          "file": "src/workflow.rs",
+          "signature_hash": "b573e96a07dd7652e94023ad02cf08e2c4f7dfe67eddccd7b468a8cb6d6b6fc4"
+        }
+      },
+      "verifier_symbols": {
+        "crate::workflow::tests::workflow_cancel_enforces_ownership_and_marks_cancelled": {
+          "file": "src/workflow.rs",
+          "signature_hash": "d3f1836d59a44325ba397538679c39db5dd096fca8c6c03ad3d063866e44f589",
+          "body_hash": "6c0e6d91e085aae953e3cca0408f8d0d27724485f13e00605c7667b975268742"
+        },
+        "tests::production_platform::harness_approval_gate_and_workflow_dag_execution": {
+          "file": "tests/production_platform.rs",
+          "signature_hash": "3d622f290bdfef1f49ceec3fe5d3602c436ec6617972e3eba26c9dd5d2c4c35a",
+          "body_hash": "0df688c03e9d6e94d60e69cc5a6e7f3adc36d4db12d202e918cc7ace2289927c"
+        }
+      }
+    },
+    "operation.ops_platform::save_settings": {
+      "signatures": {
+        "crate::settings::Settings::save": {
+          "file": "src/settings.rs",
+          "signature_hash": "c24a0556dbbda29162ef0282c1cedcd22e99b780ba8744cb297052244a8f6576"
+        }
+      },
+      "verifier_symbols": {
+        "crate::settings::tests::a_save_lays_only_what_changed_over_the_file_as_it_is": {
+          "file": "src/settings.rs",
+          "signature_hash": "1108fe82bf6ad94d00fd6473724d27c2fea7a326ee76eab82c5d3970ac8a30c4",
+          "body_hash": "058dd779e7932f4d6be4ead27a623b035952cf3760f77d25be7c0185b8c85c0f"
+        },
+        "crate::settings::tests::saving_is_atomic_goes_only_to_the_target_and_stores_only_what_differs": {
+          "file": "src/settings.rs",
+          "signature_hash": "0dd82c84b41eebb3e9ccf2e1904a9d0d724e1ccf51c47694e65b88565a50037e",
+          "body_hash": "2aa0df66cb6f9ca877443a011c56f794ea7428d2058737833d37bda7ec9b579a"
+        }
+      }
+    },
+    "operation.ops_platform::submit_job": {
+      "signatures": {
+        "crate::ops::jobs::JobManager::submit": {
+          "file": "src/ops/jobs.rs",
+          "signature_hash": "ba866751e08e24f7591ec53570266c34d327adfd3084bf924a08691bdcba463f"
+        }
+      },
+      "verifier_symbols": {
+        "tests::bus::a_job_pushes_its_state_progress_and_rows_through_every_door": {
+          "file": "tests/bus.rs",
+          "signature_hash": "64463aaa38d173c8068b8920cb114dd9d25491bc1bb52919e3934bf60676900b",
+          "body_hash": "874eeb783d78c6f97528e3a5ab2403bf69c1d9151845701f9f540e8bd75fff5c"
+        }
+      }
+    },
+    "operation.tachibana_core::fork_session": {
+      "signatures": {
+        "crates::tachibana-core::src::state::PagedKvLayer::clone": {
+          "file": "crates/tachibana-core/src/state.rs",
+          "signature_hash": "3000cc569dabf721dede3388b22c96acb47582a53b040cb31ca535bf8f965d35"
+        }
+      },
+      "verifier_symbols": {
+        "crates::tachibana-core::src::state::tests::paged_kv_cow_fork_shares_prefix_pages_and_isolates_mutations": {
+          "file": "crates/tachibana-core/src/state.rs",
+          "signature_hash": "a91d03e8d51a142b968b35097049cb244e766707eb9e3e5c7ebaa8e48940050b",
+          "body_hash": "292e0841969e96a8bb2dff84f061e26a1ab0aa3b09caa5d0407a5573ac98504c"
+        }
+      }
+    },
+    "operation.tachibana_core::load_model": {
+      "signatures": {
+        "crates::tachibana-core::src::config::ModelConfig::precision_capabilities": {
+          "file": "crates/tachibana-core/src/config.rs",
+          "signature_hash": "79092a10e7570f6c7235e55381480215b6c5c5ae86a66d875fbddc41eea494ea"
+        },
+        "crates::tachibana-core::src::model::Model::load": {
+          "file": "crates/tachibana-core/src/model.rs",
+          "signature_hash": "30f605c6bad9a7f87bf9b3b525f908d552493e0a41d46c2611589dce7ab035c3"
+        }
+      },
+      "verifier_symbols": {
+        "crates::tachibana-core::src::transformer::tests::transformer_config_and_moe_3d_validation_reject_invalid_shapes": {
+          "file": "crates/tachibana-core/src/transformer.rs",
+          "signature_hash": "6895ab0fd7a359573b085977f5484dcdb9794c59ff658416265fcd46b276567c",
+          "body_hash": "d2a1fe5308408279f9cdc7a37b4c541950f77071479ea2ff22783361d31cad11"
+        },
+        "tests::core_phase2::mmap_safetensors_single_and_sharded_archive_load_and_compute": {
+          "file": "tests/core_phase2.rs",
+          "signature_hash": "d9f16b7307f679af4242290fc9fa8d68104cd8c0af420e0e244292186d8cf7f8",
+          "body_hash": "82624205fec16c844a570ff9ad275cac1d33ed7641c076ebb0b23102182a4e98"
+        }
+      }
+    },
+    "operation.tachibana_core::step_session": {
+      "signatures": {
+        "crates::tachibana-core::src::model::Session::step": {
+          "file": "crates/tachibana-core/src/model.rs",
+          "signature_hash": "2002b2bf1691120b6fb5ed2e657f3193d0f88d4a0f6e061cded1446422ab30bc"
+        },
+        "crates::tachibana-core::src::model::probe::ProbeState::visit": {
+          "file": "crates/tachibana-core/src/model/probe.rs",
+          "signature_hash": "127716865481a14745e22d094a84031c9a122328310fa51538f99d5d5e102a68"
+        }
+      },
+      "verifier_symbols": {
+        "tests::core_phase2::compact_load_halves_memory_and_matches_native_logits": {
+          "file": "tests/core_phase2.rs",
+          "signature_hash": "4bdc7f1a9c0a2315466a2814636f346f3b02140bdb8ec8e2301dcd9057b7882b",
+          "body_hash": "1a5b643a09cbe5a71bf2826d04b838ebbb3598e99405fda2e5e7340524156bf1"
+        },
+        "tests::core_phase2::gguf_v3_mmap_reader_and_fused_quant_matvec_matmul": {
+          "file": "tests/core_phase2.rs",
+          "signature_hash": "0f5e7657fc914522b1f738fffb5e46954ed5f004fd12255a2962dccbf259c9b4",
+          "body_hash": "f529096bc9d7c6271336f496225185e852efa9fc20c02c4953fcbad974b8b21b"
+        }
+      }
+    },
+    "operation.transports::remote_client_call": {
+      "signatures": {
+        "crate::client::RemoteClient::call": {
+          "file": "src/client.rs",
+          "signature_hash": "47c57cd20622b52996c6aa84927adf8a757ee28be0598d78ca5d0243880e08a8"
+        }
+      },
+      "verifier_symbols": {
+        "tests::production_platform::auth_acl_http_mcp_and_remote_client_end_to_end": {
+          "file": "tests/production_platform.rs",
+          "signature_hash": "9c7ef292bbcd4281a992db9497ee7e724b14213bf5b2e36922207db95cc13df2",
+          "body_hash": "87579ab4c8be99d2bcea1bfa19822c01d7d132fabc0bdaf647761037999d5c98"
+        }
+      }
+    },
+    "operation.transports::serve_daemon_request": {
+      "signatures": {
+        "crate::server::api_call": {
+          "file": "src/server.rs",
+          "signature_hash": "e58c0f7c60c7fb1c17098f90a00963cfb1bb06d95ce6f1df993fd9ab751bcaf4"
+        },
+        "crate::server::authenticate": {
+          "file": "src/server.rs",
+          "signature_hash": "a479c8c90eb5da206325428966eb4f02bdbaf83ac61ef6bfda0ebfbdb3761a4c"
+        },
+        "crate::server::build_router": {
+          "file": "src/server.rs",
+          "signature_hash": "4dd33fb4356f80715cc9a91a1ff75cb68a7becb5c4ef87c0d96fa0b81c5c57ca"
+        }
+      },
+      "verifier_symbols": {
+        "tests::production_platform::auth_acl_http_mcp_and_remote_client_end_to_end": {
+          "file": "tests/production_platform.rs",
+          "signature_hash": "9c7ef292bbcd4281a992db9497ee7e724b14213bf5b2e36922207db95cc13df2",
+          "body_hash": "87579ab4c8be99d2bcea1bfa19822c01d7d132fabc0bdaf647761037999d5c98"
+        },
+        "tests::production_platform::red_team_security_hardening_all_seven_findings": {
+          "file": "tests/production_platform.rs",
+          "signature_hash": "d71bcbe29022e352603dcbd790c1d54dfe26de15d66b23429f9604cb9dc41edb",
+          "body_hash": "15e439670bb0002a790f8ec35f97a6c0c7b8f343aa51b703eb2cc0f0406c51f4"
+        }
+      }
+    },
+    "operation.transports::serve_local_web": {
+      "signatures": {
+        "crate::web::Inner::route": {
+          "file": "src/web/mod.rs",
+          "signature_hash": "f7d565266c2851e2269728489b478f5075c9739425abf7944b49d8d845ac3c46"
+        },
+        "crate::web::Server::addr": {
+          "file": "src/web/mod.rs",
+          "signature_hash": "139681198d0bc10c15045bd00f3df972718cbecfa4aff826a29de466d84dac97"
+        }
+      },
+      "verifier_symbols": {
+        "tests::web::binds_loopback_only": {
+          "file": "tests/web.rs",
+          "signature_hash": "84278a8d44e01bcad32811941c96f1724f9ded80abf0844c01fe23e75a5fe67a",
+          "body_hash": "2c23d3da64f650b66b5522049af7fa21ef3fb105d18df85a6fa450cda5ec4a9f"
+        },
+        "tests::web::foreign_origin_is_refused": {
+          "file": "tests/web.rs",
+          "signature_hash": "70598e888b9bc1b136d8780a6e80a67d8a85e76a35de704ef49282aebf2098a2",
+          "body_hash": "d9ec55a08585f0af5ee53aba59d2c6a873c29639010439a92953cba45b1d5fe3"
+        },
+        "tests::web::the_code_works_once": {
+          "file": "tests/web.rs",
+          "signature_hash": "0baa81c382e4bd5d360f5109f1517923b48451d7e60d66fb66061e122862e245",
+          "body_hash": "68db526223210537fe92ff841a1b9dc015b4209e85d4782fa22b8dfef3ccb569"
+        }
+      }
+    },
+    "operation.transports::serve_mcp_rpc": {
+      "signatures": {
+        "crate::mcp::Server::handle": {
+          "file": "src/mcp/mod.rs",
+          "signature_hash": "7debda3daf5dafc613733d99bec5dbbf4ed314c2facdafe2c13179153e7883c7"
+        },
+        "crate::mcp::handle_http_jsonrpc": {
+          "file": "src/mcp/mod.rs",
+          "signature_hash": "664f626abaaf49c6eb8f5240c100d3490715ce338c47e2440ee9f773dc689e27"
+        }
+      },
+      "verifier_symbols": {
+        "tests::mcp::legacy_handshake_is_still_served": {
+          "file": "tests/mcp.rs",
+          "signature_hash": "f64421447aded165771e25254bf9fbf09df025795cc5e24b0796e2d8d9e02c16",
+          "body_hash": "720c60d44d92cc6293648ef8878c0741a8bec7cae11e8159648229f338724b13"
+        },
+        "tests::mcp::modern_session_end_to_end": {
+          "file": "tests/mcp.rs",
+          "signature_hash": "9ae1ec89466d8429b8a6c264305133ccdcf1bc37e251bbe6cb9ea585260e36a2",
+          "body_hash": "d0a6105a0b9374294fa6a032b8362a226c64b81fad4dbb6d8276475eb9f4f7cd"
+        }
+      }
+    },
+    "operation.tui::tui_bus_dispatch": {
+      "signatures": {
+        "crate::tui::client::Client::spawn": {
+          "file": "src/tui/client.rs",
+          "signature_hash": "752ea848c73ae93528e2d511b7ab7149d20053ba8f025bc030e3c40c8b58bf23"
+        }
+      }
+    },
+    "operation.web_app::web_bus_call": {
+      "signatures": {
+        "web::src::bus::client::call": {
+          "file": "web/src/bus/client.ts",
+          "signature_hash": "095ca9be2cf33ca3af090ba7157946a9a6454e40b1b3f468818d9e60e158161b"
+        }
+      },
+      "verifier_symbols": {
+        "web::src::bus::bus.test::call::cancels_the_call_on_the_server_when_its_signal_is_aborted": {
+          "file": "web/src/bus/bus.test.ts",
+          "body_hash": "acbea59a463bab089fac6b2e72cdb2ef4907585fc466ce62510b975640c50ec2"
+        },
+        "web::src::bus::bus.test::call::posts_the_op_its_arguments_a_call_id_of_this_window_and_the_two_headers": {
+          "file": "web/src/bus/bus.test.ts",
+          "body_hash": "9b026bf3d88588411e520810f14f910ceb0064f6dfaf8c7642efc5e7c28ed3e5"
+        },
+        "web::src::bus::bus.test::call::rejects_with_the_core_s_kind_message_and_assessment": {
+          "file": "web/src/bus/bus.test.ts",
+          "body_hash": "b15d96340df47fbb578c36de4ae01572e1ecdf1769f98ab8d49b2e0ff5d185bd"
+        }
+      }
+    },
+    "operation.web_app::web_sse_subscribe": {
+      "signatures": {
+        "web::src::bus::events::startStream": {
+          "file": "web/src/bus/events.ts",
+          "signature_hash": "c122cb5f662b9ad627d40aafcfd2dac0745a00b531339ec9a747558947cc9782"
+        }
+      },
+      "verifier_symbols": {
+        "tests::web::a_reader_that_fell_behind_the_ring_is_told": {
+          "file": "tests/web.rs",
+          "signature_hash": "a9b3fea011454fa1b01d67b00a62911836158b5eabf51def314e7340d667b452",
+          "body_hash": "8018e7404c419aeb73b439d2580b9130f19f4d811ef6cfb1743c2655fd6ba8d7"
+        },
+        "web::src::bus::bus.test::the_event_stream::opens_with_the_topics_and_the_headers_and_goes_on_after_the_last_event_it_saw": {
+          "file": "web/src/bus/bus.test.ts",
+          "body_hash": "565835627cf47ec2c309deeac011a56e460a3f4a8dcab48cc6f76f937d801d1c"
+        }
+      }
+    },
+    "config.eval_chat_lab::chat_kv_mode": {
+      "signatures": {
+        "crate::chat::KvMode": {
+          "file": "src/chat.rs",
+          "signature_hash": "83aeb65bf9c48511c3a9524d406e57864b457d4eff4fd6480b66b9897d621215"
+        }
+      }
+    },
+    "config.ops_platform::mem_guard_policy": {
+      "signatures": {
+        "crate::resources::Policy": {
+          "file": "src/resources.rs",
+          "signature_hash": "be6277c3e0fa6277ae179e1041b01e0f3297caffb1372815239f30a973c592a9"
+        }
+      }
+    },
+    "config.tachibana_core::kv_dtype": {
+      "signatures": {
+        "crates::tachibana-core::src::state::KvDtype": {
+          "file": "crates/tachibana-core/src/state.rs",
+          "signature_hash": "91ebe81d1bd0927d67340f7e11eb66b073e81fb9d8879802df792992b04f65ce"
+        }
+      }
+    },
+    "config.transports::web_assets_embedded": {
+      "signatures": {
+        "crate::web::assets::BUILT": {
+          "file": "src/web/assets.rs",
+          "signature_hash": "87b3e933115e569f56ead7001cab4803f127609474408727f8b029a410d2c3d8"
+        }
+      }
+    }
+  }
+}
