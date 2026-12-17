@@ -3,7 +3,7 @@
 // artifact output rendering, Run Cell / Run Above / Run Below / Run All, op snippet drawer,
 // bi-directional DAG compilation, and 1-click handoff to Lab Result, 3D Observatory, & Schedules.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { openExplore } from "../actions/effects";
 import { call, cancel } from "../bus/client";
@@ -15,6 +15,8 @@ import { status, useStore } from "../store/store";
 import { tables } from "../store/tables";
 import { loadNodeCatalog, snippetForDescriptor } from "./catalog";
 import type { NodeDescriptor, WorkflowGraph } from "./catalog";
+
+const LazyRichMarkdown = lazy(() => import("../components/ui/RichMarkdown"));
 
 export interface NotebookCell {
   id: string;
@@ -120,22 +122,6 @@ function RichValue({
         </div>
       )}
       <pre className="nb-out-pre">{JSON.stringify(val, null, 2)}</pre>
-    </div>
-  );
-}
-
-function MarkdownPreview({ text }: { text: string }) {
-  const lines = text.split("\n");
-  return (
-    <div className="nb-md-view">
-      {lines.map((line, i) => {
-        if (line.startsWith("### ")) return <h4 key={i}>{line.slice(4)}</h4>;
-        if (line.startsWith("## ")) return <h3 key={i}>{line.slice(3)}</h3>;
-        if (line.startsWith("# ")) return <h2 key={i}>{line.slice(2)}</h2>;
-        if (line.startsWith("- ") || line.startsWith("* ")) return <div key={i} className="nb-md-li">• {line.slice(2)}</div>;
-        if (!line.trim()) return <div key={i} className="nb-md-gap" />;
-        return <p key={i}>{line}</p>;
-      })}
     </div>
   );
 }
@@ -505,8 +491,10 @@ export function Notebook({
                 </div>
 
                 {cell.kind === "markdown" && !mdEdit ? (
-                  <div onDoubleClick={() => setEditingMd((prev) => ({ ...prev, [cell.id]: true }))}>
-                    <MarkdownPreview text={cell.source} />
+                  <div className="nb-md-view" onDoubleClick={() => setEditingMd((prev) => ({ ...prev, [cell.id]: true }))}>
+                    <Suspense fallback={<span className="md-fallback">{cell.source}</span>}>
+                      <LazyRichMarkdown text={cell.source} />
+                    </Suspense>
                   </div>
                 ) : cell.kind === "code" ? (
                   <CodeEditor
@@ -519,19 +507,14 @@ export function Notebook({
                     placeholder="# Write TachibanaScript (Shift+Enter to run)…"
                   />
                 ) : (
-                  <textarea
-                    className="nb-editor"
-                    spellCheck={true}
-                    rows={Math.max(3, Math.min(18, cell.source.split("\n").length + 1))}
+                  <CodeEditor
+                    language="markdown"
+                    ariaLabel={`Markdown cell ${idx + 1}`}
+                    minRows={Math.max(3, Math.min(18, cell.source.split("\n").length + 1))}
                     value={cell.source}
-                    onFocus={() => setActiveCellId(cell.id)}
-                    onChange={(e) => updateCell(cell.id, e.target.value)}
-                    onKeyDown={(e) => {
-                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                        e.preventDefault();
-                        setEditingMd((prev) => ({ ...prev, [cell.id]: false }));
-                      }
-                    }}
+                    onChange={(next) => updateCell(cell.id, next)}
+                    onRunShortcut={() => setEditingMd((prev) => ({ ...prev, [cell.id]: false }))}
+                    placeholder="Write Markdown & KaTeX math ($...$ / $$...$$) (Shift+Enter to preview)…"
                   />
                 )}
 

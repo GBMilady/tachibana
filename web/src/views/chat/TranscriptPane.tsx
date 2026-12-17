@@ -1,7 +1,7 @@
 // Extracted Chat Transcript pane: renders multi-turn streaming conversation, per-turn
 // token/speed/seed stats, flag buttons, and replaced-turn preference-pair capture.
 
-import { useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { TextButton } from "../../controls/TextButton";
 import { tip } from "../../controls/tip";
@@ -10,12 +10,42 @@ import { FlagButtons } from "../../panels/Inspector";
 import { shownTurns } from "../../store/chat";
 import type { ChatMirror } from "../../store/chat";
 
+const LazyRichMarkdown = lazy(() => import("../../components/ui/RichMarkdown"));
+
+const RICH_MD_PATTERNS: readonly RegExp[] = [
+  /```/,
+  /^#{1,6}\s+\S/m,
+  /^\s*(?:[-*+]\s+\S|\d+\.\s+\S)/m,
+  /^\s*>\s+\S/m,
+  /\*\*[^*\n]+\*\*/,
+  /__[^_\n]+__/,
+  /(?:^|[\s(])\*[^*\s][^*\n]*?\*(?=[\s.,!?;:)]|$)/,
+  /`[^`\n]+`/,
+  /\|.+\|\s*\n\s*\|?[\s:-]+\|/,
+  /\[[^\]\n]+\]\([^)\n]+\)/,
+  /\$\$[\s\S]+?\$\$/,
+  /(?<!\$)\$(?!\s)[^$\n]+?(?<!\s)\$(?!\$)/,
+];
+
+/** Returns true when a completed reply contains Markdown or KaTeX math syntax. */
+export function hasRichMarkdown(text: string): boolean {
+  if (!text) return false;
+  return RICH_MD_PATTERNS.some((re) => re.test(text));
+}
+
 function Reply({ text, mood, raw, streaming }: { text: string; mood: string; raw: boolean; streaming: boolean }) {
+  const rich = !raw && !streaming && hasRichMarkdown(text);
   return (
     <span className="said-wrap">
       {!raw && mood ? <span className="mood">[{mood}] </span> : null}
       <span className="said">
-        {text}
+        {rich ? (
+          <Suspense fallback={<span className="md-fallback">{text}</span>}>
+            <LazyRichMarkdown text={text} />
+          </Suspense>
+        ) : (
+          text
+        )}
         {streaming ? <span className="cursor" /> : null}
       </span>
     </span>

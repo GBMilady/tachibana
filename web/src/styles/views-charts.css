@@ -1,0 +1,122 @@
+/* ECharts 6 Canvas & Scientific Chart Controls.
+   Every colour strictly references role variables from themes.css (`var(--*)` / `color-mix`). */
+
+.echart-shell {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.echart-host {
+  width: 100%;
+  height: var(--echart-h, 180px);
+  display: block;
+}
+
+.echart-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--mono);
+  font-size: var(--t-key);
+  color: var(--faint);
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+  pointer-events: none;
+}
+
+.echart-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  flex-wrap: wrap;
+}
+
+.echart-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--ctl-r);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--t-key);
+  line-height: 1;
+  white-space: nowrap;
+  transition: background var(--quick), color var(--quick), border-color var(--quick);
+}
+
+.echart-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+  border-color: var(--muted);
+}
+
+.echart-btn[aria-pressed="true"] {
+  background: var(--sel);
+  color: var(--text);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.echart-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* MetricChart header controls */
+
+.mchart-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.mchart-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Lab Sections: Heatmap & Scatter mode bar + canvas frames */
+
+.section-view-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  flex-wrap: wrap;
+  padding: 0 var(--s3) var(--s1) var(--gutter);
+  font-size: var(--t-small);
+}
+
+.section-view-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  flex-wrap: wrap;
+}
+
+.section-view-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--rule);
+  margin: 0 2px;
+}
+
+.hm-canvas-wrap,
+.scatter-canvas-wrap {
+  margin: var(--s1) var(--s3) var(--s1) var(--gutter);
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r);
+  background: color-mix(in srgb, var(--raised) 35%, var(--surface));
+  overflow: hidden;
+}

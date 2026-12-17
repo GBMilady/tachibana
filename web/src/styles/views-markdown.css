@@ -1,0 +1,306 @@
+/* Rich AST Markdown + KaTeX typography for Notebook cells and Chat transcript.
+   Strictly themed via CSS custom properties from themes.css and app.css. */
+
+.md-fallback {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rich-md {
+  font-family: var(--ui);
+  font-size: var(--t-body);
+  line-height: 1.58;
+  color: var(--text);
+  white-space: normal;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+
+.rich-md-inline {
+  display: inline;
+}
+
+.said .rich-md {
+  font-size: var(--t-read);
+  line-height: 1.6;
+}
+
+.rich-md > :first-child {
+  margin-top: 0;
+}
+
+.rich-md > :last-child {
+  margin-bottom: 0;
+}
+
+/* ---- Headings ---- */
+.rich-md h1,
+.rich-md h2,
+.rich-md h3,
+.rich-md h4 {
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.3;
+  margin: var(--s3) 0 var(--s2) 0;
+}
+
+.rich-md h1 {
+  font-size: 1.25rem;
+  padding-bottom: var(--s1);
+  border-bottom: 1px solid var(--rule);
+}
+
+.rich-md h2 {
+  font-size: 1.08rem;
+  padding-bottom: 3px;
+  border-bottom: 1px solid color-mix(in srgb, var(--rule) 70%, transparent);
+}
+
+.rich-md h3 {
+  font-size: 0.96rem;
+}
+
+.rich-md h4 {
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+
+/* ---- Paragraphs & inline emphasis ---- */
+.rich-md p,
+.nb-md-view .rich-md p {
+  margin: 0 0 var(--s2) 0;
+  color: var(--text);
+}
+
+.rich-md strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.rich-md em {
+  font-style: italic;
+}
+
+.rich-md del {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.rich-md hr {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  margin: var(--s3) 0;
+}
+
+/* ---- Lists (restore markers over app.css reset) ---- */
+.rich-md ul,
+.rich-md ol {
+  margin: 0 0 var(--s2) 0;
+  padding-left: 1.45em;
+}
+
+.rich-md ul {
+  list-style: disc;
+}
+
+.rich-md ol {
+  list-style: decimal;
+}
+
+.rich-md ul.contains-task-list {
+  list-style: none;
+  padding-left: 0.35em;
+}
+
+.rich-md li {
+  margin: 2px 0;
+}
+
+.rich-md li > ul,
+.rich-md li > ol {
+  margin-top: var(--s1);
+  margin-bottom: 0;
+}
+
+.rich-md input[type="checkbox"] {
+  margin-right: 6px;
+  accent-color: var(--accent);
+  vertical-align: middle;
+}
+
+/* ---- Blockquotes ---- */
+.rich-md blockquote {
+  margin: 0 0 var(--s2) 0;
+  padding: var(--s1) var(--s3);
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--raised) 65%, var(--surface));
+  border-radius: 0 var(--ctl-r) var(--ctl-r) 0;
+  color: var(--muted);
+}
+
+.rich-md blockquote p {
+  color: var(--muted);
+}
+
+/* ---- Inline code pills ---- */
+.rich-md :not(pre) > code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: var(--ctl-r);
+  background: var(--raised);
+  border: 1px solid color-mix(in srgb, var(--rule) 75%, transparent);
+  color: var(--text);
+}
+
+/* ---- Fenced code blocks & Copy bar ---- */
+.md-code-block {
+  margin: 0 0 var(--s2) 0;
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r);
+  background: var(--raised);
+  overflow: hidden;
+}
+
+.md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--raised) 72%, var(--surface));
+}
+
+.md-code-lang {
+  font-family: var(--mono);
+  font-size: var(--t-key);
+  color: var(--muted);
+  text-transform: lowercase;
+}
+
+.md-code-copy {
+  font-family: var(--mono);
+  font-size: var(--t-key);
+  line-height: 1;
+  color: var(--muted);
+  padding: 3px 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r);
+  background: var(--surface);
+  transition: border-color var(--quick), color var(--quick), background var(--quick);
+}
+
+.md-code-copy:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.md-code-copy[data-copied="true"] {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.md-pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: var(--t-small);
+  line-height: 1.5;
+}
+
+.md-pre code {
+  font-family: inherit;
+  font-size: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  white-space: pre;
+}
+
+/* ---- GFM Tables ---- */
+.md-table-wrap {
+  margin: 0 0 var(--s2) 0;
+  overflow-x: auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r);
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-small);
+}
+
+.md-table th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--raised);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--rule);
+  white-space: nowrap;
+}
+
+.md-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--rule) 55%, transparent);
+  color: var(--text);
+  vertical-align: top;
+}
+
+.md-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.md-table tbody tr:hover {
+  background: var(--hover);
+}
+
+/* ---- Safe non-navigating links & image badges ---- */
+.md-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+  cursor: default;
+}
+
+.md-img-badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--mono);
+  font-size: var(--t-key);
+  padding: 1px 6px;
+  border-radius: var(--ctl-r);
+  border: 1px solid var(--rule);
+  background: var(--raised);
+  color: var(--muted);
+}
+
+/* ---- KaTeX math rendering & horizontal overflow scrolling ---- */
+.rich-md .katex {
+  font-size: 1.04em;
+  color: var(--text);
+}
+
+.rich-md .katex-display {
+  margin: var(--s2) 0;
+  padding: var(--s1) 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+}
+
+.rich-md .katex-display > .katex {
+  white-space: nowrap;
+}
+
+.rich-md .katex-error {
+  color: var(--error) !important;
+  font-family: var(--mono);
+  font-size: var(--t-small);
+}

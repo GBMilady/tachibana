@@ -4,7 +4,10 @@
 // custom property (`--v`, `--cols`) or an attribute of an SVG element React builds; a
 // colour is a role, named by the core and put on as the custom property `--c`.
 
-import { Fragment } from "react";
+import { Fragment, useCallback, useMemo, useRef, useState } from "react";
+import type { ECElementEvent, EChartsCoreOption } from "echarts/core";
+import { canUseCanvas, EChartCanvas } from "../components/ui/EChartCanvas";
+import type { ChartTheme, EChartCanvasHandle } from "../components/ui/EChartCanvas";
 import { heatClass } from "../controls/Tokens";
 import { Meter } from "../controls/Meter";
 import { Table } from "../controls/Table";
@@ -60,7 +63,23 @@ function strength(v: number | null, scale: HeatmapSection["scale"]): number {
   return scale.max > scale.min ? (v - scale.min) / (scale.max - scale.min) : 1;
 }
 
+function safeChartSlug(title: string, fallback: string): string {
+  const clean = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return clean || fallback;
+}
+
 function Heatmap({ s, ui }: { s: HeatmapSection; ui: SectionUi }) {
+  const canvasSupported = useMemo(() => canUseCanvas(), []);
+  const isLarge = s.rows.length > 16 || s.cols.length > 16;
+  const defaultView: "grid" | "canvas" = canvasSupported && isLarge ? "canvas" : "grid";
+  const [viewOverride, setViewOverride] = useState<"grid" | "canvas" | null>(null);
+  const [exported, setExported] = useState(false);
+  const chartRef = useRef<EChartCanvasHandle | null>(null);
+  const viewMode = viewOverride ?? defaultView;
+
   const at = s.cells[ui.row]?.[ui.col];
   // the selected row's largest values, as bars
   const top = s.row_bars
@@ -70,38 +89,278 @@ function Heatmap({ s, ui }: { s: HeatmapSection; ui: SectionUi }) {
         .sort((a, b) => Math.abs(b.cell.v ?? 0) - Math.abs(a.cell.v ?? 0))
         .slice(0, 8)
     : [];
+
+  const buildOption = useCallback(
+    (theme: ChartTheme): EChartsCoreOption => {
+      const points: {
+        value: [number, number, number];
+        cellText: string;
+        cellNum?: string;
+        cellDetail?: string[];
+        itemStyle?: Record<string, unknown>;
+      }[] = [];
+
+      for (let r = 0; r < s.rows.length; r += 1) {
+        const rowCells = s.cells[r] ?? [];
+        for (let c = 0; c < s.cols.length; c += 1) {
+          const cell = rowCells[c];
+          if (!cell || cell.v === null) continue;
+          const isSelected = r === ui.row && c === ui.col;
+          points.push({
+            value: [c, r, cell.v],
+            cellText: cell.text,
+            cellNum: cell.num,
+            cellDetail: cell.detail,
+            itemStyle: isSelected ? { borderColor: theme.focus, borderWidth: 2 } : undefined,
+          });
+        }
+      }
+
+      const rawMin = s.scale.min ?? 0;
+      const rawMax = s.scale.max ?? 1;
+      const diverging = s.scale.diverging;
+      const far = Math.max(Math.abs(rawMin), Math.abs(rawMax), 1e-6);
+      const vmMin = diverging ? -far : rawMin;
+      const vmMax = diverging ? far : rawMax > rawMin ? rawMax : rawMin + 1;
+      const showSlider = s.cols.length > 16;
+
+      const dataZoom: Record<string, unknown>[] = [
+        { type: "inside", xAxisIndex: 0, filterMode: "none" },
+        { type: "inside", yAxisIndex: 0, filterMode: "none" },
+      ];
+      if (showSlider) {
+        dataZoom.push({
+          type: "slider",
+          xAxisIndex: 0,
+          filterMode: "none",
+          height: 16,
+          bottom: 4,
+          borderColor: theme.rule,
+          backgroundColor: theme.surface,
+          fillerColor: theme.sel,
+          handleStyle: { color: theme.accent, borderColor: theme.accent },
+          textStyle: { color: theme.muted, fontFamily: theme.monoFont, fontSize: 10 },
+        });
+      }
+
+      return {
+        animation: false,
+        backgroundColor: "transparent",
+        textStyle: { color: theme.text, fontFamily: theme.monoFont, fontSize: 10 },
+        grid: {
+          left: 72,
+          right: 64,
+          top: 14,
+          bottom: showSlider ? 52 : s.cols.length > 10 ? 44 : 28,
+        },
+        tooltip: {
+          position: "top",
+          renderMode: "richText",
+          confine: true,
+          backgroundColor: theme.raised,
+          borderColor: theme.rule,
+          borderWidth: 1,
+          textStyle: { color: theme.text, fontFamily: theme.monoFont, fontSize: 11 },
+          formatter: (params: unknown) => {
+            const item = params as {
+              value?: [number, number, number];
+              data?: { cellText?: string; cellNum?: string; cellDetail?: string[] };
+            };
+            if (!Array.isArray(item.value)) return "";
+            const c = Number(item.value[0]);
+            const r = Number(item.value[1]);
+            const lines = [
+              `${s.rows[r] ?? ""} × ${s.cols[c] ?? ""}`,
+              item.data?.cellNum ?? item.data?.cellText ?? String(item.value[2]),
+            ];
+            if (item.data?.cellDetail?.length) {
+              lines.push(...item.data.cellDetail);
+            }
+            return lines.join("\n");
+          },
+        },
+        xAxis: {
+          type: "category",
+          data: s.cols,
+          axisLine: { lineStyle: { color: theme.rule } },
+          axisTick: { show: false },
+          axisLabel: {
+            color: theme.muted,
+            fontFamily: theme.monoFont,
+            fontSize: 10,
+            rotate: s.cols.length > 10 ? 35 : 0,
+          },
+        },
+        yAxis: {
+          type: "category",
+          data: s.rows,
+          inverse: true,
+          axisLine: { lineStyle: { color: theme.rule } },
+          axisTick: { show: false },
+          axisLabel: { color: theme.muted, fontFamily: theme.monoFont, fontSize: 10 },
+        },
+        visualMap: {
+          type: "continuous",
+          min: vmMin,
+          max: vmMax,
+          calculable: true,
+          orient: "vertical",
+          right: 6,
+          top: "middle",
+          itemWidth: 10,
+          itemHeight: 132,
+          precision: 3,
+          textStyle: { color: theme.muted, fontFamily: theme.monoFont, fontSize: 9 },
+          inRange: {
+            color: diverging
+              ? [theme.warn, theme.surface, theme.bar]
+              : [theme.heat0, theme.heat1, theme.heat2, theme.heat3, theme.heat4],
+          },
+        },
+        dataZoom,
+        series: [
+          {
+            name: s.title,
+            type: "heatmap",
+            data: points,
+            label: {
+              show: s.rows.length <= 12 && s.cols.length <= 12,
+              color: theme.text,
+              fontFamily: theme.monoFont,
+              fontSize: 9,
+              formatter: (p: { data?: { cellText?: string } }) => p.data?.cellText ?? "",
+            },
+            emphasis: {
+              itemStyle: { borderColor: theme.accent, borderWidth: 1.5 },
+            },
+          },
+        ],
+      };
+    },
+    [s.cells, s.cols, s.rows, s.scale.diverging, s.scale.max, s.scale.min, s.title, ui.col, ui.row],
+  );
+
+  const handleCellClick = useCallback(
+    (params: ECElementEvent) => {
+      if (Array.isArray(params.value) && params.value.length >= 2) {
+        ui.onMove(Number(params.value[1]), Number(params.value[0]));
+      }
+    },
+    [ui],
+  );
+
+  const handleCellDblClick = useCallback(
+    (params: ECElementEvent) => {
+      if (Array.isArray(params.value) && params.value.length >= 2) {
+        ui.onOpen(Number(params.value[1]), Number(params.value[0]));
+      }
+    },
+    [ui],
+  );
+
+  const handleExportPng = useCallback(() => {
+    const url = chartRef.current?.exportPng(safeChartSlug(s.title, "heatmap"));
+    if (url) {
+      setExported(true);
+      setTimeout(() => setExported(false), 1200);
+    }
+  }, [s.title]);
+
+  const gridNode = (
+    <div className="heatmap" role="grid" aria-label={s.title} style={vars({ "--cols": s.cols.length })}>
+      <span className="hm-head" />
+      {s.cols.map((c, i) => (
+        <span key={i} className="hm-head mono cut" title={c}>
+          {c}
+        </span>
+      ))}
+      {s.rows.map((label, r) => (
+        <Fragment key={r}>
+          <span className="hm-label mono muted cut" title={label}>
+            {label}
+          </span>
+          {(s.cells[r] ?? []).map((cell, c) => (
+            <span
+              key={c}
+              role="gridcell"
+              className="hm-cell mono cut"
+              aria-selected={r === ui.row && c === ui.col}
+              data-below={s.scale.diverging && (cell.v ?? 0) < 0 ? "" : undefined}
+              title={[cell.num, ...(cell.detail ?? [])].filter(Boolean).join("\n")}
+              style={vars({ "--v": strength(cell.v, s.scale) })}
+              onClick={() => ui.onMove(r, c)}
+              onDoubleClick={() => ui.onOpen(r, c)}
+            >
+              {cell.text}
+            </span>
+          ))}
+        </Fragment>
+      ))}
+    </div>
+  );
+
+  const canvasHeight = Math.max(220, Math.min(540, s.rows.length * 22 + (s.cols.length > 16 ? 88 : 56)));
+
   return (
     <>
-      <div className="heatmap" role="grid" aria-label={s.title} style={vars({ "--cols": s.cols.length })}>
-        <span className="hm-head" />
-        {s.cols.map((c, i) => (
-          <span key={i} className="hm-head mono cut" title={c}>
-            {c}
+      <div className="section-view-bar" role="toolbar" aria-label={`${s.title} display mode`}>
+        <span className="section-view-group">
+          <span className="muted">view</span>
+          <button
+            type="button"
+            className="echart-btn"
+            aria-pressed={viewMode === "grid"}
+            onClick={() => setViewOverride("grid")}
+          >
+            Grid
+          </button>
+          <button
+            type="button"
+            className="echart-btn"
+            aria-pressed={viewMode === "canvas"}
+            onClick={() => setViewOverride("canvas")}
+          >
+            Canvas
+          </button>
+        </span>
+        {viewMode === "canvas" && canvasSupported ? (
+          <span className="section-view-group">
+            <button
+              type="button"
+              className="echart-btn"
+              title="Reset zoom and pan"
+              onClick={() => chartRef.current?.resetZoom()}
+            >
+              Reset
+            </button>
+            <button
+              type="button"
+              className="echart-btn"
+              title="Export 2x PNG snapshot"
+              onClick={handleExportPng}
+            >
+              {exported ? "Saved" : "PNG"}
+            </button>
           </span>
-        ))}
-        {s.rows.map((label, r) => (
-          <Fragment key={r}>
-            <span className="hm-label mono muted cut" title={label}>
-              {label}
-            </span>
-            {(s.cells[r] ?? []).map((cell, c) => (
-              <span
-                key={c}
-                role="gridcell"
-                className="hm-cell mono cut"
-                aria-selected={r === ui.row && c === ui.col}
-                data-below={s.scale.diverging && (cell.v ?? 0) < 0 ? "" : undefined}
-                title={[cell.num, ...(cell.detail ?? [])].filter(Boolean).join("\n")}
-                style={vars({ "--v": strength(cell.v, s.scale) })}
-                onClick={() => ui.onMove(r, c)}
-                onDoubleClick={() => ui.onOpen(r, c)}
-              >
-                {cell.text}
-              </span>
-            ))}
-          </Fragment>
-        ))}
+        ) : null}
       </div>
+
+      {viewMode === "canvas" ? (
+        <EChartCanvas
+          className="hm-canvas-wrap"
+          buildOption={buildOption}
+          height={canvasHeight}
+          ariaLabel={`${s.title} heatmap`}
+          fallback={gridNode}
+          onPointClick={handleCellClick}
+          onPointDblClick={handleCellDblClick}
+          chartRef={chartRef}
+          exportName={safeChartSlug(s.title, "heatmap")}
+        />
+      ) : (
+        gridNode
+      )}
+
       {at ? (
         <p className="pad hm-at">
           <span className="muted">{`${s.rows[ui.row] ?? ""} × ${s.cols[ui.col] ?? ""}   `}</span>
@@ -197,31 +456,244 @@ function ViewTable({ s, ui }: { s: TableSection; ui: SectionUi }) {
 // ---- scatter -----------------------------------------------------------------------------------
 
 function Scatter({ s, ui }: { s: ScatterSection; ui: SectionUi }) {
+  const canvasSupported = useMemo(() => canUseCanvas(), []);
+  const defaultView: "canvas" | "svg" = canvasSupported ? "canvas" : "svg";
+  const [viewOverride, setViewOverride] = useState<"canvas" | "svg" | null>(null);
+  const [exported, setExported] = useState(false);
+  const chartRef = useRef<EChartCanvasHandle | null>(null);
+  const viewMode = viewOverride ?? defaultView;
+
   const mode = Math.min(ui.mode ?? s.mode, Math.max(0, s.by.length - 1));
-  const groups = s.groups[mode] ?? [];
-  const roleOf = (group: string) => s.roles[Math.max(0, groups.indexOf(group)) % Math.max(1, s.roles.length)] ?? "text";
+  const groups = useMemo(() => s.groups[mode] ?? [], [mode, s.groups]);
+  const roleOf = useCallback(
+    (group: string) => s.roles[Math.max(0, groups.indexOf(group)) % Math.max(1, s.roles.length)] ?? "text",
+    [groups, s.roles],
+  );
   const b = s.bounds;
   const w = b ? b.x1 - b.x0 : 1;
   const h = b ? b.y1 - b.y0 : 1;
   const at = s.points[ui.row];
+
+  const buildOption = useCallback(
+    (theme: ChartTheme): EChartsCoreOption => {
+      if (!b) return {};
+      const byGroup = new Map<
+        string,
+        {
+          value: [number, number];
+          pointIndex: number;
+          pointLabel: string;
+          groupName: string;
+          symbolSize: number;
+          itemStyle: Record<string, unknown>;
+        }[]
+      >();
+      for (const g of groups) {
+        byGroup.set(g, []);
+      }
+      s.points.forEach((p, i) => {
+        const g = p.groups[mode] ?? "";
+        const bucket = byGroup.get(g) ?? [];
+        const isSelected = i === ui.row;
+        bucket.push({
+          value: [p.x, p.y],
+          pointIndex: i,
+          pointLabel: p.label,
+          groupName: g,
+          symbolSize: isSelected ? 13 : 7,
+          itemStyle: isSelected
+            ? { borderColor: theme.focus, borderWidth: 2, opacity: 1 }
+            : { opacity: 0.85 },
+        });
+        byGroup.set(g, bucket);
+      });
+
+      const seriesList = Array.from(byGroup.entries()).map(([groupName, data]) => {
+        const color = theme.roleColor(roleOf(groupName));
+        return {
+          name: groupName || "point",
+          type: "scatter",
+          itemStyle: { color },
+          data,
+          emphasis: { scale: 1.35 },
+        };
+      });
+
+      return {
+        animation: false,
+        backgroundColor: "transparent",
+        textStyle: { color: theme.text, fontFamily: theme.monoFont, fontSize: 10 },
+        legend: {
+          show: seriesList.length > 0,
+          type: "scroll",
+          top: 6,
+          left: 12,
+          right: 12,
+          textStyle: { color: theme.muted, fontFamily: theme.monoFont, fontSize: 10 },
+          pageTextStyle: { color: theme.muted },
+        },
+        grid: {
+          left: 48,
+          right: 18,
+          top: seriesList.length > 0 ? 34 : 16,
+          bottom: 28,
+        },
+        tooltip: {
+          trigger: "item",
+          renderMode: "richText",
+          confine: true,
+          backgroundColor: theme.raised,
+          borderColor: theme.rule,
+          borderWidth: 1,
+          textStyle: { color: theme.text, fontFamily: theme.monoFont, fontSize: 11 },
+          formatter: (params: unknown) => {
+            const item = params as {
+              value?: [number, number];
+              data?: { pointLabel?: string; groupName?: string };
+            };
+            const x = Array.isArray(item.value) ? Number(item.value[0]) : 0;
+            const y = Array.isArray(item.value) ? Number(item.value[1]) : 0;
+            return [
+              item.data?.pointLabel ?? "",
+              item.data?.groupName ?? "",
+              `${x.toPrecision(4)}, ${y.toPrecision(4)}`,
+            ]
+              .filter(Boolean)
+              .join("\n");
+          },
+        },
+        xAxis: {
+          type: "value",
+          min: b.x0,
+          max: b.x1,
+          axisLine: { lineStyle: { color: theme.rule } },
+          axisLabel: { color: theme.faint, fontFamily: theme.monoFont, fontSize: 10 },
+          splitLine: { lineStyle: { color: theme.rule, type: "dashed", opacity: 0.55 } },
+        },
+        yAxis: {
+          type: "value",
+          min: b.y0,
+          max: b.y1,
+          axisLine: { lineStyle: { color: theme.rule } },
+          axisLabel: { color: theme.faint, fontFamily: theme.monoFont, fontSize: 10 },
+          splitLine: { lineStyle: { color: theme.rule, type: "dashed", opacity: 0.55 } },
+        },
+        dataZoom: [
+          { type: "inside", xAxisIndex: 0, filterMode: "none" },
+          { type: "inside", yAxisIndex: 0, filterMode: "none" },
+        ],
+        series: seriesList,
+      };
+    },
+    [b, groups, mode, roleOf, s.points, ui.row],
+  );
+
+  const handlePointClick = useCallback(
+    (params: ECElementEvent) => {
+      const data = params.data as { pointIndex?: number } | undefined;
+      if (typeof data?.pointIndex === "number") {
+        ui.onMove(data.pointIndex, 0);
+      }
+    },
+    [ui],
+  );
+
+  const handleExportPng = useCallback(() => {
+    const url = chartRef.current?.exportPng(safeChartSlug(s.title, "scatter"));
+    if (url) {
+      setExported(true);
+      setTimeout(() => setExported(false), 1200);
+    }
+  }, [s.title]);
+
+  const svgNode = b ? (
+    <svg className="scatter" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={`${s.title}: ${s.points.length} points`}>
+      {s.points.map((p, i) => (
+        <line
+          key={i}
+          className="pt"
+          x1={((p.x - b.x0) / w) * 100}
+          y1={100 - ((p.y - b.y0) / h) * 100}
+          x2={((p.x - b.x0) / w) * 100}
+          y2={100 - ((p.y - b.y0) / h) * 100}
+          data-at={i === ui.row ? "" : undefined}
+          style={vars({ "--c": `var(--${roleOf(p.groups[mode] ?? "")})` })}
+          onClick={() => ui.onMove(i, 0)}
+        >
+          <title>{`${p.label}   ${p.groups[mode] ?? ""}`}</title>
+        </line>
+      ))}
+    </svg>
+  ) : null;
+
   return (
     <>
-      <p className="pad chips">
-        <span className="muted">coloured by</span>
-        {s.by.map((name, i) => (
-          <TextButton key={name} pressed={i === mode} onPress={() => ui.onMode(i)}>
-            {name}
-          </TextButton>
-        ))}
-      </p>
-      {b ? (
-        <svg className="scatter" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={`${s.title}: ${s.points.length} points`}>
-          {s.points.map((p, i) => (
-            <line key={i} className="pt" x1={((p.x - b.x0) / w) * 100} y1={100 - ((p.y - b.y0) / h) * 100} x2={((p.x - b.x0) / w) * 100} y2={100 - ((p.y - b.y0) / h) * 100} data-at={i === ui.row ? "" : undefined} style={vars({ "--c": `var(--${roleOf(p.groups[mode] ?? "")})` })} onClick={() => ui.onMove(i, 0)}>
-              <title>{`${p.label}   ${p.groups[mode] ?? ""}`}</title>
-            </line>
+      <div className="section-view-bar">
+        <p className="chips">
+          <span className="muted">coloured by</span>
+          {s.by.map((name, i) => (
+            <TextButton key={name} pressed={i === mode} onPress={() => ui.onMode(i)}>
+              {name}
+            </TextButton>
           ))}
-        </svg>
+        </p>
+        {b ? (
+          <span className="section-view-group" role="toolbar" aria-label={`${s.title} renderer`}>
+            <button
+              type="button"
+              className="echart-btn"
+              aria-pressed={viewMode === "canvas"}
+              onClick={() => setViewOverride("canvas")}
+            >
+              Canvas
+            </button>
+            <button
+              type="button"
+              className="echart-btn"
+              aria-pressed={viewMode === "svg"}
+              onClick={() => setViewOverride("svg")}
+            >
+              SVG
+            </button>
+            {viewMode === "canvas" && canvasSupported ? (
+              <>
+                <span className="section-view-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="echart-btn"
+                  title="Reset zoom and pan"
+                  onClick={() => chartRef.current?.resetZoom()}
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  className="echart-btn"
+                  title="Export 2x PNG snapshot"
+                  onClick={handleExportPng}
+                >
+                  {exported ? "Saved" : "PNG"}
+                </button>
+              </>
+            ) : null}
+          </span>
+        ) : null}
+      </div>
+      {b ? (
+        viewMode === "canvas" ? (
+          <EChartCanvas
+            className="scatter-canvas-wrap"
+            buildOption={buildOption}
+            height={340}
+            ariaLabel={`${s.title}: ${s.points.length} points`}
+            fallback={svgNode}
+            onPointClick={handlePointClick}
+            chartRef={chartRef}
+            exportName={safeChartSlug(s.title, "scatter")}
+          />
+        ) : (
+          svgNode
+        )
       ) : (
         <p className="empty">The projection has no points.</p>
       )}

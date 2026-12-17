@@ -23,10 +23,23 @@ export default defineConfig({
         assetFileNames: "assets/app-[hash][extname]",
         manualChunks(id) {
           if (id.includes("node_modules/three")) return "three";
+          if (id.includes("node_modules/echarts") || id.includes("node_modules/zrender")) return "echarts";
+          if (
+            id.includes("node_modules/react-markdown") ||
+            id.includes("node_modules/remark-") ||
+            id.includes("node_modules/rehype-") ||
+            id.includes("node_modules/katex") ||
+            id.includes("node_modules/micromark") ||
+            id.includes("node_modules/mdast-") ||
+            id.includes("node_modules/hast-") ||
+            id.includes("node_modules/unified")
+          )
+            return "markdown";
+          if (id.includes("node_modules/@dagrejs")) return "dagre";
           if (id.includes("node_modules/@codemirror") || id.includes("node_modules/@lezer") || id.includes("node_modules/style-mod") || id.includes("node_modules/w3c-keyname") || id.includes("node_modules/crelt")) return "codemirror";
           if (id.includes("node_modules/@xyflow") || id.includes("node_modules/d3-")) return "xyflow";
           if (id.includes("node_modules/@tanstack")) return "tanstack";
-          if (id.includes("node_modules/@radix-ui") || id.includes("node_modules/@floating-ui")) return "radix";
+          if (id.includes("node_modules/@radix-ui") || id.includes("node_modules/@floating-ui") || id.includes("node_modules/react-resizable-panels")) return "radix";
           return undefined;
         },
       },
