@@ -17,7 +17,9 @@
 
 pub mod compare;
 pub mod data;
+pub mod merge;
 pub mod prefix_splice;
+pub mod provenance;
 pub mod score;
 pub mod stats;
 pub mod suite;

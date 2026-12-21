@@ -14,11 +14,13 @@
 //! The engine's `FfnHidden` / `ExpertHidden` sites sit before `expert_gain`, so captures are
 //! scaled by the gain here and a clamp is divided by it before it is handed to the engine.
 
+pub mod carve;
 pub mod controls;
 pub mod edit;
 pub mod find;
 pub mod guard;
 pub mod router;
+pub mod subspace_sketch;
 pub mod vector;
 pub mod xray;
 

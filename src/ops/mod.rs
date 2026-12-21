@@ -11,6 +11,7 @@
 
 pub mod app_ops;
 pub mod auth_ops;
+pub mod axon_ops;
 pub mod chat_lab_ops;
 pub mod chat_ops;
 pub mod cluster_ops;
@@ -556,6 +557,13 @@ pub static OPS: &[OpDef] = &[
     OpDef { name: "hybrid_anatomy", summary: "Read-only hybrid architecture anatomy inspector for GDN/SSM, SparseAttn/QSA, PLE, multi-stream HC, shared/routed MoE, and HybridSite grammar validation.", kind: OpKind::Sync, schema: mechinterp_ops::hybrid_anatomy_schema, run: mechinterp_ops::hybrid_anatomy },
     OpDef { name: "prefix_splice_eval", summary: "Warm-prefix Copy-on-Write state splicing evaluation across isolated suffix arms with bit-exact SHA-256 zero-bleed verification.", kind: OpKind::Sync, schema: mechinterp_ops::prefix_splice_eval_schema, run: mechinterp_ops::prefix_splice_eval },
     OpDef { name: "gpu_guard_status", summary: "Read-only fail-closed GPU/UMA flock exclusivity and live/kernel-zombie process status plus zero-waste node sleep/wake lifecycle state.", kind: OpKind::Sync, schema: mechinterp_ops::gpu_guard_status_schema, run: mechinterp_ops::gpu_guard_status },
+    // ---- Wave 2 Axon operations: weight merging, latent bookmarks, provenance receipts, neuron carving, quant policy (axon_ops) ----
+    OpDef { name: "weight_merge", summary: "O(single-tensor) streaming SafeTensors weight merge (Task Arithmetic, TIES, DARE, SLERP) with hardened sharded path guards and inline SHA-256 provenance.", kind: OpKind::Sync, schema: axon_ops::weight_merge_schema, run: axon_ops::weight_merge },
+    OpDef { name: "bookmark_manage", summary: "Manage persistent multi-kind latent vector bookmarks (vectors, subspaces, Gram matrices, SAE features, prototypes), hit traces, blobs, and lossless portable bundles.", kind: OpKind::Sync, schema: axon_ops::bookmark_manage_schema, run: axon_ops::bookmark_manage },
+    OpDef { name: "bookmark_search", summary: "Read-only search and analytics over latent vector bookmarks: filtered listing, retrieval, kind-aware nearest neighbors, similarity matrices, 2D PCA, and activation trace hits.", kind: OpKind::Sync, schema: axon_ops::bookmark_search_schema, run: axon_ops::bookmark_search },
+    OpDef { name: "eval_receipt", summary: "RFC-6962 dataset Merkle roots & inclusion proofs, hardened Ed25519 evaluation receipts, directed key rotation, revocation, and declarative metric policy gates.", kind: OpKind::Sync, schema: axon_ops::eval_receipt_schema, run: axon_ops::eval_receipt },
+    OpDef { name: "neuron_carve", summary: "0-SGD structured MLP neuron carving with parent-anchored closed-form Ridge folding, additive Gram union, and FWHT/SRHT subspace sketching & energy routing.", kind: OpKind::Sync, schema: axon_ops::neuron_carve_schema, run: axon_ops::neuron_carve },
+    OpDef { name: "quant_policy", summary: "Read-only parent -> target quantization policy matrix and container compatibility engine across SafeTensors, GGUF, LNM2, ONNX, and NPZ.", kind: OpKind::Sync, schema: axon_ops::quant_policy_schema, run: axon_ops::quant_policy },
 ];
 
 /// Parses optional `TACHIBANA_PROVIDERS=id=url,id2=url2` env var on startup so any CLI,
@@ -849,6 +857,8 @@ fn is_passive(op: &str) -> bool {
             | "interocept"
             | "hybrid_anatomy"
             | "gpu_guard_status"
+            | "bookmark_search"
+            | "quant_policy"
     ) || is_settings_op(op)
 }
 

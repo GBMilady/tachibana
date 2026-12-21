@@ -895,6 +895,10 @@ const READS: &[(&str, &str)] = &[
     ("flight_recorder", "dir"),
     ("hybrid_anatomy", "path"),
     ("gpu_guard_status", "path"),
+    // Wave 2 Axon read-only paths
+    ("bookmark_manage", "file"),
+    ("bookmark_search", "store"),
+    ("eval_receipt", "file"),
 ];
 
 /// The rule, for each op by name: an output directory is never the models root itself, and
@@ -974,7 +978,7 @@ fn no_op_writes_into_the_models_root() {
         tried.push(format!("{}.{}", out.op, out.argument));
     }
     println!("no_op_writes_into_the_models_root: {} output arguments of {} ops refused: {}", tried.len(), guard::OUTPUTS.iter().map(|o| o.op).collect::<std::collections::BTreeSet<_>>().len(), tried.join(", "));
-    assert_eq!(tried.len(), 37);
+    assert_eq!(tried.len(), 42);
 
     // an argument that is not text is the op's own to refuse, as it always was
     assert!(format!("{:#}", ops::run_op(&ctx, "form_save", json!({"op": "score", "arguments": {}, "path": 7}), &JobCtl::new("t")).unwrap_err()).contains("invalid type"));

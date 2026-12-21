@@ -232,7 +232,7 @@ shell loads quickly:
   structured technical notes in Chat, Notebooks, and Artifact previews.
 - **CodeMirror 6 IDE & diffing (`codemirror`):** Theme-synced editors with JSON, Markdown,
   and custom TachibanaScript modes, live `@codemirror/lint` diagnostics, `@op` autocomplete
-  across all 141 operations, search (`Mod+F`), and side-by-side `@codemirror/merge` diffs.
+  across all 147 operations, search (`Mod+F`), and side-by-side `@codemirror/merge` diffs.
 - **Visual DAG Compositor (`xyflow` + `dagre`):** React Flow multi-socket graph editor
   with `@dagrejs/dagre` hierarchical `LR`/`TB` auto-layout, MiniMap, 16px snap-to-grid,
   wave-by-wave SSE execution highlighting, and 40-step Undo/Redo.

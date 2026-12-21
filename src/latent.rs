@@ -14,6 +14,7 @@
 //! readers stream it in chunks or seek to single rows. Nothing is written without an
 //! explicit output directory. `docs/latent.md` describes the formats.
 
+pub mod bookmarks;
 pub mod capture;
 pub mod direction;
 pub mod neighbors;

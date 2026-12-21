@@ -527,6 +527,12 @@ a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell 
 | `hybrid_anatomy` | sync | `model?`, `path?`, `demo?`, `site?` | `anatomy` (`GDN/SSM`, `SparseAttn/QSA`, `PLE`, `HC` streams, shared+routed MoE), `grammar`, `site_check?` ([mechinterp.md](mechinterp.md)) |
 | `prefix_splice_eval` | sync | **`model`**, `prefix_text?` / `prefix_tokens?`, **`arms`** (`[{id, suffix_text?, suffix_tokens?, max_gen_tokens?, seed?}]`), `quant?` | `report` (bit-exact CoW prefix splice CE/PPL/delta, SHA-256 isolation check, tokens saved; [mechinterp.md](mechinterp.md)) |
 | `gpu_guard_status` | sync | `watched_processes?`, `lock_path?` | `guard` (`flock` + live/`?E` zombie process scan), `lifecycle` (passive-probe sleep/wake state; [glassbox-providers.md](glassbox-providers.md)) |
+| `weight_merge` | sync | `base?`, **`models`**, **`method`** (`"task_arithmetic" \| "ties" \| "dare" \| "slerp"`), `weights?`, `density?`, `lambda?`, `drop_rate?`, `seed?`, `t?`, `output_dtype?`, `out_path?`, `dry_run?` | `report` (O(single-tensor) sharded SafeTensors streaming merge with inline SHA-256 and provenance metadata) |
+| `bookmark_manage` | sync | **`action`** (`"add_space" \| "list_spaces" \| "delete_space" \| "add" \| "delete" \| "record_hits" \| "export_bundle" \| "import_bundle" \| "verify_integrity" \| "gc_blobs"`), `store?`, `out_path?`, `file?`, space/bookmark/hit fields | `space`, `bookmark`, `trace`, `bundle`, or integrity/GC report (5 representation kinds, norm-preserving `f32`/`f16`/`bf16`/`i8`/`i4`, `>64 KiB` BlobStore, 6-byte hit traces) |
+| `bookmark_search` | sync | **`action`** (`"list" \| "get" \| "neighbors" \| "similarity_matrix" \| "project_2d" \| "trace_hits"`), `store?`, `space?`, `bookmark_id?`, `kind?`, `tags?`, `query?`, `vector?`, `top_k?`, `threshold?`, `metric?` | read-only bookmarks, neighbors, Grassmannian/Frobenius/cosine similarity matrix, 2D PCA, or top/bottom hit trace |
+| `eval_receipt` | sync | **`action`** (`"keygen" \| "rotate_key" \| "revoke_key" \| "trust_list" \| "merkle_build" \| "merkle_prove" \| "merkle_verify" \| "sign" \| "verify"`), `store?`, `file?`, `out_path?`, `items?`, `proof?`, `receipt?`, `gates?`, `expected_pubkey?` | RFC-6962 Merkle root/proof, IEEE-754 canonical Ed25519 signed receipt, directed key-rotation trust resolution, and `PolicyGate` results |
+| `neuron_carve` | sync | **`action`** (`"plan_and_eval" \| "gram_union" \| "sketch_subspace"`), `model?`, `prompts?`, `eval_prompts?`, `keep_ratio?`, `keep_k?`, `ridge_lambda?`, `layers?`, `domains?`, `vectors?`, `sketch_dim?`, `rank?`, `charts?` | sequential layer-by-layer 0-SGD Wanda + parent-anchored Cholesky Ridge carving report, additive Gram union + Energy-Balanced SVD, or FWHT/SRHT subspace sketch |
+| `quant_policy` | sync | **`action`** (`"evaluate" \| "sweep" \| "matrix" \| "list_schemes"`), `source?`, `target?`, `container?` (`"safetensors" \| "gguf" \| "lnm2" \| "onnx" \| "npz"`) | container-accurate parent-to-shard quantization conversion severity, size ratio, and double-quantization diagnostics |
 
 - Streamable HTTP MCP is served at `POST /mcp` and `GET /mcp` by `tachibana serve` ([agent-harness.md](agent-harness.md)); `tools/list` includes safety `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), and `resources/list` / `resources/read` expose `tachibana://artifact/<id>` URIs.
 - `events` keeps nothing between calls: hand the `cursor` of one answer to the next call
@@ -560,13 +566,15 @@ a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell 
   `finished` on `call:<call_id>`, where the call id over MCP is the request id. `progress`
   is coalesced: one event per label and per half percent of the total.
 
-That is 141 operations: 18 from the first headless pass, 40 wrapped library tools, 6 for
+That is 147 operations: 18 from the first headless pass, 40 wrapped library tools, 6 for
 flag and capture, 5 for the governor, 4 for Cart-LoRA adapters, 4 for settings, 8 for runs,
 6 for a front end, 8 for security and audit, 5 for cluster federation, 3 for external inference
 providers, 6 for the autonomous agent harness and artifacts, 11 for Lab DAG workflows and
-dataflow, 8 for TachibanaScript, notebooks, and scheduled timers, and 9 for static X-Ray,
+dataflow, 8 for TachibanaScript, notebooks, and scheduled timers, 9 for static X-Ray,
 tuned lens, skeptical steering controls, relief-valve steering guard, windowed interoception,
-flight-recorder replay, hybrid anatomy, warm-prefix splicing, and GPU exclusivity. A new op is one `OpDef` line in
+flight-recorder replay, hybrid anatomy, warm-prefix splicing, and GPU exclusivity, and 6 for
+streaming weight merging, multi-kind vector bookmarks, signed Merkle evaluation receipts,
+zero-SGD neuron carving and FWHT/SRHT sketching, and quantization conversion policy. A new op is one `OpDef` line in
 `ops::OPS`, and `tools/list` and the CLI's `--help` follow from it.
 
 `verify` is the `golden_check.json` comparison of `tests/parity.rs` as an operation

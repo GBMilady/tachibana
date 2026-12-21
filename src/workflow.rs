@@ -1133,6 +1133,34 @@ fn op_output_ports(op_name: &str) -> Vec<PortDescriptor> {
             port("gpu_guard", "gpu guard", "object", false, "Fail-closed flock and live/kernel-zombie GPU process status"),
             port("node_lifecycle", "node lifecycle", "object", false, "Zero-waste node sleep/wake power state"),
         ],
+        "weight_merge" => vec![
+            port("report", "report", "object", false, "Streaming weight-merge report with SHA-256 provenance and per-tensor summaries"),
+            port("report.output_sha256", "output sha256", "string", false, "Inline SHA-256 digest of the merged .safetensors file"),
+        ],
+        "bookmark_manage" => vec![
+            port("bookmark", "bookmark", "object", false, "Created or updated vector bookmark record"),
+            port("spaces", "spaces", "array", false, "Registered vector spaces"),
+            port("report", "report", "object", false, "Integrity or bundle import report"),
+        ],
+        "bookmark_search" => vec![
+            port("bookmarks", "bookmarks", "array", false, "Matching vector bookmark entries"),
+            port("neighbors", "neighbors", "array", false, "Ranked nearest-neighbor bookmark matches"),
+            port("report", "report", "object", false, "Similarity matrix or 2D PCA projection report"),
+        ],
+        "eval_receipt" => vec![
+            port("receipt", "receipt", "object", false, "Signed Ed25519 evaluation receipt"),
+            port("verification", "verification", "object", false, "Cryptographic, trust-chain, and policy-gate verification result"),
+            port("root", "merkle root", "string", false, "64-char lowercase hex RFC-6962 dataset Merkle root"),
+        ],
+        "neuron_carve" => vec![
+            port("report", "report", "object", false, "Neuron carving, additive Gram union, or SRHT subspace sketch report"),
+            port("report.layers", "layers", "array", false, "Per-layer carving error and parameter reduction telemetry"),
+        ],
+        "quant_policy" => vec![
+            port("decision", "decision", "object", false, "Single source->target quantization conversion decision"),
+            port("report", "report", "object", false, "Sweep or full N x N policy matrix report"),
+            port("catalog", "catalog", "object", false, "Complete catalog of recognized quantization schemes and containers"),
+        ],
         _ => vec![port("report", "report", "object", false, "Operation output payload")],
     };
     out.extend(specific);

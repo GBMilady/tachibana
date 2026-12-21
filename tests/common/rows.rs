@@ -272,6 +272,13 @@ pub fn good_arguments(s: &mut dyn Setup, dir: &Path) -> Vec<Good> {
         good("hybrid_anatomy", json!({"demo": true, "site": "qsa_indexer.3"})).either(&["model", "path", "demo"]),
         good("prefix_splice_eval", json!({"model": "tiny-dense", "prefix_tokens": [1, 2, 3], "arms": [{"id": "a", "suffix_tokens": [4, 5], "seed": 1}], "quant": "fp32"})),
         good("gpu_guard_status", json!({"scan_processes": false})),
+        // ---- Wave 2 Axon ops: weight merge, latent bookmarks, provenance receipts, neuron carving, quant policy ----
+        good("weight_merge", json!({"models": ["tiny-dense"], "method": "task_arithmetic", "dry_run": true})),
+        good("bookmark_manage", json!({"action": "list_spaces"})),
+        good("bookmark_search", json!({"action": "list"})),
+        good("eval_receipt", json!({"action": "merkle_build", "items": [{"id": 1}]})),
+        good("neuron_carve", json!({"action": "plan_and_eval", "model": "tiny-dense", "prompts": ["hello world"], "keep_ratio": 0.75})),
+        good("quant_policy", json!({"action": "evaluate", "source": "fp16", "target": "q4_k", "container": "gguf"})),
     ];
     table.extend(super::rows_b1::rows(s, dir));
     table.extend(super::rows_b2::rows(s, dir));

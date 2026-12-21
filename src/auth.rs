@@ -107,7 +107,8 @@ pub fn required_role(op_name: &str) -> Option<Role> {
         | "provider_add"
         | "provider_remove"
         | "workflow_delete"
-        | "schedule_control" => Role::Operator,
+        | "schedule_control"
+        | "weight_merge" => Role::Operator,
 
         // ---- Viewer: strictly read-only inspection, discovery, pure transforms ----
         "models"
@@ -152,7 +153,9 @@ pub fn required_role(op_name: &str) -> Option<Role> {
         | "schedule_list"
         | "interocept"
         | "hybrid_anatomy"
-        | "gpu_guard_status" => Role::Viewer,
+        | "gpu_guard_status"
+        | "bookmark_search"
+        | "quant_policy" => Role::Viewer,
 
         // ---- Researcher: inference, eval, tracing, steering, chats, runs, workflows, scripts ----
         "generate"
@@ -232,7 +235,10 @@ pub fn required_role(op_name: &str) -> Option<Role> {
         | "steer_controls"
         | "steer_guard"
         | "flight_recorder"
-        | "prefix_splice_eval" => Role::Researcher,
+        | "prefix_splice_eval"
+        | "bookmark_manage"
+        | "eval_receipt"
+        | "neuron_carve" => Role::Researcher,
 
         // Fail closed for anything unlisted
         _ => return None,
@@ -275,6 +281,9 @@ pub fn tool_annotations(op_name: &str) -> ToolAnnotations {
             | "flags_export"
             | "workflow_delete"
             | "schedule_control"
+            | "weight_merge"
+            | "bookmark_manage"
+            | "eval_receipt"
     );
     let open_world = matches!(
         op_name,

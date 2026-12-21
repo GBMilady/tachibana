@@ -30,6 +30,7 @@
 
 pub mod kv;
 pub mod matrix;
+pub mod policy;
 pub mod report;
 pub mod roles;
 pub mod whatif;

@@ -1,7 +1,7 @@
 {
   "about": {
     "name": "tachibana",
-    "operations": 141,
+    "operations": 147,
     "root": "tests/fixtures/root_tiny",
     "root_source": "command line",
     "strict_root": false,
@@ -6479,6 +6479,42 @@
       "kind": "sync",
       "name": "gpu_guard_status",
       "summary": "Read-only fail-closed GPU/UMA flock exclusivity and live/kernel-zombie process status plus zero-waste node sleep/wake lifecycle state."
+    },
+    {
+      "group": 4,
+      "kind": "sync",
+      "name": "weight_merge",
+      "summary": "O(single-tensor) streaming SafeTensors weight merge (Task Arithmetic, TIES, DARE, SLERP) with hardened sharded path guards and inline SHA-256 provenance."
+    },
+    {
+      "group": 10,
+      "kind": "sync",
+      "name": "bookmark_manage",
+      "summary": "Manage persistent multi-kind latent vector bookmarks (vectors, subspaces, Gram matrices, SAE features, prototypes), hit traces, blobs, and lossless portable bundles."
+    },
+    {
+      "group": 10,
+      "kind": "sync",
+      "name": "bookmark_search",
+      "summary": "Read-only search and analytics over latent vector bookmarks: filtered listing, retrieval, kind-aware nearest neighbors, similarity matrices, 2D PCA, and activation trace hits."
+    },
+    {
+      "group": 1,
+      "kind": "sync",
+      "name": "eval_receipt",
+      "summary": "RFC-6962 dataset Merkle roots & inclusion proofs, hardened Ed25519 evaluation receipts, directed key rotation, revocation, and declarative metric policy gates."
+    },
+    {
+      "group": 9,
+      "kind": "sync",
+      "name": "neuron_carve",
+      "summary": "0-SGD structured MLP neuron carving with parent-anchored closed-form Ridge folding, additive Gram union, and FWHT/SRHT subspace sketching & energy routing."
+    },
+    {
+      "group": 2,
+      "kind": "sync",
+      "name": "quant_policy",
+      "summary": "Read-only parent -> target quantization policy matrix and container compatibility engine across SafeTensors, GGUF, LNM2, ONNX, and NPZ."
     }
   ],
   "schema": "lain-eval/describe/v1",

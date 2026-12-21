@@ -373,6 +373,11 @@ pub const OUTPUTS: &[Output] = &[
     file("form_save", "path"),
     dir("steer_controls", "out_dir"),
     dir("flight_recorder", "out_dir"),
+    file("weight_merge", "out_path"),
+    dir("bookmark_manage", "store"),
+    file("bookmark_manage", "out_path"),
+    dir("eval_receipt", "store"),
+    file("eval_receipt", "out_path"),
 ];
 
 /// Why `path` may not be written by an op on a context whose models root is `root`, if it

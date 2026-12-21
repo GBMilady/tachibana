@@ -102,13 +102,13 @@ pub fn group_of(name: &str) -> usize {
     } else if p("adapter") {
         // adapter_load, adapters, adapter_unload, adapter_route (docs/lora.md)
         11
-    } else if p("suite") || name == "prefix_splice_eval" {
+    } else if p("suite") || matches!(name, "prefix_splice_eval" | "eval_receipt") {
         1
-    } else if p("precision") {
+    } else if p("precision") || name == "quant_policy" {
         2
     } else if p("bulk") || matches!(name, "prompt_matrix" | "distill_dump") {
         3
-    } else if matches!(name, "model_diff" | "watch") {
+    } else if matches!(name, "model_diff" | "watch" | "weight_merge") {
         4
     } else if p("chat_") || matches!(name, "scenario" | "recall" | "gates" | "budget") {
         5
@@ -120,7 +120,7 @@ pub fn group_of(name: &str) -> usize {
         8
     } else if p("neuron") || p("steer") || p("moe") || matches!(name, "static_xray" | "interocept") {
         9
-    } else if p("latent") {
+    } else if p("latent") || matches!(name, "bookmark_manage" | "bookmark_search") {
         10
     } else {
         12

@@ -344,7 +344,7 @@ The page is a client of the bus with no model logic of its own.
     (`@codemirror/view`, `state`, `language`, `autocomplete`, `commands`, `search`,
     `lang-json`, `lang-markdown`, `@codemirror/lint`, `@codemirror/merge`) using
     per-request CSP style nonces (`web/src/bus/csp.ts`), custom TachibanaScript
-    highlighting, JSON/Markdown/diff modes, and live `@op` autocomplete for all 141
+    highlighting, JSON/Markdown/diff modes, and live `@op` autocomplete for all 147
     registry operations.
   - `FlowCanvas.tsx` — lazy-loaded React Flow (`@xyflow/react`) + Dagre
     (`@dagrejs/dagre`) visual DAG canvas with typed port handles, auto-layout, MiniMap,

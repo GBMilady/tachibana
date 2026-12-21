@@ -2,7 +2,7 @@
 
 **Pure-Rust mechanistic interpretability workbench, networked cluster daemon, 3D residual-stream observatory, and autonomous agent lab** — spanning native in-process transformers (`tachibana-core`) and live glass-box external inference engines (`llama_hyperopt` / `llama-server`, vLLM, SGLang, Ollama, Sidecar) up to 35B+ hybrid MoE models.
 
-One unified event bus (`src/bus.rs`), one fail-closed authorization door, and one registry of **141 operations** drive every surface identically: a strict-CSP browser studio (embedded gzipped inside a single ~22 MiB binary), a `ratatui` TUI, a headless CLI, a Visual DAG Workflow Compositor, a stateful TachibanaScript notebook, a cron/timer scheduler, and dual-transport MCP servers (`stdio` and Streamable HTTP `/mcp`).
+One unified event bus (`src/bus.rs`), one fail-closed authorization door, and one registry of **147 operations** drive every surface identically: a strict-CSP browser studio (embedded gzipped inside a single ~22 MiB binary), a `ratatui` TUI, a headless CLI, a Visual DAG Workflow Compositor, a stateful TachibanaScript notebook, a cron/timer scheduler, and dual-transport MCP servers (`stdio` and Streamable HTTP `/mcp`).
 
 ![Tachibana 3D Interpretability Observatory — Holo Lattice, molten-gold residual trajectory, logit lens ladder, and top neurons](docs/assets/observatory-3d.png)
 
@@ -26,7 +26,7 @@ One unified event bus (`src/bus.rs`), one fail-closed authorization door, and on
 ```mermaid
 flowchart LR
     UI["Web Studio / TUI / CLI / MCP (stdio + HTTP)"] --> BUS["Unified Bus + Auth/RBAC + Memory Governor"]
-    BUS --> OPS["141 Typed Operations (ops::OPS)"]
+    BUS --> OPS["147 Typed Operations (ops::OPS)"]
     OPS --> CORE["tachibana-core (Native Engine, CoW KV, Quant, Probes)"]
     OPS --> MI["MechInterp (X-Ray, Tuned Lens, Controls, Guard, Replay)"]
     OPS --> AUTO["Automation (Visual DAG, TachibanaScript, Harness, Cron)"]
@@ -103,7 +103,7 @@ way. The TUI and the web UI are clients of the same registry through one bus
 view and what a harness does with a tool are the same operations.
 
 ```bash
-tachibana <op> [flags] [--json]           # any of the 141 operations (tachibana --help lists them)
+tachibana <op> [flags] [--json]           # any of the 147 operations (tachibana --help lists them)
 tachibana call <op> '<json arguments>'    # the same, with arguments as JSON
 tachibana call --batch FILE               # one {"op", "arguments", "mem_guard"?} per line, in one process
 tachibana mcp [--root DIR]                # every op as an MCP tool
@@ -115,21 +115,21 @@ tachibana --no-settings                   # the TUI on built-in defaults: nothin
 tachibana mcp --settings-write            # this server may write the settings file the TUI reads
 ```
 
-The 141 operations (one `OpDef` each in `ops::OPS`; `tools/list` and `--help` are generated
+The 147 operations (one `OpDef` each in `ops::OPS`; `tools/list` and `--help` are generated
 from it, and each has a full JSON Schema; see [docs/mcp.md](docs/mcp.md)):
 
 | Group | Operations |
 |---|---|
 | Models, text | `models`, `model_info`, `tokenize`, `generate`, `compare`, `score`, `verify` |
-| Eval, bench | `eval`, `bench`, `suite`, `suite_compare`, `prefix_splice_eval` |
-| Precision | `precision_matrix`, `precision_whatif`, `precision_kv`, `precision_report` |
+| Eval, bench | `eval`, `bench`, `suite`, `suite_compare`, `prefix_splice_eval`, `eval_receipt` |
+| Precision | `precision_matrix`, `precision_whatif`, `precision_kv`, `precision_report`, `quant_policy` |
 | Bulk | `prompt_matrix`, `bulk_run`, `distill_dump` |
-| Exports | `model_diff`, `watch` |
+| Exports | `model_diff`, `watch`, `weight_merge` |
 | Chat | `chat_script`, `chat_open`, `chat_send`, `chat_state`, `chat_edit`, `chat_close`, `chat_save`, `chat_load`, `scenario`, `recall`, `gates`, `budget` |
 | RL, corpus | `rl_rollout`, `rl_env_open`, `rl_env_reset`, `rl_env_step`, `rl_env_close`, `corpus_stage` |
 | Tracing | `probe_sites`, `trace_lens`, `trace_dla`, `trace_attn`, `trace_patch`, `trace_flow`, `tuned_lens`, `flight_recorder`, `hybrid_anatomy` |
-| Steering | `neuron_find`, `neuron_edit`, `steer_fit`, `steer_apply`, `steer_sweep`, `moe_router`, `static_xray`, `steer_controls`, `steer_guard`, `interocept` |
-| Latent space | `latent_capture`, `latent_stats`, `latent_project`, `latent_neighbors`, `latent_direction` |
+| Steering | `neuron_find`, `neuron_edit`, `steer_fit`, `steer_apply`, `steer_sweep`, `moe_router`, `static_xray`, `steer_controls`, `steer_guard`, `interocept`, `neuron_carve` |
+| Latent space | `latent_capture`, `latent_stats`, `latent_project`, `latent_neighbors`, `latent_direction`, `bookmark_manage`, `bookmark_search` |
 | Flag and capture | `chat_flag`, `flag_generation`, `flag_arena`, `flags_list`, `flags_get`, `flags_export` |
 | Jobs | `job_status`, `job_cancel`, `jobs` |
 | Memory governor | `resources`, `resources_policy`, `resources_preflight`, `models_loaded`, `model_unload`, `gpu_guard_status` |
@@ -214,7 +214,7 @@ the State panel · `Esc` stop / key mode, where `[ ]` switch model, `v` raw repl
 ### The Lab view
 
 `5` opens the lab: one generic front end for every operation of the registry. The
-operations list has the 141 ops in 22 groups (typing filters them), the form is
+operations list has the 147 ops in 22 groups (typing filters them), the form is
 generated from the op's JSON Schema, `Ctrl-R` runs it (job ops go to the Jobs pane, any
 number at once), and the result opens on a summary and is then drawn by a renderer
 chosen from its schema: heatmaps, bars, tables, a scatter, token strips, a JSON tree. An
@@ -290,7 +290,7 @@ remote daemon. Deployment, TLS, reverse proxies and cluster setup are in the
 | `src/trace/` | Residual tracing: site grammar, logit lens, mid-gen Tuned Lens & depth projection (`tuned_lens.rs`), DLA, attention, patching, 3D flow, multi-track Flight Recorder (`flight_recorder.rs`), and hybrid GDN/QSA/PLE/HC anatomy (`hybrid.rs`) |
 | `src/steer/` | Steering & neuron tools: dynamic selectivity (`find.rs`), edits, vectors, MoE router analytics, 0-GPU static whole-brain X-Ray (`xray.rs`), skeptical controls & GGUF v3 export (`controls.rs`), and lease-bounded 4-Tier Relief Valve guard + hash-chained audit (`guard.rs`) |
 | `src/providers/` | Native + external provider ecosystem: `llama_hyperopt.rs` glass-box bridge, OpenAI HTTP+SSE, Sidecar, optional FFI, and fail-closed GPU exclusivity guard (`gpu_guard.rs`) |
-| `src/ops/` | Single-source registry of all 141 operations (`mod.rs`, `mechinterp_ops.rs`, `interp_ops.rs`, `provider_ops.rs`, etc.), JSON schemas, uniform envelopes, and result-view adapters (`view.rs`) |
+| `src/ops/` | Single-source registry of all 147 operations (`mod.rs`, `mechinterp_ops.rs`, `axon_ops.rs`, `interp_ops.rs`, `provider_ops.rs`, etc.), JSON schemas, uniform envelopes, and result-view adapters (`view.rs`) |
 | `src/bus.rs`, `src/runs.rs`, `src/resources.rs` | Unified event bus, lockstep runs, and memory governor (probe, estimates, reservations, policy scopes) |
 | `src/server.rs`, `src/auth.rs`, `src/cluster.rs`, `src/harness.rs`, `src/workflow.rs`, `src/script.rs`, `src/scheduler.rs` | Production async Axum/TLS daemon, Argon2id/RBAC/sandbox, multi-node cluster mesh, agent harness, Visual DAG engine, TachibanaScript/notebooks, and cron/timer scheduler |
 | `src/web/`, `build.rs`, `web/` | Local web server, compile-time `flate2` gzip asset embedding (`build.rs`), and React/TypeScript SPA (`web/`, Geist typography, ECharts 6, KaTeX, CodeMirror 6, React Flow + Dagre, Radix UI, Three.js 3D Observatory) |

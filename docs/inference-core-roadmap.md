@@ -31,7 +31,7 @@ details, limits, and protocols, see the [Technical Reference](technical-referenc
 4. **Zero-regression compatibility.**
    `src/lib.rs` re-exports every `tachibana_core` module, keeping serialized JSON
    schemas (`Site`, `ExtSite`, `Probe`, `Trace`, `QuantPlan`, `QuantGrid`), `LNKT`,
-   `LNLR`, and the 141-op registry stable across every front end.
+   `LNLR`, and the 147-op registry stable across every front end.
 
 ---
 
@@ -73,7 +73,7 @@ tachibana/
 - **Capabilities & policy (`crates/tachibana-core/src/capabilities.rs`):** Every loaded
   model advertises `EngineCapabilities` (`LogitSupport::{None, TopK, Full}`,
   `SiteSupport::{None, Subset, Full}`, and per-site `ModelDescriptor::sites`) so the
-  141-op registry, TUI, Web UI, and Observatory gate unsupported operations cleanly
+  147-op registry, TUI, Web UI, and Observatory gate unsupported operations cleanly
   with structured `capability_unsupported` diagnostics.
 - **Compute backends & `Workspace` (`backend.rs`, `blas.rs`, `gpu.rs`, `pool.rs`, `workspace.rs`):**
   Replaces the earlier macOS-only BLAS path with a portable `ComputeBackend` trait

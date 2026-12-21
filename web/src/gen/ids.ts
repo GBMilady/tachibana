@@ -146,6 +146,12 @@ export const OP = {
   hybrid_anatomy: "hybrid_anatomy",
   prefix_splice_eval: "prefix_splice_eval",
   gpu_guard_status: "gpu_guard_status",
+  weight_merge: "weight_merge",
+  bookmark_manage: "bookmark_manage",
+  bookmark_search: "bookmark_search",
+  eval_receipt: "eval_receipt",
+  neuron_carve: "neuron_carve",
+  quant_policy: "quant_policy",
 } as const;
 export type OpId = (typeof OP)[keyof typeof OP];
 
@@ -292,6 +298,12 @@ export const OP_KIND: Record<OpName, "sync" | "job"> = {
   hybrid_anatomy: "sync",
   prefix_splice_eval: "sync",
   gpu_guard_status: "sync",
+  weight_merge: "sync",
+  bookmark_manage: "sync",
+  bookmark_search: "sync",
+  eval_receipt: "sync",
+  neuron_carve: "sync",
+  quant_policy: "sync",
 };
 
 /** The ids of the action table (`describe`, `actions[].id`). */
