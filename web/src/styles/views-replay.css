@@ -1,0 +1,449 @@
+/* Interactive Multi-Track DAW / Flight-Recorder Replay Timeline.
+   Uses strictly Tachibana CSS custom properties and color-mix(in srgb, ...).
+   Zero raw hex/rgb/hsl/named colors, zero url(), @import, or @font-face. */
+
+.fr-bar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--raised);
+  color: var(--text);
+  border-top: 1px solid var(--rule);
+  font-size: var(--t-small);
+  min-width: 0;
+}
+
+.fr-empty {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--s2) var(--s3);
+  gap: var(--s2);
+}
+
+.fr-empty-msg {
+  font-size: var(--t-small);
+}
+
+/* ---------------------------------------------------------- Row 1: Transport & Jumps */
+
+.fr-transport {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  padding: var(--s1) var(--s2);
+  border-bottom: 1px solid var(--rule);
+}
+
+.fr-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.fr-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--rule);
+  margin: 0 var(--s1);
+  flex: none;
+}
+
+.fr-play-btn[aria-pressed="true"] {
+  background: var(--sel);
+  color: var(--focus);
+}
+
+.fr-jump-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  padding: 0 6px;
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r);
+  background: var(--surface);
+}
+
+.fr-badge-count {
+  font-size: var(--t-key);
+  color: var(--muted);
+}
+
+.fr-kind-steering {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--rule));
+}
+
+.fr-kind-relief_alarm {
+  border-color: color-mix(in srgb, var(--error) 60%, var(--rule));
+}
+
+.fr-kind-tool_call {
+  border-color: color-mix(in srgb, var(--good) 55%, var(--rule));
+}
+
+.fr-kind-suppression_spike {
+  border-color: color-mix(in srgb, var(--warn) 60%, var(--rule));
+}
+
+.fr-kind-checkpoint {
+  border-color: color-mix(in srgb, var(--focus) 55%, var(--rule));
+}
+
+.fr-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--t-key);
+}
+
+.fr-session-tag {
+  padding: 1px 6px;
+  border-radius: var(--ctl-r);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  color: var(--accent);
+}
+
+.fr-warn-pill {
+  padding: 1px 6px;
+  border-radius: var(--ctl-r);
+  background: color-mix(in srgb, var(--warn) 18%, var(--surface));
+  border: 1px solid var(--warn);
+  color: var(--warn);
+}
+
+/* ---------------------------------------------------------- Row 2: Range Scrubber */
+
+.fr-scrubber-row {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr) 96px;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s1) var(--s2);
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface);
+}
+
+.fr-scrubber-lbl {
+  font-size: var(--t-key);
+  letter-spacing: 0.05em;
+}
+
+.fr-scrubber-input {
+  width: 100%;
+  min-width: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.fr-scrubber-tok {
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 6px;
+  border-radius: var(--ctl-r);
+  background: var(--raised);
+  border: 1px solid var(--rule);
+  color: var(--focus);
+}
+
+/* ---------------------------------------------------------- Row 3: 4-Lane Multi-Track */
+
+.fr-tracks-grid {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: var(--s2);
+  padding: var(--s1) var(--s2);
+  background: var(--surface);
+  border-bottom: 1px solid var(--rule);
+  align-items: stretch;
+}
+
+.fr-lane-labels {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-size: var(--t-key);
+  color: var(--muted);
+  padding: 2px 0;
+}
+
+.fr-lane-lbl {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fr-lane-lbl-neural {
+  height: 48px;
+}
+
+.fr-lane-lbl-events {
+  height: 22px;
+}
+
+.fr-lane-lbl-tools {
+  height: 22px;
+}
+
+.fr-lane-lbl-lens {
+  height: 18px;
+}
+
+.fr-legend-row {
+  display: inline-flex;
+  gap: 3px;
+  font-weight: 700;
+}
+
+.fr-leg-v,
+.fr-kv-v {
+  color: var(--good);
+}
+
+.fr-leg-a,
+.fr-kv-a {
+  color: var(--accent);
+}
+
+.fr-leg-t,
+.fr-kv-t {
+  color: var(--warn);
+}
+
+.fr-kv-g {
+  color: var(--error);
+}
+
+.fr-svg-wrap {
+  min-width: 0;
+  position: relative;
+}
+
+.fr-tracks-svg {
+  display: block;
+  width: 100%;
+  height: 136px;
+  cursor: crosshair;
+  border: 1px solid var(--rule);
+  border-radius: var(--ctl-r);
+  background: var(--surface);
+}
+
+.fr-lane-bg {
+  fill: color-mix(in srgb, var(--raised) 55%, var(--surface));
+  stroke: color-mix(in srgb, var(--rule) 70%, transparent);
+  stroke-width: 1;
+}
+
+.fr-think-band {
+  fill: color-mix(in srgb, var(--moe) 16%, transparent);
+}
+
+.fr-baseline {
+  stroke: color-mix(in srgb, var(--rule) 85%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+.fr-line-valence {
+  stroke: var(--good);
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+}
+
+.fr-line-arousal {
+  stroke: var(--accent);
+  stroke-width: 1.4;
+  vector-effect: non-scaling-stroke;
+}
+
+.fr-line-turbulence {
+  stroke: var(--warn);
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+}
+
+.fr-pin-marker {
+  cursor: pointer;
+}
+
+.fr-pin-marker line {
+  stroke-width: 1.4;
+  vector-effect: non-scaling-stroke;
+}
+
+.fr-pin-steering line,
+.fr-pin-steering circle {
+  stroke: var(--accent);
+  fill: var(--accent);
+}
+
+.fr-pin-relief_alarm line,
+.fr-pin-relief_alarm circle {
+  stroke: var(--error);
+  fill: var(--error);
+}
+
+.fr-pin-tool_call line,
+.fr-pin-tool_call circle {
+  stroke: var(--good);
+  fill: var(--good);
+}
+
+.fr-pin-suppression_spike line,
+.fr-pin-suppression_spike circle {
+  stroke: var(--warn);
+  fill: var(--warn);
+}
+
+.fr-pin-checkpoint line,
+.fr-pin-checkpoint circle {
+  stroke: var(--focus);
+  fill: var(--focus);
+}
+
+.fr-pin-marker.is-active circle {
+  stroke: var(--text);
+  stroke-width: 1.8;
+}
+
+.fr-action-block {
+  cursor: pointer;
+  fill: color-mix(in srgb, var(--good) 65%, var(--surface));
+  stroke: var(--good);
+  stroke-width: 1;
+}
+
+.fr-action-steering {
+  fill: color-mix(in srgb, var(--accent) 45%, var(--surface));
+  stroke: var(--accent);
+}
+
+.fr-action-checkpoint {
+  fill: color-mix(in srgb, var(--focus) 45%, var(--surface));
+  stroke: var(--focus);
+}
+
+.fr-action-block.is-active {
+  stroke: var(--text);
+  stroke-width: 1.5;
+}
+
+.fr-lens-tick {
+  cursor: pointer;
+  fill: color-mix(in srgb, var(--fp32) 70%, var(--surface));
+  stroke: var(--fp32);
+  stroke-width: 1;
+}
+
+.fr-lens-tick.is-active {
+  fill: var(--focus);
+  stroke: var(--text);
+}
+
+.fr-playhead {
+  stroke: var(--focus);
+  stroke-width: 2;
+  pointer-events: none;
+  vector-effect: non-scaling-stroke;
+}
+
+/* ---------------------------------------------------------- Row 4: Frame Inspector Strip */
+
+.fr-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding: var(--s1) var(--s2);
+  background: var(--raised);
+}
+
+.fr-insp-metrics,
+.fr-insp-pins,
+.fr-lens-strip,
+.fr-lens-layers {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
+.fr-mode-pill {
+  padding: 0 6px;
+  border-radius: var(--ctl-r);
+  font-size: var(--t-key);
+  border: 1px solid var(--rule);
+}
+
+.fr-mode-pill.is-think {
+  color: var(--moe);
+  border-color: color-mix(in srgb, var(--moe) 60%, var(--rule));
+  background: color-mix(in srgb, var(--moe) 14%, var(--surface));
+}
+
+.fr-mode-pill.is-spoken {
+  color: var(--good);
+  border-color: color-mix(in srgb, var(--good) 55%, var(--rule));
+  background: color-mix(in srgb, var(--good) 12%, var(--surface));
+}
+
+.fr-tok-chip {
+  padding: 0 6px;
+  border-radius: var(--ctl-r);
+  background: var(--sel);
+  color: var(--focus);
+  font-weight: 700;
+}
+
+.fr-metric-chip {
+  font-size: var(--t-key);
+  padding: 0 4px;
+  border-radius: var(--ctl-r);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+}
+
+.fr-pin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  padding: 1px 6px;
+  border-radius: var(--ctl-r);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  font-size: var(--t-key);
+}
+
+.fr-lens-strip {
+  padding-top: var(--s1);
+  border-top: 1px solid var(--rule);
+}
+
+.fr-lens-badge {
+  padding: 1px 6px;
+  border-radius: var(--ctl-r);
+  background: color-mix(in srgb, var(--fp32) 18%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--fp32) 60%, var(--rule));
+  color: var(--fp32);
+  font-size: var(--t-key);
+  font-weight: 600;
+}
+
+.fr-lens-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: var(--ctl-r);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  font-size: var(--t-key);
+}

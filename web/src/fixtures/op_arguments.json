@@ -130,5 +130,14 @@
   "notebook_load": {"arguments":{"id":"nb-circuit-interp"},"left_out":[]},
   "schedule_create": {"arguments":{"cron":"0 3 * * *","enabled":false,"name":"row-sched","target":{"kind":"script","source":"emit(1)"}},"left_out":[]},
   "schedule_list": {"arguments":{},"left_out":[]},
-  "schedule_control": {"arguments":{"action":"delete","id":"sch-<id>"},"left_out":[]}
+  "schedule_control": {"arguments":{"action":"delete","id":"sch-<id>"},"left_out":[]},
+  "static_xray": {"arguments":{"axes":[{"name":"a","negative_tokens":[2],"positive_tokens":[1]}],"model":"tiny-dense","seed":7,"threshold":0.1,"top_k":4},"left_out":[]},
+  "tuned_lens": {"arguments":{"k":3,"mode":"diagnose","model":"tiny-dense","tokens":[1,4,5,6]},"left_out":[]},
+  "steer_controls": {"arguments":{"action":"orthogonal_null","seed":7,"target":[1.0,2.0,3.0,4.0]},"left_out":[]},
+  "steer_guard": {"arguments":{"action":"status"},"left_out":[]},
+  "interocept": {"arguments":{},"left_out":[]},
+  "flight_recorder": {"arguments":{"action":"demo"},"left_out":[]},
+  "hybrid_anatomy": {"arguments":{"demo":true,"site":"qsa_indexer.3"},"left_out":[]},
+  "prefix_splice_eval": {"arguments":{"arms":[{"id":"a","seed":1,"suffix_tokens":[4,5]}],"model":"tiny-dense","prefix_tokens":[1,2,3],"quant":"fp32"},"left_out":[]},
+  "gpu_guard_status": {"arguments":{"scan_processes":false},"left_out":[]}
 }

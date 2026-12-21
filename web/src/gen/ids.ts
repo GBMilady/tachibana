@@ -137,6 +137,15 @@ export const OP = {
   schedule_create: "schedule_create",
   schedule_list: "schedule_list",
   schedule_control: "schedule_control",
+  static_xray: "static_xray",
+  tuned_lens: "tuned_lens",
+  steer_controls: "steer_controls",
+  steer_guard: "steer_guard",
+  interocept: "interocept",
+  flight_recorder: "flight_recorder",
+  hybrid_anatomy: "hybrid_anatomy",
+  prefix_splice_eval: "prefix_splice_eval",
+  gpu_guard_status: "gpu_guard_status",
 } as const;
 export type OpId = (typeof OP)[keyof typeof OP];
 
@@ -274,6 +283,15 @@ export const OP_KIND: Record<OpName, "sync" | "job"> = {
   schedule_create: "sync",
   schedule_list: "sync",
   schedule_control: "sync",
+  static_xray: "sync",
+  tuned_lens: "sync",
+  steer_controls: "sync",
+  steer_guard: "sync",
+  interocept: "sync",
+  flight_recorder: "sync",
+  hybrid_anatomy: "sync",
+  prefix_splice_eval: "sync",
+  gpu_guard_status: "sync",
 };
 
 /** The ids of the action table (`describe`, `actions[].id`). */

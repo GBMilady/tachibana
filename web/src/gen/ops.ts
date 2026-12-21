@@ -2375,8 +2375,11 @@ export interface OpArgs {
     api_key?: string;
     default_model?: string;
     id: string;
+    kind?: "openai" | "llama_hyperopt";
     mem_guard?: "enforce" | "warn" | "off";
     probe?: boolean;
+    shadow_token?: string;
+    steering_token?: string;
     supports_logprobs?: boolean;
     timeout_secs?: number;
     url: string;
@@ -2524,6 +2527,141 @@ export interface OpArgs {
     action: "enable" | "disable" | "run_now" | "delete";
     id: string;
     mem_guard?: "enforce" | "warn" | "off";
+  };
+  static_xray: {
+    axes: Array<{
+      direction?: Array<number>;
+      name: string;
+      negative_tokens?: Array<number>;
+      positive_tokens?: Array<number>;
+    }>;
+    include_routed_experts?: boolean;
+    layers?: Array<number>;
+    mem_guard?: "enforce" | "warn" | "off";
+    model?: string;
+    path?: string;
+    seed?: number;
+    threshold?: number;
+    top_k?: number;
+  };
+  tuned_lens: {
+    concepts?: Array<{
+      name: string;
+      vector: Array<number>;
+    }>;
+    cosine_normalize?: boolean;
+    include_embed?: boolean;
+    include_mid?: boolean;
+    k?: number;
+    layers?: Array<number>;
+    max_dominant_target_share?: number;
+    mem_guard?: "enforce" | "warn" | "off";
+    min_unique_targets?: number;
+    mode: "diagnose" | "fit_and_eval" | "depth_projection";
+    model: string;
+    orthonormalize?: boolean;
+    positions?: Array<number>;
+    quant?: "fp32" | "n64";
+    rank?: number;
+    ridge_lambda?: number;
+    skip_first_n_positions?: number;
+    strict_filter?: boolean;
+    text?: string;
+    tokens?: Array<number>;
+    top_k?: number;
+    train_texts?: Array<string>;
+    train_tokens?: Array<Array<number>>;
+  };
+  steer_controls: {
+    action: "evaluate" | "orthogonal_null" | "dose_curve" | "export_gguf_pair";
+    alpha_p_value?: number;
+    calibrated_dose?: number;
+    criteria?: Record<string, unknown>;
+    denoise_components?: number;
+    label?: string;
+    mem_guard?: "enforce" | "warn" | "off";
+    min_lodo_auroc?: number;
+    model_hint?: string;
+    n_perm?: number;
+    null_layers?: Record<string, unknown>;
+    out_dir?: string;
+    points?: Array<Record<string, unknown>>;
+    samples?: Array<Record<string, unknown>>;
+    seed?: number;
+    subspace_basis?: Array<Array<number>>;
+    target?: Array<number>;
+    target_layers?: Record<string, unknown>;
+    val_fraction?: number;
+  };
+  steer_guard: {
+    action: "status" | "engage" | "step_down" | "disarm" | "observe_token" | "end_turn" | "admin_reset_tier4" | "set_mutation_enabled" | "verify_audit";
+    admin_id?: string;
+    alpha?: number;
+    consent_opt_in?: boolean;
+    enabled?: boolean;
+    entropy_bits?: number;
+    expected_epoch?: number;
+    label?: string;
+    layer_mask?: Array<number>;
+    mem_guard?: "enforce" | "warn" | "off";
+    offline_eval?: boolean;
+    path?: string;
+    projections?: Record<string, unknown>;
+    reason?: string;
+    rel_norm?: number;
+    residual_l2?: number;
+    residual_norm?: number;
+    single_turn?: boolean;
+    suppression_gap?: number;
+    token_id?: number;
+    ttl_secs?: number;
+    turbulence?: number;
+    vector_l2?: number;
+  };
+  interocept: {
+    mem_guard?: "enforce" | "warn" | "off";
+    min_window_tokens?: number;
+  };
+  flight_recorder: {
+    action: "demo" | "load" | "save" | "jump";
+    current_idx?: number;
+    dir?: string;
+    direction?: "next" | "prev";
+    kind?: "steering" | "relief_alarm" | "tool_call" | "suppression_spike" | "checkpoint";
+    mem_guard?: "enforce" | "warn" | "off";
+    out_dir?: string;
+    session?: Record<string, unknown>;
+  };
+  hybrid_anatomy: {
+    demo?: boolean;
+    mem_guard?: "enforce" | "warn" | "off";
+    model?: string;
+    path?: string;
+    site?: string;
+  };
+  prefix_splice_eval: {
+    arms: Array<{
+      id: string;
+      max_gen_tokens?: number;
+      seed?: number;
+      suffix_text?: string;
+      suffix_tokens?: Array<number>;
+      temperature?: number;
+      top_p?: number;
+    }>;
+    baseline_id?: string;
+    capacity?: number;
+    mem_guard?: "enforce" | "warn" | "off";
+    model: string;
+    prefix_text?: string;
+    prefix_tokens?: Array<number>;
+    quant?: "fp32" | "n64";
+  };
+  gpu_guard_status: {
+    mem_guard?: "enforce" | "warn" | "off";
+    path?: string;
+    scan_processes?: boolean;
+    watched_processes?: Array<string>;
   };
 }
 

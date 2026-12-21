@@ -9,6 +9,7 @@ import { computeCompare } from "./compare";
 import Explorer from "./Explorer";
 import { buildObservatoryLabels, createLabelSprite, disposeLabelsGroup } from "./labels3d";
 import { readPalette } from "./palette";
+import { getCustomObservatoryScene } from "./sceneRegistry";
 import { computeObservatoryAnchors } from "./scenes/shared";
 import {
   addNeuronEdit,
@@ -526,5 +527,87 @@ describe("3D Observatory", () => {
     fireEvent.click(screen.getByRole("button", { name: /Reset camera to Isometric view/i }));
     expect(explore.get().cameraPreset).toBe("iso");
     expect(explore.get().cameraSignal).toBe(sig0 + 4);
+  });
+
+  it("registers the Hybrid Anatomy 3D scene (key 7) and switches mode via HUD button and shortcut", () => {
+    const entry = getCustomObservatoryScene("hybrid");
+    expect(entry).toBeDefined();
+    expect(entry?.key).toBe("7");
+    expect(entry?.label).toBe("Hybrid");
+
+    render(<Explorer />);
+    const hybridModeBtn = screen.getByRole("button", { name: /7\s*Hybrid/i });
+    expect(hybridModeBtn).toBeTruthy();
+
+    // Switch via keyboard shortcut 7
+    fireEvent.keyDown(window, { key: "7" });
+    expect(explore.get().mode).toBe("hybrid");
+
+    // Switch back and verify HUD button also activates hybrid
+    fireEvent.keyDown(window, { key: "1" });
+    expect(explore.get().mode).toBe("lattice");
+    fireEvent.click(hybridModeBtn);
+    expect(explore.get().mode).toBe("hybrid");
+  });
+
+  it("switches Observatory deck tabs cleanly (Trace Timeline -> Flight Recorder -> Hybrid Anatomy -> Telemetry Stream) with zero console errors or inline styles", () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const { container } = render(<Explorer />);
+
+      // Filter out the expected jsdom WebGL context unavailable log from THREE.WebGLRenderer on mount
+      const nonWebglMountErrors = errSpy.mock.calls.filter(
+        (args) => !String(args[0] ?? "").includes("THREE.WebGLRenderer: Error creating WebGL context"),
+      );
+      expect(nonWebglMountErrors).toHaveLength(0);
+      errSpy.mockClear();
+
+      const timelineTab = screen.getByRole("tab", { name: "Trace Timeline" });
+      const flightTab = screen.getByRole("tab", { name: "Flight Recorder" });
+      const hybridTab = screen.getByRole("tab", { name: "Hybrid Anatomy" });
+      const telemetryTab = screen.getByRole("tab", { name: "Telemetry Stream" });
+
+      // Default tab is Trace Timeline
+      expect(timelineTab.getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByLabelText("Replay and layer traversal controls")).toBeTruthy();
+
+      // Switch to Flight Recorder
+      fireEvent.click(flightTab);
+      expect(flightTab.getAttribute("aria-selected")).toBe("true");
+      expect(timelineTab.getAttribute("aria-selected")).toBe("false");
+      expect(screen.getByLabelText("Flight recorder replay timeline")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Load Demo / Refresh" })).toBeTruthy();
+      expect(container.querySelector(".x3d-deck")?.querySelectorAll("[style]").length).toBe(0);
+
+      // Switch to Hybrid Anatomy and click a layer to highlight in 3D
+      fireEvent.click(hybridTab);
+      expect(hybridTab.getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByLabelText("Hybrid architecture anatomy inspector")).toBeTruthy();
+      expect(screen.getByText(/GDN\/SSM: 30/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("option", { name: "L3 QSA" }));
+      expect(explore.get().depthIndex).toBe(4);
+      expect(container.querySelector(".x3d-deck")?.querySelectorAll("[style]").length).toBe(0);
+
+      // Switch to Telemetry Stream (HeatTokenStream + non-output LayerDiffStrip with KL guard)
+      fireEvent.click(telemetryTab);
+      expect(telemetryTab.getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByLabelText("Heat-shaded token stream")).toBeTruthy();
+      expect(screen.getByText("NON-OUTPUT PROJECTION")).toBeTruthy();
+      expect(screen.getByTestId("lds-kl-badge-L_early")).toBeTruthy();
+      expect(container.querySelector(".x3d-deck")?.querySelectorAll("[style]").length).toBe(0);
+
+      // Return to Trace Timeline
+      fireEvent.click(timelineTab);
+      expect(timelineTab.getAttribute("aria-selected")).toBe("true");
+      expect(screen.getByLabelText("Replay and layer traversal controls")).toBeTruthy();
+
+      expect(errSpy).not.toHaveBeenCalled();
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
   });
 });

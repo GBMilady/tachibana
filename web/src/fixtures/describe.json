@@ -1,7 +1,7 @@
 {
   "about": {
     "name": "tachibana",
-    "operations": 132,
+    "operations": 141,
     "root": "tests/fixtures/root_tiny",
     "root_source": "command line",
     "strict_root": false,
@@ -6425,6 +6425,60 @@
       "kind": "sync",
       "name": "schedule_control",
       "summary": "Enable, disable, immediately trigger (`run_now`), or delete a scheduled workflow/script timer."
+    },
+    {
+      "group": 9,
+      "kind": "sync",
+      "name": "static_xray",
+      "summary": "0-GPU local-seek static whole-brain weight X-Ray over a loaded model, SafeTensors, or GGUF checkpoint with a matched orthogonal random null axis."
+    },
+    {
+      "group": 8,
+      "kind": "sync",
+      "name": "tuned_lens",
+      "summary": "Honest Logit Lens basis-rotation diagnostic, mid-generation Tuned Lens affine translator fit/eval with turn-boundary guard, or LM-head-free multi-depth concept projection."
+    },
+    {
+      "group": 9,
+      "kind": "sync",
+      "name": "steer_controls",
+      "summary": "Skeptical steering controls: scenario-paired diff-in-means, neutral PCA denoising, LODO + permutation null, matched orthogonal null synthesis, dose-coherence window analysis, and GGUF v3 pair export."
+    },
+    {
+      "group": 9,
+      "kind": "sync",
+      "name": "steer_guard",
+      "summary": "Lease-bounded bidirectional steering guard, 4-tier in-stream relief valve, per-token telemetry ingestion, and hash-chained audit log verification."
+    },
+    {
+      "group": 9,
+      "kind": "sync",
+      "name": "interocept",
+      "summary": "Read-only windowed dual-label interoception snapshot paired with live steering guard status."
+    },
+    {
+      "group": 8,
+      "kind": "sync",
+      "name": "flight_recorder",
+      "summary": "Multi-track flight-recorder archive operations: synthetic demo, load/save session directories, and event-pin timeline jumps."
+    },
+    {
+      "group": 8,
+      "kind": "sync",
+      "name": "hybrid_anatomy",
+      "summary": "Read-only hybrid architecture anatomy inspector for GDN/SSM, SparseAttn/QSA, PLE, multi-stream HC, shared/routed MoE, and HybridSite grammar validation."
+    },
+    {
+      "group": 1,
+      "kind": "sync",
+      "name": "prefix_splice_eval",
+      "summary": "Warm-prefix Copy-on-Write state splicing evaluation across isolated suffix arms with bit-exact SHA-256 zero-bleed verification."
+    },
+    {
+      "group": 13,
+      "kind": "sync",
+      "name": "gpu_guard_status",
+      "summary": "Read-only fail-closed GPU/UMA flock exclusivity and live/kernel-zombie process status plus zero-waste node sleep/wake lifecycle state."
     }
   ],
   "schema": "lain-eval/describe/v1",

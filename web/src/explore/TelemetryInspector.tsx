@@ -75,7 +75,7 @@ export function TelemetryInspector() {
                   <p className="muted">Run a trace to inspect residual streams, logit-lens convergence, top neurons, and steering diffs.</p>
                   <dl className="x3d-key-list mono">
                     <div><dt>R</dt><dd>Run / stop trace</dd></div>
-                    <div><dt>1–6</dt><dd>Switch 3D mode</dd></div>
+                    <div><dt>1–7</dt><dd>Switch 3D mode</dd></div>
                     <div><dt>C</dt><dd>3rd-person chase cam</dd></div>
                     <div><dt>Space</dt><dd>Play / pause glide</dd></div>
                     <div><dt>← / →</dt><dd>Step tokens</dd></div>
