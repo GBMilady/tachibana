@@ -8,6 +8,8 @@
 //! [`EngineCapabilities`] advertisement and structured `capability_unsupported` diagnostics.
 
 pub mod ffi;
+pub mod gpu_guard;
+pub mod llama_hyperopt;
 pub mod native;
 pub mod openai;
 pub mod sidecar;

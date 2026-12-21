@@ -18,6 +18,7 @@ pub mod eval;
 pub mod flag;
 pub mod golden;
 pub mod harness;
+pub use providers::gpu_guard;
 pub mod hash;
 pub mod latent;
 pub mod mcp;
