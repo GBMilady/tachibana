@@ -295,6 +295,11 @@ row opens on the table it was asked from.
 | `lain-eval/generate/v1`, `lain-eval/score/v1` | with `per_token`: the token strip |
 | anything else | a table for every array of objects in the result (three levels deep), then the tree |
 
+Newer `tachibana/*` report schemas (such as `static_xray`, `tuned_lens`,
+`flight_recorder`, `hybrid_anatomy`, and `prefix_splice_eval`) currently render through
+the generic structured table and JSON tree view until a dedicated adapter is added to
+`src/ops/view.rs`; see [mechinterp.md](mechinterp.md) for their field layouts.
+
 **Colour by layer.** `latent_project` projects one site, and its points carry no layer. So
 a layer is a run: `a` on the scatter asks for another site of the same store (the layer
 after the last one drawn is offered), runs `latent_project` again with the arguments of the

@@ -8,25 +8,27 @@ How Tachibana is built, tested and extended. Read the
 
 ```
 tachibana/
-  Cargo.toml            the crate (library + `tachibana` binary)
-  build.rs              embeds the built web page into the binary
-  Makefile              one entry point per task
-  src/                  the Rust library and binary
-  web/                  the React + TypeScript page
-  tests/                integration tests and hermetic fixtures
-  tools/                generators and checks (docs, web contracts, fixtures)
-  docs/                 the manuals
+  Cargo.toml                 workspace root (root `tachibana` crate + `crates/tachibana-core`)
+  build.rs                   compile-time gzips `web/dist/assets/*` and embeds the SPA in the binary
+  Makefile                   one entry point per task
+  crates/tachibana-core/     standalone zero-server-dependency pure-Rust inference core
+  src/                       the lab/platform Rust library and `tachibana` binary
+  web/                       the React + TypeScript SPA
+  tests/                     integration tests and hermetic fixtures
+  tools/                     generators and checks (docs, web contracts, fixtures)
+  docs/                      the manuals
 ```
 
-### 1.1 `src/`
+### 1.1 Workspace Crates (`crates/tachibana-core/` and `src/`)
 
-| Area | Files |
+| Area | Location & Files |
 |---|---|
-| Core engine | `config.rs`, `tok.rs`, `quant.rs`, `model.rs`, `gen.rs`, `sample.rs`, `registry.rs`, `blas.rs`, `hash.rs` |
-| Platform | `bus.rs`, `auth.rs`, `resources.rs`, `settings.rs`, `server.rs`, `client.rs`, `cluster.rs` |
-| Work | `ops/`, `runs.rs`, `chat.rs`, `chat/`, `agent.rs`, `eval.rs`, `eval/`, `precision.rs`, `precision/`, `bulk.rs`, `bulk/`, `modeldiff.rs`, `watch.rs`, `flag.rs`, `flag/`, `lora.rs`, `rl.rs`, `rl/`, `corpus.rs`, `corpus/`, `trace.rs`, `trace/`, `steer.rs`, `steer/`, `latent.rs`, `latent/` |
-| Orchestration | `workflow.rs`, `script.rs`, `scheduler.rs`, `harness.rs` |
-| Front ends | `main.rs`, `tui/`, `web/`, `mcp/`, `ui.rs`, `themes.rs`, `ops/view.rs` |
+| Inference core (`crates/tachibana-core/src/`) | `config.rs`, `tok.rs`, `tokenizer.rs`, `chat_template.rs`, `quant.rs`, `quant_kernels.rs`, `tensor.rs`, `gguf.rs`, `model.rs`, `model/probe.rs`, `arch.rs`, `transformer.rs`, `state.rs`, `gen.rs`, `sample.rs`, `batch.rs`, `blas.rs`, `backend.rs`, `gpu.rs`, `pool.rs`, `workspace.rs`, `capabilities.rs`, `lora.rs`, `peft.rs` (all publicly re-exported by `src/lib.rs`) |
+| Discovery & hashing (`src/`) | `registry.rs`, `hash.rs` |
+| Platform (`src/`) | `bus.rs`, `auth.rs`, `resources.rs`, `settings.rs`, `server.rs`, `client.rs`, `cluster.rs`, `providers/` (`native.rs`, `openai.rs`, `sidecar.rs`, `llama_hyperopt.rs`, `gpu_guard.rs`, `ffi.rs`) |
+| Lab & interpretability (`src/`) | `ops/` (including `mechinterp_ops.rs`, `provider_ops.rs`), `runs.rs`, `chat.rs`, `chat/`, `agent.rs`, `eval.rs`, `eval/` (`prefix_splice.rs`), `precision.rs`, `precision/`, `bulk.rs`, `bulk/`, `modeldiff.rs`, `watch.rs`, `flag.rs`, `flag/`, `rl.rs`, `rl/`, `corpus.rs`, `corpus/`, `trace.rs`, `trace/` (`tuned_lens.rs`, `flight_recorder.rs`, `hybrid.rs`), `steer.rs`, `steer/` (`xray.rs`, `controls.rs`, `guard.rs`), `latent.rs`, `latent/` |
+| Orchestration (`src/`) | `workflow.rs`, `script.rs`, `scheduler.rs`, `harness.rs` |
+| Front ends (`src/`) | `main.rs`, `tui/`, `web/`, `mcp/`, `ui.rs`, `themes.rs`, `ops/view.rs` |
 
 The operation registry is the spine: `src/ops/mod.rs` declares `OPS`, and each
 domain module under `src/ops/` supplies an `OpDef` with its schema and run function.
@@ -68,7 +70,7 @@ make web                    # build the page (web/dist) with npm
 make build                  # the page, then the release binary with it embedded
 make test                   # the whole Rust suite via tools/run-tests.sh
 make test-strict            # the same, failing instead of skipping when the models root is absent
-make test-web               # typecheck, lint, Vitest, build, bundle-size budgets
+make test-web               # typecheck, lint, Vitest, build, advisory asset size telemetry
 make check-docs             # docs against the binary and the code
 make clean-debug            # prune stale debug incremental/hash bloat (keeps target/release)
 make clean-debug-all        # wipe target/debug and target/tmp completely (keeps target/release)
@@ -113,7 +115,8 @@ when the engine or the fixtures change.
 4. `npm run build` — the Vite production build.
 5. Advisory asset size telemetry (printed by the Makefile): uncompressed byte
    sizes for the core app script, all JavaScript chunks, and the stylesheet
-   (informational only — no hard byte cap).
+   (informational only — no hard byte cap). At Rust compile time, `build.rs`
+   gzip-compresses `web/dist/assets/*` (`Compression::best()`) into the binary.
 
 The Rust side of the page's rules is `cargo test --test web_page`, part of
 `make test`: it regenerates the contract in memory and fails on drift, checks the
@@ -239,22 +242,26 @@ group's list and keep the group count consistent.
 
 ### Step 7: Give it a result view
 
-`src/ops/view.rs` chooses a renderer from the result's `schema` string in
-`ADAPTERS`. Add an adapter when the default (a table per array of objects) is not
-enough: a heatmap for matrices, bars for rankings, a scatter for projections, a
-token strip for sequences. Adapters only read the result; they contain no tool
-logic.
+`src/ops/view.rs` chooses a renderer from the result's `schema` string in the
+`ADAPTERS` table. Add an adapter to `ADAPTERS` when the default (a table per array of
+objects) is not enough: a heatmap for matrices, bars for rankings, a scatter for
+projections, a token strip for sequences. Adapters only read the result; they contain
+no tool logic.
 
-### Step 8: Regenerate the web contracts
+### Step 8: Regenerate the web contracts and docs
 
 ```bash
 tools/gen_web.sh
 make test-web
+make docs
 ```
 
-This rewrites `web/src/gen/ops.ts`, `web/src/gen/ids.ts` and the fixture files the
-page reads, from the registry. Never edit `web/src/gen/` by hand; the Rust test
-`the_web_contract_is_current` regenerates it in memory and fails on any drift.
+`tools/gen_web.sh` rewrites `web/src/gen/ops.ts`, `web/src/gen/ids.ts`, and the
+fixture files (including `web/src/fixtures/forms.json`) straight from the registry.
+Never edit `web/src/gen/` by hand; `cargo test --test web_page`
+(`the_web_contract_is_current`) fails on drift, and `web/src/lab/draft.test.ts` (run
+by `make test-web`) exercises the generated form tree for every operation. Run
+`make docs` to refresh generated documentation blocks before verification.
 
 ### Step 9: Test it
 
@@ -269,6 +276,7 @@ Then run the gates:
 
 ```bash
 make test
+make test-web
 make check-docs
 ```
 
@@ -294,12 +302,17 @@ The page is a client of the bus with no model logic of its own.
 
 ### 4.2 Dual Layout Shells, Stack & Shared Workbench Primitives
 
+- **Core SPA stack (`web/package.json`):** React 19, Vite 8, TypeScript, and Zustand,
+  styled with `0px` architectural corner radii, 1px hairline dividers, Lucide icons
+  (`lucide-react`), and self-hosted Geist / Geist Mono variable fonts
+  (`@fontsource-variable/geist` and `@fontsource-variable/geist-mono`, served under
+  `font-src 'self'`).
 - **Dual layout (`web/src/store/layout.ts`):** Persisted Zustand store switching
   between `StudioShell` (`web/src/shell/StudioShell.tsx`, modern workbench with
   collapsible left App Rail, slim top bar, Radix Theme Picker, and 1-click deep-link
   copy) and the classic five-band chrome (`MenuBar`, `Tabs`, `Strip`, `StatusLine`).
   Both shells share `CommandPalette` (`⌘K` / `Ctrl+K`) and full keyboard accessibility.
-- **Data, routing & accessibility stack:**
+- **Data, routing, layout & accessibility stack:**
   - **TanStack Query (`web/src/bus/query.ts`):** Shared `QueryClient` with SSE topic
     invalidation (`followQueryCache`) backing Cluster, Harness, Security, and Schedules.
   - **TanStack Table v9 + Virtual (`web/src/components/ui/DataTable.tsx`):** Tree-shakeable
@@ -307,9 +320,14 @@ The page is a client of the bus with no model logic of its own.
   - **TanStack Router hash deep-links (`web/src/shell/router.ts`):** Hash history helpers
     supporting `#/lab?tab=compositor&op=...`, `#/explore?model=...&mode=...`, and
     `#/security?denied=1`.
-  - **Radix UI (`CommandPalette.tsx`, `ThemeDropdown.tsx`):** Accessible Dialog,
-    DropdownMenu, and Tooltip primitives styled purely with Tachibana's 18-theme CSS
+  - **Radix UI (`@radix-ui/react-dialog`, `dropdown-menu`, `popover`, `select`, `slider`, `switch`, `tabs`, `tooltip`):**
+    Accessible interactive primitives styled purely with Tachibana's 18-theme CSS
     variables.
+  - **Resizable panes (`react-resizable-panels` & `ResizableSplit.tsx`):** Pointer-drag
+    and keyboard-resizable multi-pane workbench layouts.
+  - **Rich Markdown & Math (`react-markdown`, `remark-gfm`, `remark-math`, `rehype-katex`, `katex`):**
+    Safe text/AST rendering of model output, GFM tables, and LaTeX math with zero raw
+    HTML sinks.
 - **Superlab Extension SDK (`web/src/sdk/index.ts`):**
   - `registerWorkbenchView(entry)`: registers a runtime workspace view (with optional
     React `component`) that automatically joins the Studio App Rail, Classic tabs,
@@ -321,17 +339,19 @@ The page is a client of the bus with no model logic of its own.
   - `targetProfileOf(model)` / `activeModelId()`: hardware-agnostic helpers backed by
     each model's `target_profile` (`target_label`, `host_label`, `memory_unit`,
     `est_tok_s`, `memory_mb`, `quant_scheme`) emitted by `models` and `model_info`.
-- **Lazy workbench engines:**
+- **Lazy workbench & visualization engines:**
   - `CodeEditor.tsx` / `CodeMirrorEditor.tsx` — lazy-loaded CodeMirror 6 IDE editor
-    (`codemirror` chunk) using per-request CSP style nonces (`web/src/bus/csp.ts`),
-    custom TachibanaScript highlighting, JSON mode, and live `@op` autocomplete for all
-    128 registry operations.
-  - `FlowCanvas.tsx` — lazy-loaded React Flow (`@xyflow/react`, `xyflow` chunk) visual
-    DAG canvas with typed port handles, MiniMap, Controls, snap-to-grid, box-select,
-    and undo/redo.
-  - `ResizableSplit.tsx` — pointer-drag and keyboard resizable 2/3-pane docks using
-    CSS custom properties via `vars(...)`.
-  - `MetricChart.tsx` — interactive pure-SVG `LineChart` and `HorizontalBarChart`.
+    (`@codemirror/view`, `state`, `language`, `autocomplete`, `commands`, `search`,
+    `lang-json`, `lang-markdown`, `@codemirror/lint`, `@codemirror/merge`) using
+    per-request CSP style nonces (`web/src/bus/csp.ts`), custom TachibanaScript
+    highlighting, JSON/Markdown/diff modes, and live `@op` autocomplete for all 141
+    registry operations.
+  - `FlowCanvas.tsx` — lazy-loaded React Flow (`@xyflow/react`) + Dagre
+    (`@dagrejs/dagre`) visual DAG canvas with typed port handles, auto-layout, MiniMap,
+    Controls, snap-to-grid, box-select, and undo/redo.
+  - **ECharts 6 (`echarts`) & `MetricChart.tsx`:** High-density interactive charts and
+    pure-SVG `LineChart` / `HorizontalBarChart` plots themed from CSS role variables.
+  - **Three.js (`three`):** Lazy-loaded 3D Observatory scenes under `web/src/explore/`.
 - **Architecture record & roadmap:** See
   [docs/webui-overhaul-pass2-notes.md](webui-overhaul-pass2-notes.md) for the Pass-1
   and Pass-2 CSP, chunking, and library design record, and
@@ -351,8 +371,10 @@ The page is a client of the bus with no model logic of its own.
 The Observatory is lazy-loaded so its Three.js chunks stay out of the core bundle.
 Scene builders are split per mode under `web/src/explore/scenes/` (`shared.ts`,
 `lattice.ts`, `cathedral.ts`, `stream.ts`, `neurons.ts`, `cascade.ts`, `galaxy.ts`,
-`index.ts`). Keep new scenes and shaders under `web/src/explore/`, dispose of
-geometry and materials on unmount, and respect the bundle budget.
+`index.ts`). Keep new scenes and shaders under `web/src/explore/` and dispose of
+geometry and materials on unmount. `Makefile` prints advisory uncompressed asset sizes
+only (no hard byte cap), and `build.rs` compile-time gzips `web/dist/assets/*` into
+the binary, so keeping Three.js lazy keeps initial page loads lean.
 
 ## 5. Testing Philosophy
 

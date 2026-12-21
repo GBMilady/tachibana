@@ -451,7 +451,7 @@ label.
 
 | Setting | Key | Stored value | Default | Applies to | Also set by | What it is |
 |---|---|---|---|---|---|---|
-| Theme | `display.theme` | one of the 18 theme names ([tui.md](tui.md#themes)) | `"copland"` | this app |  | The colour theme. |
+| Theme | `display.theme` | one of the 18 theme names ([tui.md](tui.md#themes)) | `"tokyo-night"` | this app |  | The colour theme. |
 | Colour depth | `display.depth` | one of auto, 24-bit, 256, none | `"auto"` | this app | `NO_COLOR`, `COLORTERM` | How many colours are drawn; auto asks the terminal. |
 | Density | `display.density` | one of auto, compact, roomy | `"auto"` | this app |  | How much space rows and panels take; auto follows the terminal's size. |
 | Glyphs | `display.glyphs` | one of full, ascii | `"full"` | this app |  | Box-drawing and symbol characters, or plain ASCII for a font without them. |

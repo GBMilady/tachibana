@@ -46,7 +46,7 @@ match adm.into_result() {
   | `Session` | `session` | a KV cache with its logits and sampler buffers |
   | `Worker` | `worker` | a plan's worker threads (the per-worker overhead) |
   | `WhatIf` | `what_if` | the extra weight set of a what-if requantization |
-  | `Capture` | `capture` | activations an op keeps: the probe captures of a behavioural diff, the traces of `trace_lens` / `trace_dla` / `trace_attn` / `trace_patch`, the buffered rows, write buffers and covariance accumulators of `latent_capture` (`guard::capture_plan`) |
+  | `Capture` | `capture` | activations an op keeps: the probe captures of a behavioural diff, the traces of `trace_lens` / `trace_dla` / `trace_attn` / `trace_patch` / `trace_flow` and `tuned_lens`, the buffered rows, write buffers and covariance accumulators of `latent_capture` (`guard::capture_plan`) |
   | `Adapter` | `adapter` | a loaded Cart-LoRA adapter (an LNLR image or a LoRA state dict), keyed by its file's canonical path |
   | `Job` | `job` | a job as a whole, for callers that book one number |
   | `Other` | `other` | buffers: the file while a model or an adapter loads, a weight file kept as read |
@@ -154,6 +154,24 @@ context cap (the engine stores every position; beyond `seq_len` the vectors grow
 doubling, and the estimate covers the allocation), plus logits, sampler buffers and
 per-step temporaries. For the 10-layer MQA models that is 5 KiB per position: 2.5 MiB at
 512, 20 MiB at 4096.
+
+**Wave 1 mechanistic interpretability operations:**
+
+- **`tuned_lens`**: reserves the cached model (`model`), one KV session (`session`), and
+  session-scoped activation captures (`capture`) sized before stepping for its active mode
+  (`diagnose`, `fit_and_eval` training and eval passes, or `depth_projection`); all
+  reservations release when the call returns.
+- **`prefix_splice_eval`**: reserves the cached model (`model`) and two session budgets
+  (`session`) covering the immutable warm prefix checkpoint plus the active Copy-on-Write
+  trial arm. Because forked arms share Copy-on-Write KV pages with the parent prefix
+  checkpoint, only newly allocated suffix and continuation KV pages count per arm; parent
+  prefix KV pages are never duplicated across arms.
+- **`static_xray`**: with `path` (a local GGUF or safetensors file), streams weight
+  tensors via local file seeks with no resident model weight set and no KV session booked;
+  with `model`, uses the cached model (`model`) with no KV session.
+- **`steer_guard`**: holds only small in-memory guard, lease, and relief-valve state plus
+  its `flock`-serialized hash-chained JSONL audit log on disk, booking no model, session,
+  or capture memory.
 
 **`model_diff` and the checkpoint watcher.** Both read and load exports themselves, outside
 the model cache, so what they hold is counted on its own (`modeldiff::cost`,

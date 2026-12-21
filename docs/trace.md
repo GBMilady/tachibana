@@ -39,7 +39,7 @@ components sum to the logit (the residual stream itself is never rounded).
 ## Site names: one grammar
 
 A site name is read by the engine's `AnySite::parse` and printed from `AnySite::label`
-(`src/model/probe.rs`, `docs/engine-probes.md`). `trace`, `steer` and `latent` keep no
+(`crates/tachibana-core/src/model/probe.rs`, `docs/engine-probes.md`). `trace`, `steer` and `latent` keep no
 parser of their own: `site_name` and `parse_site` in all three are the same two functions
 of `trace::site`, and `trace::site::resolve` is `parse_site` with an error that lists the
 grammar. The grammar is the fourteen first-pass sites and the six extended ones:
@@ -280,3 +280,49 @@ exploration ([observatory.md](observatory.md)):
   active) exact baseline-vs-intervened diffs.
 - Rendered interactively in Three.js in the Web **3D Observatory** (`7 3D`) and as a
   residual-norm bar chart plus layer trajectory table in the TUI Lab (`src/ops/view.rs`).
+
+## Tuned lens and depth projection (`tuned_lens`)
+
+`trace::tuned_lens` addresses basis rotation in raw logit-lens probing via three modes
+(`diagnose`, `fit_and_eval`, and `depth_projection`):
+
+- **Basis-rotation guard:** classifies each depth as `BasisRotatedNoise`,
+  `EmergentPrecursor`, or `AlignedSurface` (default `noise_kl_nats = 5.5`,
+  `aligned_max_kl_nats = 1.5`), excluding the trivially self-compared final surface depth
+  when computing `first_reliable_layer`.
+- **Ridge-tuned affine translators (`tachibana/tuned-lens/v1`,
+  `tachibana/tuned-lens-report/v1`):** guarded by `MidGenFilter` against turn-boundary
+  collapse, `deduplicate_sequences` + 20% sequence holdout for ridge `lambda` selection on
+  held-out validation KL, `overfit_warning`, and SHA-256 sequence/prefix train-eval overlap
+  checks.
+- **LM-head-free depth projection (`tachibana/depth-projection/v1`):** projects residuals
+  onto named (or orthonormalized) concept vectors across depth, reporting adjacent-layer
+  cosine drift and `suppression_gap` (`early_or_mid_peak - surface_score`).
+
+See [mechinterp.md](mechinterp.md#tuned-lens-and-depth-projection-tuned_lens) for details.
+
+## Flight recorder (`flight_recorder`)
+
+`trace::flight_recorder` (`tachibana/flight-recorder/v1`) persists and replays synchronized
+multi-track telemetry sessions under one directory: `manifest.json`, `neural.jsonl`,
+`events.jsonl`, and optional zero-live-tax `logit_lens_replay.jsonl`. Event pins
+(`steering`, `relief_alarm`, `tool_call`, `suppression_spike`, `checkpoint`) and offline
+lens frames join onto neural frames by `n_gen` + `turn_id` within a `1.0` s window (with
+nearest-timestamp fallback). Writes are atomic temp-file renames with non-finite float
+sanitization, loads tolerate corrupt trailing JSONL lines with warnings, and the `jump`
+action steps directly to the next or previous matching event pin. See
+[mechinterp.md](mechinterp.md#flight-recorder-flight_recorder) and
+[observatory.md](observatory.md).
+
+## Hybrid anatomy (`hybrid_anatomy`)
+
+`trace::hybrid` (`tachibana/hybrid-anatomy/v1`) builds a layer-by-layer
+`HybridArchitectureMap` from a library `model`, a GGUF checkpoint `path`, or the 40-layer
+reference `demo`, covering GDN/SSM (`RecurrentSsm`, including Jamba-style zero-KV layers),
+`SparseAttn` / QSA, `DenseAttn`, Per-Layer Embeddings (`PLE`), multi-stream
+Hyper-Connections (`hc_streams`), and shared + routed MoE (including DeepSeek-style leading
+dense blocks). It validates the seven-pattern `HYBRID_GRAMMAR` (`hc_stream.L.S`,
+`ssm_state.L.H`, `ssm_gate.L`, `qsa_indexer.L`, `ple.L`, `shared_ffn.L`,
+`routed_expert.L.E`) under strict pre-allocation metadata bounds. See
+[mechinterp.md](mechinterp.md#hybrid-anatomy-hybrid_anatomy) and
+[observatory.md](observatory.md).

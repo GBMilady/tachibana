@@ -27,7 +27,7 @@ Schema `lain-eval/chat-session/v1`:
 {
   "schema": "lain-eval/chat-session/v1",
   "config": { "card": "verbose", "kv_mode": "stream", "ctx_cap": 512, "history": "fit", "stop": "eos+end", "...": "..." },
-  "memory": { "user_name": "Kirt", "affinity": 14, "entries": [ { "kind": "fact", "key": "cat", "text": "cat is named Mika", "importance": 7, "valence": 0, "pinned": true, "model": true } ], "episodes": [ { "summary": "Kirt teased Lain, she blushed", "flags": 2 } ], "tools": [ { "key": "outfit", "value": "bear_pajamas" } ] },
+  "memory": { "user_name": "Alex", "affinity": 14, "entries": [ { "kind": "fact", "key": "cat", "text": "cat is named Mika", "importance": 7, "valence": 0, "pinned": true, "model": true } ], "episodes": [ { "summary": "Alex teased Lain, she blushed", "flags": 2 } ], "tools": [ { "key": "outfit", "value": "bear_pajamas" } ] },
   "mood": "smile_closed",
   "turns": [ { "user": "...", "raw": "<mood:smile>...<mem:...>", "visible": "...", "stop": "scripted", "stats": { } } ],
   "specials_emitted": [0, 0, "…32 counters"],

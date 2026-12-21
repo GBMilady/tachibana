@@ -38,7 +38,7 @@ In a MoE layer `ffn_hidden.L` is the shared expert; an intervention names it wit
 ## Site names: one grammar
 
 A site name is read by the engine's `AnySite::parse` and printed from `AnySite::label`
-(`src/model/probe.rs`, `docs/engine-probes.md`). `trace`, `steer` and `latent` keep no
+(`crates/tachibana-core/src/model/probe.rs`, `docs/engine-probes.md`). `trace`, `steer` and `latent` keep no
 parser of their own: `site_name` and `parse_site` in all three are the same two functions
 of `trace::site`, and `trace::site::resolve` is `parse_site` with an error that lists the
 grammar. The grammar is the fourteen first-pass sites and the six extended ones:
@@ -231,3 +231,64 @@ Stored files: `tests/fixtures/steer/vectors-v1` holds vector files written by `f
 `latent_direction` before the tools shared the engine's parser. They load, name the same
 site and apply, and the same fit today gives the same file (the test holds the floats to
 1e-5; on the machine that wrote them they are the same bytes).
+
+## Static whole-brain X-Ray (`static_xray`)
+
+`steer::xray` (`tachibana/static-xray/v1`) finds candidate FFN units, anchor units, MoE
+router gates, and optional routed experts directly from static model weights—zero GPU, no
+forward pass, and streaming `File` + `Seek` I/O over `.safetensors` (single or sharded),
+GGUF v2/v3 (all twelve native GGML dtypes via `GgmlType::to_weight_dtype_opt`), or a loaded
+`Model`. Token-contrast axes weight unembedding rows by final RMSNorm and are calibrated
+against a matched random token-contrast null ensemble (`n_null_axes`, default `32`, bounded
+`1..=64`) reporting Laplace-smoothed empirical p-values and enrichment ratios; explicit
+vector directions set `null_calibrated: false` with a geometry warning. Hard OOM/DoS caps
+(`MAX_XRAY_AXES = 256`, `MAX_XRAY_TOP_K = 4096`, `64M` score elements, header/EOF bounds)
+and cooperative cancellation apply throughout. See
+[mechinterp.md](mechinterp.md#static-whole-brain-x-ray-static_xray) for full schemas,
+bounds, and limitations.
+
+## Skeptical controls (`steer_controls`)
+
+`steer::controls` wraps steering-vector discovery with leakage-free statistical controls
+and `llama.cpp`-compatible GGUF v3 export (`evaluate`, `orthogonal_null`, `dose_curve`,
+`export_gguf_pair`):
+
+- **Direction estimation:** scenario-paired difference-in-means cancels additive domain
+  offsets before averaging, and single-allocation neutral PCA denoising (up to `64`
+  components, fitted strictly inside training splits) strips nuisance variance.
+- **Validation:** scenario-disjoint held-out splits (`scenario_leakage_count == 0`),
+  Leave-One-Domain-Out (LODO) cross-domain transfer, and a cluster-aware within-scenario
+  refitted permutation null (`DEFAULT_PERMUTATIONS = 1000`, cap `10_000`).
+- **Nulls, dose windows, and GGUF v3:** synthesizes norm-matched orthogonal random nulls,
+  certifies baseline-checked dose–coherence safe windows (`rel_norm == 0` required), and
+  exports/imports paired `<slug>.target.gguf` + `<slug>.null.gguf` control vectors
+  (rejecting layer `0` and verifying `|cos| < 1e-3` and `<= 1%` norm agreement).
+
+See [mechinterp.md](mechinterp.md#skeptical-controls-steer_controls) for exact fields,
+criteria defaults, and caveats.
+
+## Steering guard, relief valve and interoception (`steer_guard`, `interocept`)
+
+`steer::guard` protects live steering and activation editing with fail-closed consent
+leases, automated escalation, and cryptographic auditing:
+
+- **Leases and caps:** sparse non-contiguous `layer_mask` (zero forward-pass overhead when
+  disarmed), relative-norm dose bounds (`0.01` to `0.15`), cumulative session cap (`0.50`),
+  bounded TTL (`<= 300` s), inter-engage cooldown (`15` s), and CAS `expected_epoch`.
+- **4-Tier Relief Valve and loop alarm:** escalates monotonically across `Warn`, `StepDown`
+  (50% alpha cut), `PauseHold` (zero for turn), and `SessionLatch` (hard disarm requiring
+  Admin reset), paired with periodic token-loop detection (`detect_token_loop`).
+- **Audit, kill switch, RBAC, and enforcement:** appends to a cross-process
+  `flock`-serialized, `fsync`-ed SHA-256 hash-chained JSONL log (`1 MiB` line cap, `4 KiB`
+  string truncation). Disabling the master kill switch always works even if audit storage
+  fails; privileged admin actions (`admin_reset_tier4`, `set_mutation_enabled`) require
+  `Role::Admin` with principal-derived `admin_id`. `Ctx::enforce_steer_guard` gates all six
+  activation-editing operations (`steer_apply`, `steer_sweep`, `neuron_edit`,
+  `trace_patch`, `trace_flow` edits, and `prefix_splice_eval` edits).
+- **Interoception (`interocept`):** read-only (`Role::Viewer`) per-principal rolling-window
+  telemetry with `low_sample_warning` and distinct empirical `measurement_label` vs.
+  hypothetical `interpretation_label` fields.
+
+See
+[mechinterp.md](mechinterp.md#steering-guard-relief-valve-and-interoception-steer_guard-interocept)
+for full invariants and limitations.

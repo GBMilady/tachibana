@@ -952,7 +952,9 @@ values, over the built-in prompts and the files added.
 
 ### Lab
 
-One generic front end for every operation of the registry: [tui-lab.md](tui-lab.md).
+One generic front end for every operation of the registry: [tui-lab.md](tui-lab.md). For
+mechanistic interpretability workflows and external glass-box engines, see
+[mechinterp.md](mechinterp.md) and [glassbox-providers.md](glassbox-providers.md).
 
 ### Settings
 
@@ -1084,7 +1086,7 @@ variant it scores.
 ## Themes
 
 Eighteen themes. Pick one in View, Theme (with a live preview) or in Settings, Display,
-Theme; the setting is `display.theme` and the default is `copland`. A theme gives a colour
+Theme; the setting is `display.theme` and the default is `tokyo-night`. A theme gives a colour
 to each of 22 roles (the page, raised surfaces, the selection, rules, text in three
 strengths, the accent, the focus, busy, good / warn / error, FP32, N64, the two
 architecture badges, three log-probability steps, bars, text on the run button). The
@@ -1095,7 +1097,7 @@ another, and the run button is the only filled control.
 <!-- generated:themes -->
 | Name (the setting's value) | Shown as | Kind | Palette | About |
 |---|---|---|---|---|
-| `copland` | Copland | dark | tachibana | The default: a sapphire-blue field with ice-blue ink, a cyan accent, amber for the console and lilac for the float reference. |
+| `copland` | Copland | dark | tachibana | A sapphire-blue field with ice-blue ink, a cyan accent, amber for the console and lilac for the float reference. |
 | `night` | Night | dark | tachibana | The default theme's hues on a near-black field, for a dim room or an OLED panel. |
 | `silver` | Silver | light | tachibana | A light theme: a cool silver-grey field with navy ink and darkened data hues. |
 | `classic` | Classic | dark | tachibana | The original look: a near-black field with ivory ink, crimson for what is live or wrong, amber for the console and cold blue for the float reference. |
@@ -1107,7 +1109,7 @@ another, and the run button is the only filled control.
 | `nord` | Nord | dark | Nord, MIT | Nord: a Polar Night field, Frost blues for the accent and the float reference, Aurora colours for status and the console. |
 | `gruvbox-dark` | Gruvbox Dark | dark | Gruvbox, MIT/X11 | Gruvbox dark at medium contrast: a warm charcoal field with cream ink and an orange accent. |
 | `gruvbox-light` | Gruvbox Light | light | Gruvbox, MIT/X11 | Gruvbox light at medium contrast: a cream field with dark brown ink and an orange accent. |
-| `tokyo-night` | Tokyo Night | dark | Tokyo Night, MIT | Tokyo Night in its darker Night variant: an ink-blue field with a blue accent, sand yellow for the console and purple for the float reference. |
+| `tokyo-night` | Tokyo Night | dark | Tokyo Night, MIT | The default: Tokyo Night in its darker Night variant, an ink-blue field with a blue accent, sand yellow for the console and purple for the float reference. |
 | `rose-pine` | Rose Pine | dark | Rose Pine, MIT | The main Rose Pine variant: a dusky aubergine field with soft ink, iris as the accent, rose for the console and pine for the float reference. |
 | `minimal` | Minimal | dark | tachibana | Neutral greys with a single blue accent; the data hues are kept soft so the screen stays close to monochrome. |
 | `cyberpunk` | Cyberpunk | dark | tachibana | Deep blue-black with a magenta accent and cyan for focus and live things; acid yellow marks the console. |

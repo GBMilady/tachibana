@@ -143,6 +143,7 @@ the all-token CE on the named dataset, not training's shard sample.
 ## What is checked against PyTorch
 
 `tools/gen_precision_fixtures.py <models root> --train-tools <Lain-Language-Model/tools/train>`
+(training repository, not distributed with this crate)
 writes `tests/fixtures/precision/`; `tests/precision.rs` then checks, on the twelve tiny
 models:
 
@@ -242,6 +243,11 @@ its outcome per model.
 | What-if on activation precision (BF8 group size, bits) | an activation quantizer parameter in the engine |
 
 ## A measured table
+
+> Reproducibility note: the tables below are reference measurements captured on the four
+> local real checkpoints using the ignored test command immediately below; reproducing
+> them requires those checkpoints under `LAIN_MODELS_ROOT` (not distributed with this
+> crate).
 
 `cargo test --test precision real_models_ablation_table -- --ignored --nocapture`, the four
 real models, 24 windows of 257 tokens (6144 targets) cut from this crate's own README and

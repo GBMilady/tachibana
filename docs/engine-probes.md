@@ -1,9 +1,11 @@
 # Engine probes, quantization plans and what-if requantization
 
-Everything here lives in `src/model.rs` and `src/model/probe.rs` and is re-exported from
-`tachibana::model`. It is the engine side of residual-stream tracing, neuron steering,
-activation patching, the latent-space tools and the precision suite. A session without a
-probe behaves and performs as before: each site costs one `Option` check.
+Everything here lives in `crates/tachibana-core/src/model.rs` and
+`crates/tachibana-core/src/model/probe.rs` and is re-exported from `tachibana::model`. It
+is the engine side of residual-stream tracing, neuron steering, activation patching,
+mechanistic interpretability ([mechinterp.md](mechinterp.md)), the latent-space tools and
+the precision suite. A session without a probe behaves and performs as before: each site
+costs one `Option` check.
 
 ## Probe sites
 

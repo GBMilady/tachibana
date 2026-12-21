@@ -15,7 +15,8 @@ the activations can differ from the reference by rounding flips, see `tests/pari
 ## Sites
 
 A site name is read by the engine's `AnySite::parse` and printed from `AnySite::label`
-(`src/model/probe.rs`, `docs/engine-probes.md`). `trace`, `steer` and `latent` keep no
+(`crates/tachibana-core/src/model/probe.rs`, [engine-probes.md](engine-probes.md); see
+also [mechinterp.md](mechinterp.md)). `trace`, `steer` and `latent` keep no
 parser of their own: `site_name` and `parse_site` in all three are the same two functions
 of `trace::site`, and `trace::site::resolve` is `parse_site` with an error that lists the
 grammar. The grammar is the fourteen first-pass sites and the six extended ones:

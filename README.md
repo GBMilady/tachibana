@@ -1,29 +1,57 @@
 # tachibana
 
-A model lab, networked cluster daemon, 3D interpretability observatory, and autonomous
-agent harness for small transformer architectures: a native Rust engine behind a ratatui
-TUI, an authenticated web UI, a headless CLI, a Visual DAG Workflow Compositor, a
-stateful scripting notebook, and dual-transport MCP servers (stdio and Streamable HTTP
-`/mcp`), all over one bus and one registry of 141 operations. It is for feeling,
-comparing, evaluating and probing small transformer architectures: quantization, speed
-and memory are first-class numbers here.
+**Pure-Rust mechanistic interpretability workbench, networked cluster daemon, 3D residual-stream observatory, and autonomous agent lab** — spanning native in-process transformers (`tachibana-core`) and live glass-box external inference engines (`llama_hyperopt` / `llama-server`, vLLM, SGLang, Ollama, Sidecar) up to 35B+ hybrid MoE models.
 
-## Manuals
+One unified event bus (`src/bus.rs`), one fail-closed authorization door, and one registry of **141 operations** drive every surface identically: a strict-CSP browser studio (embedded gzipped inside a single ~22 MiB binary), a `ratatui` TUI, a headless CLI, a Visual DAG Workflow Compositor, a stateful TachibanaScript notebook, a cron/timer scheduler, and dual-transport MCP servers (`stdio` and Streamable HTTP `/mcp`).
 
-| Manual | What it covers |
+![Tachibana 3D Interpretability Observatory — Holo Lattice, molten-gold residual trajectory, logit lens ladder, and top neurons](docs/assets/observatory-3d.png)
+
+## Visual tour
+
+| 40-Layer Hybrid Anatomy (`7 Hybrid`) | Visual DAG Compositor (`Dagre LR/TB`) |
+|---|---|
+| ![40-layer GDN/SSM, SparseAttn, PLE, multi-stream Hyper-Connections, and MoE 3D observatory](docs/assets/observatory-hybrid.png) | ![Drag-and-drop node graph compositor with live wave execution and typed port inspector](docs/assets/lab-dag-compositor.png) |
+| **TachibanaScript Notebook (`CodeMirror 6`)** | **Eval Suite & Scientific Plots (`ECharts 6`)** |
+| ![Stateful interpretability notebook with live kernel scope and artifact URIs](docs/assets/lab-notebook.png) | ![FP32 vs N64-QAT evaluation matrix with interactive ECharts comparison bars and ReLU2 layer sparsity](docs/assets/eval-dashboard.png) |
+
+## What it does
+
+- **Mechanistic interpretability & scientific controls ([docs/mechinterp.md](docs/mechinterp.md), [docs/observatory.md](docs/observatory.md)):**
+  Run 0-GPU local-seek whole-brain weight X-Rays (`static_xray`) across SafeTensors and all 12 native GGML tensor types with calibrated unembedding nulls (`n_null_axes = 32`); verify logit-lens basis alignment and fit validation-KL-selected mid-generation Tuned Lenses (`tuned_lens`); validate steering directions with scenario-disjoint LODO splits, cluster-aware refitted `B=1000` permutation nulls, dose–coherence safe windows, and GGUF v3 control-vector pair export (`steer_controls`); enforce sparse `layer_mask` consent leases, hard dose caps (`0.01`–`0.15` step, `0.50` cumulative), a 4-tier relief valve, a cross-process `flock`-locked SHA-256 hash-chained audit log, and an always-work emergency kill switch across every activation-editing operation (`steer_guard`, `interocept`); splice warm prefixes with O(1) Copy-on-Write KV sharing and raw-page SHA-256 isolation (`prefix_splice_eval`); and inspect traces in the 7-mode obsidian-black 3D Observatory with multi-track Flight Recorder replay (`trace_flow`, `hybrid_anatomy`, `flight_recorder`).
+- **Glass-box external engines & GPU citizenship ([docs/glassbox-providers.md](docs/glassbox-providers.md)):**
+  Attach live local or remote servers via `llama_hyperopt`, OpenAI HTTP+SSE, or Sidecar (`provider_add` / `--provider`). `llama_hyperopt` keeps `/health` and `/v1/models` strictly passive (never waking sleeping proxies), streams `/telemetry` (including DFlash2 speculative decoding metrics), applies epoch-checked `/steering-vector` updates (`X-Steering-Token`, `409` conflict detection), subscribes to `/shadow/stream` SSE (`X-Shadow-Token`), hot-swaps `/draft-lora-adapters`, saves/restores slot `.state` checkpoints, and enforces `16 MiB` streamed response caps, `4 MiB` SSE line caps, and prefill-aware streaming timeouts. `gpu_guard_status` protects unified-memory GPUs with `O_NOFOLLOW | O_CLOEXEC` `flock` locks, kernel-zombie (`?E`/`Z`) detection, post-lock TOCTOU re-scans, and passive sleep/wake lifecycle tracking.
+- **Studio web workbench, composable automation & cluster daemon ([docs/web.md](docs/web.md), [docs/workflows.md](docs/workflows.md), [docs/security.md](docs/security.md)):**
+  Ships a single static binary with compile-time `flate2` gzipped SPA assets, strict CSP (`font-src 'self'`, zero inline script), self-hosted Geist / Geist Mono typography, sharp zero-radius architectural styling, 18 live themes (`tokyo-night` default), Apache ECharts 6 plots (Lin/Log Y, 2x PNG export), KaTeX + GFM Markdown, CodeMirror 6 Merge/Lint/Markdown, React Flow + Dagre LR/TB DAGs compiling bidirectionally with TachibanaScript notebooks, cron/interval/one-shot schedules, and a production Axum/Rustls daemon (`tachibana serve`) with Argon2id timing-equalized auth, attenuated Bearer API keys, four RBAC tiers, recursive path sandboxing, approval-gated agent harnesses, and multi-node cluster federation (`--connect URL --token TOK`).
+
+```mermaid
+flowchart LR
+    UI["Web Studio / TUI / CLI / MCP (stdio + HTTP)"] --> BUS["Unified Bus + Auth/RBAC + Memory Governor"]
+    BUS --> OPS["141 Typed Operations (ops::OPS)"]
+    OPS --> CORE["tachibana-core (Native Engine, CoW KV, Quant, Probes)"]
+    OPS --> MI["MechInterp (X-Ray, Tuned Lens, Controls, Guard, Replay)"]
+    OPS --> AUTO["Automation (Visual DAG, TachibanaScript, Harness, Cron)"]
+    OPS --> EXT["Providers & Cluster (llama_hyperopt, GPU Guard, Peers)"]
+```
+
+## Manuals & key guides
+
+| Guide | What it covers |
 |---|---|
 | [End-User Manual](docs/user-manual.md) | Installation, the models root, every view, agents and MCP, troubleshooting |
-| [Developer Guide](docs/developer-guide.md) | Repository layout, build and test gates, adding an operation, extending the web page |
-| [Technical Reference](docs/technical-reference.md) | Architecture, bus, governor, settings, inference, security, workflows, scripting, HTTP API |
+| [Developer Guide](docs/developer-guide.md) | Workspace layout, build/test gates, adding an operation, extending the web UI |
+| [Technical Reference](docs/technical-reference.md) | Architecture, bus, memory governor, settings, inference, security, workflows, HTTP API |
+| [Mechanistic Interpretability](docs/mechinterp.md) | `static_xray`, `tuned_lens`, `steer_controls`, `steer_guard`, `interocept`, `flight_recorder`, `hybrid_anatomy`, `prefix_splice_eval` |
+| [Glass-Box Providers & GPU Guard](docs/glassbox-providers.md) | `llama_hyperopt`, OpenAI/Sidecar bridges, passive probes, token auth, `gpu_guard_status` |
+| [3D Observatory](docs/observatory.md) | All seven 3D modes (including `Hybrid`), Flight Recorder DAW, honest live telemetry, neuron surgery |
 
 ## Quick start
 
 ```bash
-cargo build --release
+make build                              # build web/dist + fat-LTO release binary (~22 MiB, gzipped assets)
 ./target/release/tachibana              # TUI (or add --connect URL --token TOK for a remote daemon)
-./target/release/tachibana web          # local browser app (127.0.0.1 only, single-use code)
+./target/release/tachibana web          # local browser studio on 127.0.0.1 behind a single-use URL code
 ./target/release/tachibana serve --bind 0.0.0.0:7164   # production async daemon (auth, RBAC, TLS, /mcp, cluster)
-./target/release/tachibana auth init    # initialize the admin and scoped Bearer API keys
+./target/release/tachibana auth init    # initialize the admin account and scoped Bearer API keys
 ./target/release/tachibana list
 ./target/release/tachibana bench        # tok/s: median and spread, FP32 and N64-QAT
 ./target/release/tachibana eval --file my.jsonl
@@ -31,7 +59,7 @@ cargo build --release
 ./target/release/tachibana chat --model <id> --script turns.txt   # headless multi-turn chat
 ./target/release/tachibana verify       # every model against its golden_check.json
 ./target/release/tachibana mcp          # MCP server on stdio (or --connect URL for a remote bridge)
-cargo test                             # the whole suite
+cargo test                              # Rust suite (use `make test-web` for TypeScript/Vitest)
 ```
 
 ## The models root
@@ -47,11 +75,13 @@ the theme) in one file in the user's configuration directory and saves to it fro
 Settings tab. A headless run reads that file only when its command line says so, so a
 pipeline is never changed by what somebody saved.
 
-The web UI is the TUI's app in a browser: the same views, menus, keys and themes,
-served by `tachibana web` on the loopback address only, behind a single-use code. Its
-page is a React and TypeScript app in `web/`; `make build` builds the page and the
-release binary with the page in it, while `cargo build` alone needs no Node and gives a
-binary whose web command says how to build the page.
+The web UI is the TUI's app in a browser plus the 3D Observatory, Visual DAG Compositor,
+TachibanaScript Notebook, and Cluster/Security/Harness views, served by `tachibana web`
+on the loopback address only behind a single-use code (or authenticated over TLS by
+`tachibana serve`). Its page is a React and TypeScript app in `web/`; `make build`
+builds the page and embeds its assets gzip-compressed inside the release binary, while
+`cargo build` alone needs no Node and gives a binary whose web command says how to build
+the page.
 
 `make test` runs the whole suite and passes when nothing fails outside
 `tests/known-failures.txt`. `make check-docs` checks this file and `docs/` against the
@@ -163,9 +193,9 @@ walks every view; `docs/tui.md` has the frames at three sizes, every menu and ev
   file-level actions.
 - **`?` explains** whatever is focused: what it is, its value, its range and its keys.
 - **`Tab`** moves between the panes of a view.
-- **Themes.** Eighteen, among them Copland (the default), Night, Silver (light), Classic
-  and community palettes. No state is shown by colour alone: `NO_COLOR` draws with
-  attributes and words.
+- **Themes.** Eighteen, among them Tokyo Night (the default), Copland, Night, Silver
+  (light), Classic and community palettes. No state is shown by colour alone: `NO_COLOR`
+  draws with attributes and words.
 
 The keys that carry most of the work: `↑ ↓` model · `Enter` run · `Esc` stop · `i` edit
 the prompt · `[ ]` built-in prompts · `t T` temperature · `p P` top-p · `m M` max tokens ·
@@ -191,7 +221,8 @@ chosen from its schema: heatmaps, bars, tables, a scatter, token strips, a JSON 
 op added to `ops::OPS` appears there without a change to the view. A form is saved and
 loaded as a JSON file, and a result file or a job directory is reopened by path;
 nothing is written unless a path is given. In the browser the Lab also has the Visual
-DAG Compositor, the TachibanaScript Notebook and Schedules & Timers.
+DAG Compositor (with Dagre LR/TB auto-layout), the TachibanaScript Notebook (with
+CodeMirror 6 Markdown/lint and KaTeX rendering), and Schedules & Timers.
 
 ### The memory guard in the TUI
 
@@ -222,7 +253,8 @@ reopened on another model.
 `tachibana web` is the local browser app; `tachibana serve` is the production daemon. The
 daemon adds authentication (Argon2id passwords, scoped Bearer API keys, browser sessions
 with CSRF tokens), four built-in RBAC tiers, a recursive filesystem sandbox, tenant
-isolation, SSE event streaming, Streamable HTTP `/mcp`, and a multi-node cluster mesh.
+isolation, SSE event streaming, Streamable HTTP `/mcp`, external glass-box inference
+providers (`llama_hyperopt` / OpenAI HTTP+SSE / Sidecar), and a multi-node cluster mesh.
 `tachibana --connect URL --token TOK` points the TUI, the CLI or the MCP bridge at a
 remote daemon. Deployment, TLS, reverse proxies and cluster setup are in the
 [End-User Manual](docs/user-manual.md) and the [Technical Reference](docs/technical-reference.md).
@@ -234,6 +266,8 @@ remote daemon. Deployment, TLS, reverse proxies and cluster setup are in the
 | End-user manual | [docs/user-manual.md](docs/user-manual.md) |
 | Developer guide | [docs/developer-guide.md](docs/developer-guide.md) |
 | Technical reference | [docs/technical-reference.md](docs/technical-reference.md) |
+| Mechanistic interpretability & steering safety | [docs/mechinterp.md](docs/mechinterp.md), [docs/trace.md](docs/trace.md), [docs/steer.md](docs/steer.md) |
+| Glass-box external providers & GPU exclusivity | [docs/glassbox-providers.md](docs/glassbox-providers.md) |
 | System architecture & bus | [docs/architecture.md](docs/architecture.md) |
 | Production security, auth, RBAC, sandbox & audit | [docs/security.md](docs/security.md) |
 | Deploying the daemon, TLS, reverse proxies & remote clients | [docs/deployment.md](docs/deployment.md) |
@@ -243,37 +277,25 @@ remote daemon. Deployment, TLS, reverse proxies and cluster setup are in the
 | 3D Observatory & `trace_flow` | [docs/observatory.md](docs/observatory.md) |
 | Full operation registry & MCP protocol | [docs/mcp.md](docs/mcp.md) |
 | Terminal UI & Lab | [docs/tui.md](docs/tui.md), [docs/tui-lab.md](docs/tui-lab.md), [docs/settings.md](docs/settings.md) |
-| Web UI, security & self-test | [docs/web.md](docs/web.md) |
+| Web UI, asset pipeline & self-test | [docs/web.md](docs/web.md) |
+| Evaluation, precision, LoRA, bulk, RL & corpus | [docs/eval-suite.md](docs/eval-suite.md), [docs/precision.md](docs/precision.md), [docs/lora.md](docs/lora.md), [docs/bulk.md](docs/bulk.md), [docs/rl.md](docs/rl.md), [docs/corpus.md](docs/corpus.md) |
 | Contributing, security policy & changelog | [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md) |
 
 ## Layout
 
 | | |
 |---|---|
-| `src/tok.rs` | The tokenizer format and its lookup |
-| `src/quant.rs` | Fake-quantization: weight groups, block floating activations, INT8 KV |
-| `src/model.rs`, `src/model/probe.rs` | Checkpoint loader, the incremental forward step, probe sites |
-| `src/gen.rs`, `src/sample.rs` | Lockstep streaming generation, temperature / nucleus sampling |
-| `src/agent.rs` | Agent memory, the tag protocol and the memory card |
-| `src/chat.rs`, `src/chat/` | Multi-turn chat: prompt composer, KV modes, chat-lab operations |
-| `src/eval.rs`, `src/eval/` | CE / PPL, activation sparsity, MoE expert load, reports |
-| `src/registry.rs` | Model discovery and support checks |
-| `src/lora.rs` | LoRA adapters: the adapter image, state dicts, routing |
-| `src/resources.rs` | The memory governor: probe, estimates, reservations, policy scopes |
-| `src/eval/`, `src/precision/`, `src/bulk/`, `src/modeldiff.rs`, `src/watch.rs`, `src/chat/`, `src/rl/`, `src/corpus/`, `src/trace/`, `src/steer/`, `src/latent/`, `src/flag.rs` | The library tools behind the wrapped ops, one doc each under `docs/` |
-| `src/ops/` | Every operation as JSON in, JSON out: the registry every front end shares; job manager |
-| `src/bus.rs` | The bus: one path for a call, one stream of events, cancellation, pacing |
-| `src/runs.rs` | A playground or arena run as a session behind operations |
-| `src/ui.rs`, `src/themes.rs` | The tables every front end draws from, and the themes |
-| `src/web/`, `build.rs` | The local web server and the script that embeds the built page |
-| `web/` | The page of the web UI: React and TypeScript, built into `web/dist` by `make web` |
-| `src/mcp/` | MCP server on stdio, with the current protocol revision and the legacy handshake |
-| `src/settings.rs` | The settings: one table, the file, profiles, and argument filling |
-| `src/main.rs` | Argument parsing and human rendering of the ops' results |
-| `src/tui/` | The ratatui app, a client of the bus: one file per view |
-| `tools/themes.json`, `tools/gen_themes.py` | The themes' colour values and the script that writes the theme table |
-| `tools/gen_docs.py`, `tools/check_docs.py` | The generated doc blocks, and the check of the docs against the code |
-| `tools/gen_fixtures.py` | Regenerates test fixtures from a reference implementation |
+| `crates/tachibana-core/` | Portable pure-Rust inference core: GGUF & SafeTensors loaders, fused quant kernels (`quant_kernels.rs`), paged CoW KV/recurrent state (`state.rs`), probes, sampling, LoRA, and optional GPU backends |
+| `src/eval/`, `src/precision/`, `src/bulk/`, `src/modeldiff.rs`, `src/watch.rs`, `src/chat/`, `src/rl/`, `src/corpus/`, `src/latent/`, `src/flag.rs` | Evaluation (including warm-prefix CoW splicing in `eval/prefix_splice.rs`), precision ablations, bulk generation, chat lab, RL rollouts, corpus staging, latent stores, and flag ledgers |
+| `src/trace/` | Residual tracing: site grammar, logit lens, mid-gen Tuned Lens & depth projection (`tuned_lens.rs`), DLA, attention, patching, 3D flow, multi-track Flight Recorder (`flight_recorder.rs`), and hybrid GDN/QSA/PLE/HC anatomy (`hybrid.rs`) |
+| `src/steer/` | Steering & neuron tools: dynamic selectivity (`find.rs`), edits, vectors, MoE router analytics, 0-GPU static whole-brain X-Ray (`xray.rs`), skeptical controls & GGUF v3 export (`controls.rs`), and lease-bounded 4-Tier Relief Valve guard + hash-chained audit (`guard.rs`) |
+| `src/providers/` | Native + external provider ecosystem: `llama_hyperopt.rs` glass-box bridge, OpenAI HTTP+SSE, Sidecar, optional FFI, and fail-closed GPU exclusivity guard (`gpu_guard.rs`) |
+| `src/ops/` | Single-source registry of all 141 operations (`mod.rs`, `mechinterp_ops.rs`, `interp_ops.rs`, `provider_ops.rs`, etc.), JSON schemas, uniform envelopes, and result-view adapters (`view.rs`) |
+| `src/bus.rs`, `src/runs.rs`, `src/resources.rs` | Unified event bus, lockstep runs, and memory governor (probe, estimates, reservations, policy scopes) |
+| `src/server.rs`, `src/auth.rs`, `src/cluster.rs`, `src/harness.rs`, `src/workflow.rs`, `src/script.rs`, `src/scheduler.rs` | Production async Axum/TLS daemon, Argon2id/RBAC/sandbox, multi-node cluster mesh, agent harness, Visual DAG engine, TachibanaScript/notebooks, and cron/timer scheduler |
+| `src/web/`, `build.rs`, `web/` | Local web server, compile-time `flate2` gzip asset embedding (`build.rs`), and React/TypeScript SPA (`web/`, Geist typography, ECharts 6, KaTeX, CodeMirror 6, React Flow + Dagre, Radix UI, Three.js 3D Observatory) |
+| `src/mcp/`, `src/tui/`, `src/ui.rs`, `src/themes.rs`, `src/settings.rs`, `src/main.rs` | Stdio MCP server, `ratatui` TUI, shared action/theme tables, settings profiles, and CLI |
+| `tools/` | Theme/doc/web-contract generators (`gen_themes.py`, `gen_docs.py`, `check_docs.py`, `gen_web.sh`) |
 
 ## License
 

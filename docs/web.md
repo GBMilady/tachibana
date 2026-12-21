@@ -136,9 +136,14 @@ which can already do everything the user can.
   content type. A plain cross-site request can send none of them.
 - **No cross-origin sharing.** No `Access-Control-` header is sent on any response, and a
   preflight is refused.
-- **A strict content policy** on every response: scripts, styles and requests from this
-  origin only, no inline script or style, no framing; plus no sniffing, no referrer, and
-  no caching.
+- **A strict content policy** on every response: `script-src 'self'` (zero inline
+  scripts anywhere), `font-src 'self'` (self-hosted fonts only), `connect-src 'self'`,
+  `img-src 'self' data: blob:`, no framing, no sniffing, no referrer, and no caching. Each
+  `GET /` document mints a fresh 128-bit cryptographic hex nonce (`<meta
+  name="tachibana-csp-nonce">`) emitted in `style-src-elem 'self' 'nonce-<nonce>'` for
+  CodeMirror 6's `style-mod` engine, alongside `style-src-attr 'unsafe-inline'` for layout
+  transforms in React Flow, Radix, and TanStack Virtual. The built `web/dist/index.html`
+  itself contains zero inline `<script>`, `<style>`, `style=`, or event handlers.
 - **A parser with limits.** A request line of 4 KiB, 16 KiB and 64 lines of headers, a body
   of 8 MiB and only with a stated length, deadlines for the head and the body, 32
   connections. Past a limit the connection gets a status and one fixed sentence.
@@ -171,6 +176,75 @@ that session only; without it that step refuses to start. It is a check for peop
 on the page, run on the hermetic test root with `--no-settings`; it is not served unless
 the server was started for it.
 
+## Embedded asset pipeline
+
+`build.rs` embeds `web/dist` directly into the `tachibana` binary at compile time so the
+finished executable requires zero Node.js at runtime:
+
+- `web/dist/index.html` is embedded uncompressed in `FILES` because the server injects the
+  per-session `<meta name="tachibana-token">`, the per-request `<meta
+  name="tachibana-csp-nonce">`, and the active `data-theme` attribute on `<html>` before
+  sending it.
+- Every file under `web/dist/assets/` is compressed at build time with `flate2`
+  (`Compression::best()`) and embedded into `FILES_GZ` whenever gzip is smaller.
+- At request time (`src/web/assets.rs`), clients advertising `Accept-Encoding: gzip`
+  receive the pre-compressed bytes directly with `Content-Encoding: gzip` and zero runtime
+  compression cost; clients without gzip receive on-the-fly decompressed bytes.
+- Self-hosted font files are mapped explicitly (`.woff2` as `font/woff2`, `.woff` as
+  `font/woff`, `.ttf` as `font/ttf`) and served under `font-src 'self'` with no external
+  CDN requests.
+- When `cargo build` runs without `web/dist`, both asset tables are empty and the server
+  answers with a built-in notice page explaining how to run `make web` or pass `--assets
+  DIR`, while the API, CLI, TUI, and MCP server stay completely functional.
+
+## Design system & layout modes
+
+The browser workbench ships two persisted layout modes (`localStorage["tachibana.layout.v1"]`)
+and shares all 18 themes with the terminal UI via the server-generated `/themes.css`:
+
+- **Studio (default):** A collapsible left App Rail grouped into **Core**, **Research**,
+  and **Platform** with a compact Memory Guard meter and auth pill, paired with a slim top
+  Studio Bar holding the active model and precision scheme badge, cluster target switcher,
+  Activity & Approvals popover, `⌘K` Command Palette trigger, 18-theme picker, Copy Link
+  deep-link button, and `Studio | Classic` layout switcher.
+- **Classic:** The original five-band terminal-mirror layout (MenuBar, Tabs, Body, Strip,
+  StatusLine) with quick `⌘K` and `Studio` switcher pills.
+- **Architectural styling & typography:** Default theme is `tokyo-night` (all 18 themes
+  including `copland` remain available). Self-hosted **Geist Variable** and **Geist Mono
+  Variable** (`@fontsource-variable/geist`, `@fontsource-variable/geist-mono`) render UI
+  chrome and tabular-numeric telemetry, paired with sharp `0px` architectural corners
+  (`ctl-r` and `card-r` radius tokens in `web/src/styles/app.css`), quiet tonal hairlines
+  and surfaces (`hairline`, `surface-1`, and `surface-2` CSS custom properties), zero raw
+  CSS colors outside `/themes.css`, and resizable docked splits (`react-resizable-panels`).
+
+## Scientific plotting & rich notebooks
+
+Heavy research modules are code-split by `web/vite.config.ts` into lazy chunks (`three`,
+`echarts`, `markdown`, `dagre`, `codemirror`, `xyflow`, `tanstack`, `radix`) so the core
+shell loads quickly:
+
+- **Apache ECharts 6 (`echarts`):** Interactive canvas plots in Eval, Lab result renderers,
+  and the Observatory with drag-zoom/pan, linear/log Y-axis switching (`Lin` / `Log`), zoom
+  reset, and 2× DPR PNG snapshot export, degrading cleanly to pure SVG when Canvas is
+  unavailable.
+- **Rich Markdown & KaTeX (`markdown`):** `react-markdown` with `remark-gfm`,
+  `remark-math`, `rehype-katex`, and self-hosted `katex` fonts for equations, tables, and
+  structured technical notes in Chat, Notebooks, and Artifact previews.
+- **CodeMirror 6 IDE & diffing (`codemirror`):** Theme-synced editors with JSON, Markdown,
+  and custom TachibanaScript modes, live `@codemirror/lint` diagnostics, `@op` autocomplete
+  across all 141 operations, search (`Mod+F`), and side-by-side `@codemirror/merge` diffs.
+- **Visual DAG Compositor (`xyflow` + `dagre`):** React Flow multi-socket graph editor
+  with `@dagrejs/dagre` hierarchical `LR`/`TB` auto-layout, MiniMap, 16px snap-to-grid,
+  wave-by-wave SSE execution highlighting, and 40-step Undo/Redo.
+
+## Printing
+
+`web/src/styles/views-print.css` provides a dedicated `@media print` stylesheet built
+exclusively on theme custom properties: it hides interactive chrome, rails, toolbars,
+resize sashes, and overlays; unsticks table headers so they repeat across printed pages
+(`thead { display: table-header-group; }`); prevents page breaks inside KPI cards, charts,
+and rows; and expands scrolled `<pre>` and JSON outputs for clean PDF export.
+
 ## Credits
 
 The themes are shared with the terminal UI ([tui.md](tui.md#themes)). Eight are
@@ -187,16 +261,17 @@ licences:
 | Tokyo Night | Tokyo Night (Enkia) | MIT |
 | Rose Pine | Rose Pine | MIT |
 
-The page is built with React, plus a lazy-loaded Three.js **3D Observatory** (`7 3D` /
-`#/explore`, [observatory.md](observatory.md)) for live & replay 3D visualization of
-residual streams, Holo Lattice grids, neuron activity, attention cascades, latent space,
-12-slot experiment banks, A/B comparison, and interactive neuron steering/ablating/dosing
-over `trace_flow`.
+The page includes a lazy-loaded Three.js **3D Observatory** (`7 3D` / `#/explore`,
+[observatory.md](observatory.md)) with seven 3D exploration modes (including `7 Hybrid`
+for GDN/SSM, SparseAttn/QSA, PLE, Hyper-Connection streams, and Shared+Routed MoE), live
+and recorded Flight Recorder DAW replay, honest `basis_state`-driven Telemetry Streams,
+12-slot experiment banks, A/B comparison, and interactive neuron surgery and steering over
+`trace_flow`.
 
 In addition to the six TUI-parity views (`1`–`6`), the web UI includes:
 - **Lab 4-Mode Studio** (`5 Lab`, [workflows.md](workflows.md)): Form, Visual DAG
-  Compositor (click-and-drag wires), Jupyter-style TachibanaScript Notebook (with
-  bi-directional DAG compilation), and Schedules & Timers.
+  Compositor (click-and-drag wires with Dagre LR/TB auto-layout), Jupyter-style
+  TachibanaScript Notebook (with bi-directional DAG compilation), and Schedules & Timers.
 - **Cluster Mesh** (`8 Cluster`, `#/cluster`, [cluster.md](cluster.md)): multi-node
   topology, peer registration, UI target-node routing, and parallel cluster broadcasts.
 - **Agent Harness** (`9 Harness`, `#/harness`, [agent-harness.md](agent-harness.md)):
@@ -206,4 +281,12 @@ In addition to the six TUI-parity views (`1`–`6`), the web UI includes:
   when served by `tachibana serve`, user management, scoped `tch_...` API keys, and the
   live audit log.
 
-Its only packages at run time are `react`, `react-dom`, `three` and what they need.
+At runtime the bundled frontend uses React 19 (`react`, `react-dom`), Three.js (`three`),
+Apache ECharts 6 (`echarts`), KaTeX and rich Markdown (`katex`, `react-markdown`,
+`remark-gfm`, `remark-math`, `rehype-katex`), CodeMirror 6 (`@codemirror/*`, including
+`@codemirror/merge`, `@codemirror/lint`, and `@codemirror/lang-markdown`), React Flow
+(`@xyflow/react`) and Dagre (`@dagrejs/dagre`), Radix UI (`@radix-ui/react-*`),
+`react-resizable-panels`, TanStack (`@tanstack/react-query`, `@tanstack/react-router`,
+`@tanstack/react-table`, `@tanstack/react-virtual`), Zustand (`zustand`), `lucide-react`,
+and self-hosted variable fonts (`@fontsource-variable/geist`,
+`@fontsource-variable/geist-mono`).

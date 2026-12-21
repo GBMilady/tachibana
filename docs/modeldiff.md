@@ -52,7 +52,8 @@ every weight is bit-identical.
 ### The quantization grid
 
 Levels and scales are recovered from the FP32 weights and the dequantized set the engine
-built (`modeldiff::quant_levels`), for every quantizer in `quant.rs`: Q4 (levels −8…7, scale
+built (`modeldiff::quant_levels`), for every quantizer in
+`crates/tachibana-core/src/quant.rs`: Q4 (levels −8…7, scale
 max-abs/7 per group), Pareto4 (±1, ±3), and ternary by group, row, column or head (−1, 0,
 +1). A unit test checks that level × scale gives back the dequantized weights for each.
 Levels are compared only where both exports quantize the tensor the same way; otherwise the
@@ -71,7 +72,8 @@ text is at hand), `quant` (`n64` default, or `fp32`), `top_k` (MoE experts for b
 `max_tokens` per document (default 256, also capped by both `seq_len`s), `diverge_threshold`
 (default 0.01), `worst_docs`.
 
-The residual part uses the engine probes (`docs/engine-probes.md`): `embed`, `resid_post.L`
+The residual part uses the engine probes ([engine-probes.md](engine-probes.md); see also
+[mechinterp.md](mechinterp.md)): `embed`, `resid_post.L`
 for every layer both models have, and `final_norm`, captured on both models at every
 position. Per site it reports the mean relative distance and cosine, and
 `first_divergent` names the first site past the threshold: the layer where the two

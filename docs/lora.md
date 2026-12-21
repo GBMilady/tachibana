@@ -1,7 +1,9 @@
 # LNLR adapter inference
 
-`src/lora.rs` loads Cart-LoRA adapters and `src/model.rs` applies them inside
-`Session::step`, where the reference model applies them. An adapter is attached to a
+`crates/tachibana-core/src/lora.rs` loads Cart-LoRA adapters and
+`crates/tachibana-core/src/model.rs` applies them inside `Session::step` (re-exported
+from `tachibana::lora` and `tachibana::model`), where the reference model applies them. An
+adapter is attached to a
 session, never to a model: the base weights stay shared by every session, any number of
 adapters can be loaded, each session has at most one active, and it can be switched
 between turns. The LNLR wire format is read, never written or altered.
@@ -12,8 +14,9 @@ arguments of `generate`, `score`, `compare`, `chat_open` and `chat_edit`:
 
 ## Where this comes from
 
-Paths are relative to the models root (`reference/`) and to the two repositories of the
-family (`Lain-Language-Model/`, `SeriaLLM-Experiments-LaiN64/`).
+Paths are relative to the models root (`reference/`) and to the two external companion
+repositories of the family (`Lain-Language-Model/`, `SeriaLLM-Experiments-LaiN64/` —
+training and cartridge repositories, not distributed with this crate).
 Line numbers are those of the working trees as read on 2026-12-07. `Lain-Language-Model`
 had uncommitted changes to `src/lain_lora.c` and `src/lain_lora.h` at that time (on top
 of commit `966f4b6`); the citations and the C harness fixtures are from that state. Those
@@ -256,13 +259,15 @@ library tools, the `lora_delta` site in the tracing ops, and an adapter picker i
 
 ## What is verified, and against what
 
-`tools/gen_lora_fixtures.py <models root> --training-repo <Lain-Language-Model>` attaches
+`tools/gen_lora_fixtures.py <models root> --training-repo <Lain-Language-Model>`
+(training repository, not distributed with this crate) attaches
 random non-zero rank-4 adapters (every target the model has) with the reference's own
 `attach_lora`, on four tiny models (dense ReLU², BF8 + QK-norm + factorized embedding,
 MoE with a shared expert, SwiGLU) and two real models, dumps logits with and without the
 adapter in FP32 and in full QAT, and the layer-0 delta of every adapted linear. It then
 runs the real `export-lnlr.py` on each state dict. `tools/gen_lora_c_fixture.sh
-<Lain-Language-Model/src>` compiles `tools/lora_harness.c` against the real `lain_lora.c`
+<Lain-Language-Model/src>` (training repository, not distributed with this crate) compiles
+`tools/lora_harness.c` against the real `lain_lora.c`
 and records what the cartridge code decodes and computes from each image.
 `tests/lora.rs` compares:
 
@@ -292,7 +297,8 @@ What the reference could not confirm:
   reference in BF8 models is a question for the cartridge parity tests.
 - A follow-up for the cartridge side, observed while reading and not acted on: the only
   callers of `lain_lora_apply` in `Lain-Language-Model/src` and
-  `SeriaLLM-Experiments-LaiN64/src` are in `lain_arch.c`, whose FFN is `swiglu()`
+  `SeriaLLM-Experiments-LaiN64/src` (external training and cartridge repositories, not
+  distributed with this crate) are in `lain_arch.c`, whose FFN is `swiglu()`
   (`497-512`). The reference and the trainer attach `w1` / `w2` on ReLU² models and on the
   MoE shared expert; no cartridge path applying those was found.
 - INT8 / Q4_0 adapters have no PyTorch reference (training always exports from FP32

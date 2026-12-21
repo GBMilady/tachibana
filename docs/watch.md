@@ -184,7 +184,10 @@ The watcher loads exports itself, one at a time, not through the ops layer's mod
 The `watch` op is `run_admitted` with the memory governor as `admit`: the job's own plan
 is its threads, and each export is reserved when it is about to be loaded and released when
 its steps end ([resources-policy.md](resources-policy.md)). `resources_preflight` on
-`watch` shows `watch::cost`.
+`watch` shows `watch::cost`. On single-GPU or unified-memory hosts shared with external
+inference servers, pair watch pipelines with `gpu_guard_status`
+([glassbox-providers.md](glassbox-providers.md)); for deeper mechanistic inspection of a
+regressing export, see [mechinterp.md](mechinterp.md).
 
 ## Tests
 

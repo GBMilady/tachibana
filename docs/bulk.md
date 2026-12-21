@@ -16,8 +16,9 @@ loading. Library code never prints; progress goes through a callback, and every 
 takes a cancel flag.
 
 The CLI, the MCP server and the TUI's lab view reach this module through the ops
-`prompt_matrix`, `bulk_run` and `distill_dump` ([mcp.md](mcp.md)), which load the models
-through the memory governor and pass the spec through.
+`prompt_matrix`, `bulk_run` and `distill_dump` ([mcp.md](mcp.md)), which load native
+`tachibana-core` models through the memory governor and pass the spec through (for
+out-of-process HTTP/SSE providers, see [glassbox-providers.md](glassbox-providers.md)).
 
 ## Grid
 
@@ -155,7 +156,8 @@ and the entropy of `p_T`.
   So is an `out_dir` that already holds a `manifest.json` which is not a soft-target
   run's (a models root, another tool's output): the run would replace that manifest, so it
   stops before writing anything and asks for a directory of its own.
-- **Consumer.** `train_lain.py --soft-targets <dump>` (training repo, `tools/train`:
+- **Consumer.** `train_lain.py --soft-targets <dump>` (training repository, not
+  distributed with this crate; `tools/train`:
   `SoftTargets`, `SoftTargetSet`, `open_soft_targets`; also `--soft-targets-weights` and
   `--soft-targets-tail {rest,uniform}`) reads these files in the `distill` stage in place
   of a live teacher. The listed rows are exact (stored against live log-probabilities

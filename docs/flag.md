@@ -53,7 +53,7 @@ Schema `lain-eval/flag/v1`, one JSON object per line of `<ledger dir>/flags.json
   "model": { "id": "A10-…", "weights_sha256": "…", "tokenizer_sha256": "…" },
   "adapter": { "name": "wired", "sha256": "…", "source": "lnlr", "weight_fmt": "int8", "scale": 1.0, "reference_checked": false },
   "target": 3,
-  "system_turn": "[U:Kirt|B:stranger(a+5,t+0,p+0,w0)|M:likes N64|E:…]",
+  "system_turn": "[U:Alex|B:stranger(a+5,t+0,p+0,w0)|M:likes N64|E:…]",
   "turns": [ {
     "index": 7, "user": "…", "raw": "<mood:idle>…", "visible": "…", "mood": "idle",
     "stop": "token:5", "scripted": false, "in_context": true,
@@ -63,7 +63,7 @@ Schema `lain-eval/flag/v1`, one JSON object per line of `<ledger dir>/flags.json
     "adapter": { "name": "wired", "sha256": "…", "source": "lnlr", "weight_fmt": "int8", "scale": 1.0, "reference_checked": false },
     "history_adapters": [ { "name": "tea", "sha256": "…", "source": "lnlr", "weight_fmt": "fp32", "scale": 1.0, "reference_checked": true } ],
     "stats": { "prompt_tokens": 143, "reused": 0, "fed": 143, "generated": 21, "shifts": 0, "ctx_used": 164, "ctx_cap": 512, "prime_seconds": 0.4, "gen_seconds": 0.2, "sum_logprob": -31.2, "sum_entropy": 40.1, "seed": 12 },
-    "card": "[U:Kirt|…]", "card_dropped": false, "turns_in_context": 5, "turns_dropped": 2, "folded": null,
+    "card": "[U:Alex|…]", "card_dropped": false, "turns_in_context": 5, "turns_dropped": 2, "folded": null,
     "config": { "kv_mode": "stream", "ctx_cap": 512, "stop": "eos+end", "…": "…" },
     "memory_before": { "…": "…" }, "memory_after": { "…": "…" },
     "events": ["#8 lain: mem like n64 = likes N64"],
@@ -243,7 +243,8 @@ ledger defaults to a directory under the system temp dir.
 ## Exports (`flag::export`)
 
 `export(&ExportSpec)` reads the ledger and writes into `out_dir`, each file by
-write-then-rename. Paths below are under `Lain-Language-Model/tools/train/`.
+write-then-rename. Paths below are under `Lain-Language-Model/tools/train/` (training
+repository, not distributed with this crate).
 
 | File | Rows | Reader |
 |---|---|---|

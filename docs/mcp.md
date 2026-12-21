@@ -60,13 +60,14 @@ stdio transport, tools, schema reference).
   `params._meta["io.modelcontextprotocol/protocolVersion"]` and
   `["io.modelcontextprotocol/clientCapabilities"]`; a request without them is refused with
   `-32602`, an unknown version with `-32022` and `data.supported`. `server/discover` returns
-  `supportedVersions`, `capabilities: {tools: {listChanged: false}}`, `instructions`,
+  `supportedVersions`, `capabilities: {tools: {listChanged: false}, resources: {subscribe: false, listChanged: false}}`, `instructions`,
   `ttlMs`, `cacheScope`. Every result carries `resultType: "complete"` and
   `_meta["io.modelcontextprotocol/serverInfo"]`.
 - **Legacy (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05).** The server is dual-era: an
   `initialize` request is answered with the negotiated legacy version, and requests without
   per-request metadata are then served for the rest of the process. `ping` is answered.
-- **Methods:** `server/discover`, `initialize`, `ping`, `tools/list`, `tools/call`, and the
+- **Methods:** `server/discover`, `initialize`, `ping`, `tools/list`, `tools/call`,
+  `resources/list`, `resources/read`, and the
   notifications `notifications/initialized` and `notifications/cancelled`.
 - **Tool results:** `content: [{type: "text", text: <the result object as JSON>}]`,
   `structuredContent: <the result object>`, `isError`.
@@ -79,9 +80,11 @@ stdio transport, tools, schema reference).
 - **Concurrency:** every `tools/call` runs on its own thread, so a long poll or a long
   generation never blocks another request.
 
-Not implemented: progress notifications, `subscriptions/listen`, resources, prompts,
-multi-round-trip input. Jobs and chat sessions are referenced by explicit IDs, as the
-stateless model requires, but they live in the server process and are gone when it exits.
+Artifact resources (`resources/list`, `resources/read` for `tachibana://artifact/<id>`) are
+implemented with per-principal ownership and RBAC enforcement. Not implemented: prompts,
+`subscriptions/listen`, progress notifications, and multi-round-trip elicitation. Jobs and
+chat sessions are referenced by explicit IDs, as the stateless model requires, but they live
+in the server process and are gone when it exits.
 
 ## Operations
 
@@ -513,17 +516,17 @@ a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell 
 | `schedule_list` | sync | — | `count`, `schedules` |
 | `schedule_control` | sync | **`id`**, **`action`** | schedule or run log |
 | `providers` | sync | `discover?` | `count`, `providers`, `models`, `warnings` |
-| `provider_add` | sync | **`id`**, **`url`**, `kind?` (`"openai" \| "llama_hyperopt"`), `api_key?`, `shadow_token?`, `steering_token?`, `default_model?`, `supports_logprobs?`, `timeout_secs?`, `probe?` | `registered`, `kind`, `health`, `models` |
+| `provider_add` | sync | **`id`**, **`url`**, `kind?` (`"openai" \| "llama_hyperopt"`), `api_key?`, `shadow_token?`, `steering_token?`, `default_model?`, `supports_logprobs?`, `timeout_secs?`, `probe?` | `registered`, `kind`, `health`, `models` ([glassbox-providers.md](glassbox-providers.md)) |
 | `provider_remove` | sync | **`id`** | `id`, `removed` |
-| `static_xray` | sync | `model` or `path`, **`axes`**, `threshold?`, `top_k?`, `seed?`, `include_routed_experts?`, `layers?` | `report` (0-GPU static whole-brain weight X-Ray with matched orthogonal null) |
-| `tuned_lens` | sync | **`model`**, **`mode`** (`"diagnose" \| "fit_and_eval" \| "depth_projection"`), `text?` / `tokens?`, `train_texts?` / `train_tokens?`, `concepts?`, `k?`, `rank?`, `ridge?` | `report`, `diagnostic` (basis-rotation / KL honesty guard), `suppression_gap` |
-| `steer_controls` | sync | **`action`** (`"evaluate" \| "orthogonal_null" \| "dose_curve" \| "export_gguf_pair"`), `samples?`, `target?`, `points?`, `layers?`, `label?`, `out_dir?`, `n_perm?`, `seed?` | `report` (LODO, permutation null, orthogonal null, dose-coherence window, or exported GGUF v3 pair) |
-| `steer_guard` | sync | **`action`** (`"status" \| "engage" \| "step_down" \| "disarm" \| "observe_token" \| "end_turn" \| "admin_reset_tier4" \| "set_mutation_enabled" \| "verify_audit"`), `label?`, `alpha?`, `rel_norm?`, `layers?`, `consent_opt_in?`, `path?` | `state` (lease, epoch, Tier-4 latch, 4-Tier Relief Valve event, or audit chain verification) |
-| `interocept` | sync | `min_window_tokens?` | `snapshot` (read-only windowed dual-label telemetry), `steering` (live guard & relief state) |
-| `flight_recorder` | sync | **`action`** (`"demo" \| "load" \| "save" \| "jump"`), `dir?`, `out_dir?`, `session?`, `current_index?`, `direction?`, `kind?` | `session` (multi-track DAW archive + offline lens frames) or `target_index` |
-| `hybrid_anatomy` | sync | `model?`, `path?`, `demo?`, `site?` | `anatomy` (`GDN/SSM`, `SparseAttn/QSA`, `PLE`, `HC` streams, shared+routed MoE), `grammar`, `site_check?` |
-| `prefix_splice_eval` | sync | **`model`**, `prefix_text?` / `prefix_tokens?`, **`arms`** (`[{id, suffix_text?, suffix_tokens?, max_gen_tokens?, seed?}]`), `quant?` | `report` (bit-exact CoW prefix splice CE/PPL/delta, SHA-256 isolation check, tokens saved) |
-| `gpu_guard_status` | sync | `watched_processes?`, `lock_path?` | `guard` (`flock` + live/`?E` zombie process scan), `lifecycle` (passive-probe sleep/wake state) |
+| `static_xray` | sync | `model` or `path`, **`axes`**, `threshold?`, `top_k?`, `seed?`, `include_routed_experts?`, `layers?` | `report` (0-GPU static whole-brain weight X-Ray with matched orthogonal null; [mechinterp.md](mechinterp.md)) |
+| `tuned_lens` | sync | **`model`**, **`mode`** (`"diagnose" \| "fit_and_eval" \| "depth_projection"`), `text?` / `tokens?`, `train_texts?` / `train_tokens?`, `concepts?`, `k?`, `rank?`, `ridge?` | `report`, `diagnostic` (basis-rotation / KL honesty guard), `suppression_gap` ([mechinterp.md](mechinterp.md)) |
+| `steer_controls` | sync | **`action`** (`"evaluate" \| "orthogonal_null" \| "dose_curve" \| "export_gguf_pair"`), `samples?`, `target?`, `points?`, `layers?`, `label?`, `out_dir?`, `n_perm?`, `seed?` | `report` (LODO, permutation null, orthogonal null, dose-coherence window, or exported GGUF v3 pair; [mechinterp.md](mechinterp.md)) |
+| `steer_guard` | sync | **`action`** (`"status" \| "engage" \| "step_down" \| "disarm" \| "observe_token" \| "end_turn" \| "admin_reset_tier4" \| "set_mutation_enabled" \| "verify_audit"`), `label?`, `alpha?`, `rel_norm?`, `layers?`, `consent_opt_in?`, `path?` | `state` (lease, epoch, Tier-4 latch, 4-Tier Relief Valve event, or hash-chained audit verification; [mechinterp.md](mechinterp.md), [security.md](security.md#steering-guard-consent-leases-and-emergency-kill-switch)) |
+| `interocept` | sync | `min_window_tokens?` | `snapshot` (read-only windowed dual-label telemetry), `steering` (live guard & relief state; [mechinterp.md](mechinterp.md)) |
+| `flight_recorder` | sync | **`action`** (`"demo" \| "load" \| "save" \| "jump"`), `dir?`, `out_dir?`, `session?`, `current_index?`, `direction?`, `kind?` | `session` (multi-track DAW archive + offline lens frames) or `target_index` ([mechinterp.md](mechinterp.md)) |
+| `hybrid_anatomy` | sync | `model?`, `path?`, `demo?`, `site?` | `anatomy` (`GDN/SSM`, `SparseAttn/QSA`, `PLE`, `HC` streams, shared+routed MoE), `grammar`, `site_check?` ([mechinterp.md](mechinterp.md)) |
+| `prefix_splice_eval` | sync | **`model`**, `prefix_text?` / `prefix_tokens?`, **`arms`** (`[{id, suffix_text?, suffix_tokens?, max_gen_tokens?, seed?}]`), `quant?` | `report` (bit-exact CoW prefix splice CE/PPL/delta, SHA-256 isolation check, tokens saved; [mechinterp.md](mechinterp.md)) |
+| `gpu_guard_status` | sync | `watched_processes?`, `lock_path?` | `guard` (`flock` + live/`?E` zombie process scan), `lifecycle` (passive-probe sleep/wake state; [glassbox-providers.md](glassbox-providers.md)) |
 
 - Streamable HTTP MCP is served at `POST /mcp` and `GET /mcp` by `tachibana serve` ([agent-harness.md](agent-harness.md)); `tools/list` includes safety `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), and `resources/list` / `resources/read` expose `tachibana://artifact/<id>` URIs.
 - `events` keeps nothing between calls: hand the `cursor` of one answer to the next call
@@ -654,7 +657,7 @@ is in [resources-policy.md](resources-policy.md); in short:
 
 ```bash
 tachibana models --json
-tachibana generate --model <id> --prompt "The Wired is" --max-tokens 64 --per-token --fp32
+tachibana generate --model <id> --prompt "Explain residual streams" --max-tokens 64 --per-token --fp32
 tachibana call score '{"model": "<id>", "text": "…", "per_token": true}' --json
 tachibana eval --models <id> --out runs/eval            # human table; artifacts under runs/eval/<job_id>/
 tachibana bench --repeats 5 --prompt-tokens 16 --prompt-tokens 256 --json
@@ -673,7 +676,7 @@ it is the policy of the whole run. The settings flags (`--settings shared|FILE`,
 them a CLI call reads no settings file ([settings.md](settings.md#the-flags)):
 
 ```bash
-tachibana --settings shared generate --model <id> --prompt "The Wired is" --json   # the result has a settings block
+tachibana --settings shared generate --model <id> --prompt "Explain residual streams" --json   # the result has a settings block
 tachibana --settings project.settings.json --profile agent-eval settings_get --json
 ```
 
@@ -681,14 +684,14 @@ A wrapped tool takes its spec as JSON:
 
 ```bash
 tachibana suite --models <id> --spec '{"threads": 4}' --json
-tachibana trace_lens --model <id> --text "The Wired is" --spec '{"k": 5}' --json
+tachibana trace_lens --model <id> --text "Explain residual streams" --spec '{"k": 5}' --json
 tachibana --mem-guard warn eval --models <id> --out runs/eval
 tachibana call --batch jobs.jsonl          # one {"op", "arguments", "mem_guard"?} per line
 tachibana precision_kv --models <id> --datasets '{"kind": "builtin"}'    # a tagged shape is JSON
 tachibana chat_flag --session-file s.json --scope reply --label bad --tags loop,flat
 tachibana flags_export --out runs/flags-export                           # ledger: <root>/flags
 tachibana adapter_load --path bank.lnlr --model <id> --json              # header, scratch fit, reference_checked
-tachibana generate --model <id> --prompt "The Wired is" --adapter bank.lnlr --adapter-scale 1.5 --json
+tachibana generate --model <id> --prompt "Explain residual streams" --adapter bank.lnlr --adapter-scale 1.5 --json
 ```
 
 One CLI call is one process, so an adapter is loaded for that call only; `call --batch`

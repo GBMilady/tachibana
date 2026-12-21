@@ -1,4 +1,4 @@
-5# User Manual
+# User Manual
 
 Tachibana is a model lab and workbench: it loads small transformer checkpoints,
 runs them, compares them, evaluates them, traces and steers them, and exposes all
@@ -16,7 +16,7 @@ networked daemon. This manual is for the person using it. The
 - **Variant.** A model run in one precision mode and, for Mixture-of-Experts
   models, one top-k. "FP32" is full precision; "N64-QAT" is the quantized mode.
 - **Operation.** One capability in the registry: `generate`, `eval`, `trace_flow`,
-  `workflow_run`, `auth_key_create` and so on. There are 128 of them. The CLI, the
+  `workflow_run`, `auth_key_create` and so on. There are 141 of them. The CLI, the
   TUI, the web UI and MCP all call the same operations.
 - **Job.** A long operation (`eval`, `bench`, tracing, bulk runs) that runs in the
   background and is polled or cancelled.
@@ -166,14 +166,15 @@ The Web UI ships with two switchable layout modes persisted per browser:
 
 - **Studio (default):** A modern research workbench with a collapsible left App Rail
   grouped into **Core**, **Research**, and **Platform**, a slim top Studio Bar showing
-  the active model and its detected precision scheme badge, a compact Memory Guard
-  meter, an 18-theme picker dropdown, a 1-click Copy Link button for shareable URLs,
-  and a `Studio | Classic` layout switcher.
+  the active model and its detected precision scheme badge, a cluster target switcher, an
+  Activity & Approvals center, a compact Memory Guard meter, an 18-theme picker dropdown
+  (default `tokyo-night`, with `copland` and all other palettes available), a 1-click Copy
+  Link button for shareable URLs, and a `Studio | Classic` layout switcher.
 - **Classic:** The original five-band terminal-mirror layout (MenuBar, Tabs, Body,
   Strip, StatusLine) with quick `⌘K` and `Studio` toggles on the right of the bar.
 
 Press **`⌘K`** (macOS) or **`Ctrl+K`** (Linux/Windows) in either layout to open the
-global **Command Palette** and fuzzy-jump to any view, any of the 128 Lab operations,
+global **Command Palette** and fuzzy-jump to any view, any of the 141 Lab operations,
 any loaded model, any 3D Observatory mode, layout mode, or theme. In the 3D
 Observatory and Lab DAG Compositor, drag vertical dividers to resize side docks,
 double-click a divider to reset width, or use the top-right dock buttons to collapse
@@ -190,16 +191,11 @@ Rescan after adding a checkpoint.
 
 ### 5.2 Playground
 
-One model, one prompt, one streaming completion.
-
-- The prompt editor is opened with `i`; `[` and `]` cycle built-in prompts.
-- The strip controls temperature (`t` / `T`), top-p (`p` / `P`), max tokens
-  (`m` / `M`), seed (`s` / `S`, `z` for a random seed each run), precision (`q`,
-  FP32 or N64-QAT), MoE top-k (`k`), output pacing (`n`), and log-probability
-  colouring (`h`).
-- `Enter` runs, `Esc` stops, `Space` opens model actions, `r` rescans.
-- `q` and `k` also work mid-stream: the KV cache is re-primed from what is already
-  on screen under the new setting and generation continues.
+One model, one prompt, one streaming completion. Edit the prompt with `i`, cycle built-in
+presets with `[` / `]`, run with `Enter`, and adjust sampling, precision (`q`), or MoE
+top-k (`k`) from the strip or Studio quick bar. Changing precision or top-k mid-stream
+re-primes the KV cache from what is already on screen and continues generation. See
+[tui.md](tui.md) for the complete Playground key and menu tables.
 
 ### 5.3 Arena
 
@@ -215,21 +211,12 @@ counterpart model.
 ### 5.4 Chat
 
 A multi-turn conversation with a stateful agent: a transcript, an editable State
-panel and a memory that persists across turns.
-
-- `Enter` sends; `Ctrl-R` regenerates; `Ctrl-Z` undoes a turn; `Ctrl-L` starts a
-  new conversation.
-- `Ctrl-Y` sends the typed text as a scripted reply (useful for testing the tag
-  protocol without a model that emits it).
-- `Ctrl-T` opens the token palette; `Tab` moves to the State panel.
-- In the State panel: arrows select and adjust, `Enter` edits or toggles, `a` adds
-  a memory (`kind:key=value`), `d` deletes, `p` pins, `1`–`9` jump to a section.
-- The seed is random per turn by default in chat (shown with each reply); the
-  playground and arena default to a fixed seed.
-
-The chat engine supports reset, prefix-reuse and streaming KV modes, an adjustable
-context cap, and several stop modes. A chat can be saved to a file and reopened on
-another model.
+panel, and a memory that persists across turns. The chat engine supports reset,
+prefix-reuse, and streaming KV modes, an adjustable context cap, scripted assistant
+replies (`Ctrl-Y`), token-palette insertion (`Ctrl-T`), and per-turn random seeds by
+default (shown with each reply). Conversations can be saved to disk and reopened on
+another model. See [tui.md](tui.md) for the full Chat and State panel keybindings, and
+[chat-lab.md](chat-lab.md) for scripted evaluation runs.
 
 ### 5.5 Eval
 
@@ -276,16 +263,18 @@ some only apply through a profile.
 
 ### 5.8 3D Observatory (browser)
 
-A Three.js workspace over the `trace_flow` capture inside resizable, collapsible
-docks. Six modes: Holo Lattice (the default horizontal layer-by-layer architecture
-view with the golden residual stream and a third-person chase camera), Cathedral,
-Stream, Neurons, Cascade (attention and MoE routes) and Galaxy (PCA point cloud).
-Precision controls automatically match the active checkpoint's capabilities (disabling
-`FP32` on QAT-only models). You can queue neuron surgery (ablate, boost, clamp,
-force or ban experts), dose steering vectors with an interactive Scale vs KL curve,
-keep captures in a 12-slot experiment bank (`S01`–`S12`), and A/B compare two slots
-with interactive KL and layer residual-drift charts, entropy, router overlap, and
-top-neuron shift tables.
+A Three.js workspace over `trace_flow`, `hybrid_anatomy`, `flight_recorder`, and
+`tuned_lens` inside resizable, collapsible docks ([observatory.md](observatory.md)). Seven
+modes: Holo Lattice (the default horizontal layer-by-layer view with the golden residual
+stream and 3rd-person chase camera), Cathedral, Stream, Neurons, Cascade (attention and
+MoE routes), Galaxy (PCA point cloud), and Hybrid (GDN/SSM, SparseAttn/QSA, DenseAttn,
+PLE, Hyper-Connection streams, and Shared+Routed MoE). Precision controls automatically
+match the active checkpoint's capabilities (disabling `FP32` on QAT-only models). You can
+queue neuron surgery (`ablate`, `boost`, `clamp`, `force_experts`, `ban_experts`), dose
+steering vectors with an interactive Scale vs KL curve, inspect Flight Recorder DAW
+replays and honest `basis_state`-driven Telemetry Streams, keep captures in a 12-slot
+experiment bank (`S01`–`S12`), and A/B compare two slots with interactive KL and layer
+residual-drift charts, entropy, router overlap, and top-neuron shift tables.
 
 ### 5.9 Cluster (browser)
 
@@ -306,6 +295,32 @@ cancels it. Completed steps are indexed as artifacts and can be inspected here.
 The login gate when served by `tachibana serve`, user management, scoped API keys
 (with their prefixes, roles, scopes, budgets and revocation state) and the live
 audit log. Raw secrets are shown once at creation and never again.
+
+### 5.12 Mechanistic interpretability & safety controls
+
+Tachibana exposes a full mechanistic interpretability workflow across the CLI, Lab, MCP,
+and 3D Observatory (see [mechinterp.md](mechinterp.md), [trace.md](trace.md),
+[steer.md](steer.md), and [mcp.md](mcp.md)):
+
+- **Inspect & trace:** Enumerate valid hook sites (`probe_sites`), inspect architecture
+  anatomy (`hybrid_anatomy`, `static_xray`), run logit lens (`trace_lens`), direct logit
+  attribution (`trace_dla`), attention maps (`trace_attn`), activation patching
+  (`trace_patch`), tuned-lens basis diagnostics (`tuned_lens`), and full 3D captures
+  (`trace_flow`).
+- **Steer & guard:** Fit and dose contrastive steering vectors (`steer_fit`,
+  `steer_apply`, `steer_sweep`), edit individual units or MoE experts (`neuron_find`,
+  `neuron_edit`, `moe_router`), and attach runtime steering controls, safety guards, and
+  interoception hooks (`steer_controls`, `steer_guard`, `interocept`).
+- **Replay & evaluate:** Replay archived neural telemetry in the Flight Recorder DAW bar
+  (`flight_recorder`) and run prefix-splice evaluations (`prefix_splice_eval`).
+
+### 5.13 External glass-box engines
+
+In addition to local checkpoints under the models root, Tachibana can register and query
+external glass-box inference providers (`providers`, `provider_add`, `provider_remove`)
+and route operations across them from the Cluster view, CLI, or MCP. See
+[glassbox-providers.md](glassbox-providers.md) for supported provider protocols, activation
+hook capabilities, and configuration.
 
 ## 6. Agents and MCP
 

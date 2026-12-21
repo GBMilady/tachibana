@@ -13,7 +13,8 @@ scoring as a reset / step environment.
 
 ## What the training side defines
 
-All paths are under `Lain-Language-Model/`.
+All paths are under `Lain-Language-Model/` (training repository, not distributed with this
+crate).
 
 | Thing | Where | What this tool does with it |
 |---|---|---|

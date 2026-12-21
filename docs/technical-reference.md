@@ -32,15 +32,16 @@ workflow engine, a scripting kernel and a scheduler.
 
 | Layer | Location | Responsibility |
 |---|---|---|
-| Core library | `src/lib.rs` and `src/*.rs` | Models, tokenizer, quantization, operations, bus, auth, resources, workflows, scripts, scheduling, harness, cluster |
-| Operation registry | `src/ops/` | One `OpDef` per operation, JSON Schemas, guard rails, result-view adapters |
+| Inference core | `crates/tachibana-core/src/` | Standalone pure-Rust models, architectures, paged CoW state, quantized tensors, tokenizers, chat templates, adapters, compute backends, generation, sampling, white-box probes (re-exported by `src/lib.rs`) |
+| Platform library | `src/lib.rs` and `src/*.rs` | Operations, providers, GPU guard, interpretability suites, bus, auth, resources, settings, workflows, scripts, scheduling, harness, cluster |
+| Operation registry | `src/ops/` | One `OpDef` per operation, JSON Schemas, guard rails, result-view adapters (`mechinterp_ops.rs`, `provider_ops.rs`, etc.) |
 | Binary | `src/main.rs` | Argument parsing, CLI rendering, TUI entry, subcommands |
 | Terminal UI | `src/tui/` | A client of the bus, one module per view |
 | Local web server | `src/web/` | HTTP on the standard library, loopback only, single-use session code |
 | Production server | `src/server.rs` | Tokio, Axum, Tower-HTTP, optional Rustls TLS, SSE, `/mcp` |
 | Remote client | `src/client.rs` | Authenticated HTTP and SSE for `--connect` |
 | MCP server | `src/mcp/` | JSON-RPC over stdio, modern and legacy protocol eras |
-| Web page | `web/` | React and TypeScript SPA, embedded into the binary at build time |
+| Web page | `web/` | React and TypeScript SPA, compile-time gzipped into the binary by `build.rs` |
 
 ### 2.2 Request Flow
 
@@ -72,27 +73,31 @@ client ── HTTP/SSE or stdio ──► server / mcp / tui
 
 | Path | Contents |
 |---|---|
-| `src/config.rs` | Model configuration and metadata types |
-| `src/tok.rs` | Tokenizer format and lookup |
-| `src/quant.rs` | Fake-quantization kernels for weights, activations and KV cache |
-| `src/model.rs` | Checkpoint loader and the incremental forward step (`Session::step`) |
-| `src/model/probe.rs` | Probe sites, edits and tracing hooks inside the forward pass |
-| `src/gen.rs`, `src/sample.rs` | Streaming generation and sampling |
-| `src/registry.rs` | Model discovery and support classification |
+| `crates/tachibana-core/src/config.rs` | Model configuration, metadata types, and `PrecisionCapabilities` |
+| `crates/tachibana-core/src/tok.rs`, `tokenizer.rs`, `chat_template.rs` | `LNKT` binary tokenizer, pure-Rust HuggingFace `tokenizer.json` / GGUF tokenizers, and chat template presets + Jinja2 subset |
+| `crates/tachibana-core/src/quant.rs`, `quant_kernels.rs` | N64-QAT fake-quantization parity kernels and fused packed quantized matvec/matmul kernels |
+| `crates/tachibana-core/src/tensor.rs`, `gguf.rs` | `WeightTensor` over `mmap` SafeTensors and GGUF v2/v3 blocks |
+| `crates/tachibana-core/src/model.rs`, `arch.rs`, `transformer.rs` | Checkpoint loader, `Lain64` and `StandardTransformer` architectures, incremental forward step (`Session::step`) |
+| `crates/tachibana-core/src/model/probe.rs` | Probe sites, activation edits, streaming `TraceSink`, and tracing hooks inside the forward pass |
+| `crates/tachibana-core/src/state.rs` | Opaque `LayerState`, paged Copy-on-Write `PagedKvLayer` (`F32`/`F16`/`Q8_0`), `RecurrentLayerState`, online FlashAttention, and zero-allocation `visit_raw_pages` |
+| `crates/tachibana-core/src/gen.rs`, `sample.rs`, `batch.rs` | Streaming generation, deterministic sampling, and continuous `BatchScheduler` |
+| `crates/tachibana-core/src/blas.rs`, `backend.rs`, `gpu.rs`, `pool.rs`, `workspace.rs`, `capabilities.rs` | `ComputeBackend` (CPU SIMD/WorkPool, Accelerate, optional Metal/CUDA/ROCm/wgpu), reusable `Workspace`, `ExecutionPolicy`, and `EngineCapabilities` |
+| `crates/tachibana-core/src/lora.rs`, `peft.rs` | `LNLR` Cart-LoRA and HuggingFace PEFT multi-adapter stacks and weight merging |
+| `src/registry.rs`, `src/hash.rs` | Model discovery, support classification, and SHA-256 provenance hashing |
+| `src/providers/` | External and native providers (`native.rs`, `openai.rs`, `sidecar.rs`, `llama_hyperopt.rs`, `gpu_guard.rs`, `ffi.rs`) |
 | `src/resources.rs` | Memory governor: probe, estimates, reservations, policy scopes |
-| `src/settings.rs` | Settings table, file, profiles, argument filling |
+| `src/settings.rs` | Settings table, file, profiles, argument filling (default `display.theme`: `tokyo-night`) |
 | `src/bus.rs` | Call door, caller frame, event ring, subscriptions, cancellation |
 | `src/auth.rs` | Users, roles, API keys, sessions, path sandbox, audit, rate limiting |
-| `src/ops/` | Registry, schemas, guard, request context, result views, per-domain ops |
+| `src/ops/` | Registry, schemas, guard, request context, result views, per-domain ops (including `mechinterp_ops.rs` and `provider_ops.rs`) |
 | `src/runs.rs` | Playground and arena runs as bus sessions |
 | `src/chat.rs`, `src/chat/` | Multi-turn chat engine, KV modes, chat-lab operations |
 | `src/agent.rs` | Agent memory, tag protocol, memory card |
-| `src/lora.rs` | LoRA adapter images and routing |
-| `src/eval/` | Cross-entropy, perplexity, sparsity, expert load, suites |
+| `src/eval/` | Cross-entropy, perplexity, sparsity, expert load, suites, and warm-prefix CoW splicing (`prefix_splice.rs`) |
 | `src/precision/` | Precision ablation, what-if, KV precision, reports |
 | `src/bulk/` | Prompt matrices, bulk generation, soft-target dumps |
-| `src/trace/` | Logit lens, DLA, attention, patching, 3D flow |
-| `src/steer/` | Neuron find/edit, steering vectors, MoE router analytics |
+| `src/trace/` | Logit lens, DLA, attention, patching, 3D flow, tuned lens (`tuned_lens.rs`), flight recorder (`flight_recorder.rs`), hybrid anatomy (`hybrid.rs`) |
+| `src/steer/` | Neuron find/edit, steering vectors, MoE router analytics, 0-GPU weight X-Ray (`xray.rs`), skeptical controls (`controls.rs`), lease-bounded steering guard (`guard.rs`) |
 | `src/latent/` | Capture, statistics, projection, neighbours, directions |
 | `src/flag.rs`, `src/flag/` | Flag ledger and export |
 | `src/rl/` | Environments and rewards |
@@ -103,7 +108,7 @@ client ── HTTP/SSE or stdio ──► server / mcp / tui
 | `src/harness.rs` | Autonomous playbooks and the artifact registry |
 | `src/cluster.rs` | Peer registry, probing, dispatch, broadcast |
 | `src/ui.rs`, `src/themes.rs` | Shared front-end tables and themes |
-| `src/web/` | Local web server, sessions, streaming, embedded assets |
+| `src/web/` | Local web server, sessions, streaming, compile-time gzipped embedded assets (`FILES_GZ`) |
 | `src/server.rs` | Production daemon |
 | `src/client.rs` | Remote HTTP and SSE client |
 | `src/mcp/` | MCP JSON-RPC implementation |
@@ -207,21 +212,24 @@ where a setting fills an operation argument.
 - **Argument filling.** `Settings::fill` maps a setting to the operation argument it
   supplies. `--settings shared|FILE`, `--profile NAME`, `--no-settings` and
   `--settings-write` control what a run reads and may write.
+- **Built-in theme default.** `display.theme` defaults to `tokyo-night` across both TUI
+  and Web front ends.
 
 ## 6. Inference and Quantization Engine
 
 ### 6.1 Model and Session
 
-`src/model.rs` loads `config.json` and `model.safetensors`, validates the tensor
-inventory against the configuration, and builds a model. Inference is a single
-incremental KV-cache step (`Session::step`) used by every path, including parity
-tests. Playground and arena stop at the trained context length; a longer prompt
-keeps its most recent tokens. Eval cuts long documents into context windows.
+`crates/tachibana-core/src/model.rs` loads `config.json` and `model.safetensors`,
+validates the tensor inventory against the configuration, and builds a model.
+Inference is a single incremental KV-cache step (`Session::step`) used by every path,
+including parity tests. Playground and arena stop at the trained context length; a
+longer prompt keeps its most recent tokens. Eval cuts long documents into context
+windows.
 
 ### 6.2 Precision Modes
 
 Two weight views are kept: full precision (FP32) and a fake-quantized view
-("N64-QAT"). The quantizer (`src/quant.rs`) supports:
+("N64-QAT"). The quantizer (`crates/tachibana-core/src/quant.rs`) supports:
 
 | Family | Description |
 |---|---|
@@ -237,7 +245,7 @@ step. KV-cache precision is selectable, and the precision suite measures its cos
 
 #### Precision Capability Detection (`PrecisionCapabilities`)
 
-`ModelConfig::precision_capabilities` (`src/config.rs`) inspects each checkpoint's
+`ModelConfig::precision_capabilities` (`crates/tachibana-core/src/config.rs`) inspects each checkpoint's
 training flags (`qat_q4`, `ternary_scalefree`, `act_bf8_qat`, `kv_int8_qat`,
 `quant_scheme`) and optional manifest `fp_counterpart` metadata to compute exact
 execution capabilities, surfaced on `models` and `model_info` under `"precision"`:
@@ -255,7 +263,7 @@ execution capabilities, surfaced on `models` and `model_info` under `"precision"
 
 ### 6.3 Steering, Probes and Latent Work
 
-`src/model/probe.rs` exposes named sites inside the forward pass. Tracing
+`crates/tachibana-core/src/model/probe.rs` exposes named sites inside the forward pass. Tracing
 (`src/trace/`), steering (`src/steer/`) and latent capture (`src/latent/`) all read
 or write those sites:
 
@@ -295,6 +303,71 @@ and k=4, the gears alternating training uses):
 The two gears are measured as separate teacher-forced passes. A live mid-sequence
 shift would run on a prefix built in the other gear; that case is not what these
 numbers measure.
+
+### 6.5 Paged CoW State and Quantized Tensors
+
+`crates/tachibana-core/src/state.rs` stores per-layer session memory behind an opaque
+`LayerState` (`Kv(PagedKvLayer)`, `Recurrent(RecurrentLayerState)`, or `Hybrid`):
+
+- **Paged Copy-on-Write KV (`PagedKvLayer`):** Splits keys and values into
+  `KV_PAGE_TOKENS = 32` token pages wrapped in `Arc<KvPage>` with `F32`, `F16`, or
+  `Q8_0` storage. `Session::fork()` clones only `Vec<Arc<KvPage>>` handles in
+  O(pages) with zero float copies; subsequent writes clone only the mutated page via
+  `Arc::make_mut`.
+- **Zero-allocation raw streaming (`visit_raw_pages`):** `PagedKvLayer::visit_raw_pages`
+  and `LayerState::visit_raw_pages` stream raw little-endian page bytes directly from
+  `Arc<KvPage>` storage through a stack-buffered 4 KiB chunk writer without
+  materializing flat diagnostic copies (`diag_flat`).
+- **Quantized tensors (`tensor.rs`, `gguf.rs`, `quant_kernels.rs`):** `WeightTensor`
+  backs SafeTensors (`F32`/`F16`/`BF16`/`FP8`) and GGUF v2/v3 blocks (`Q4_0`, `Q4_K`,
+  `Q6_K`, `Q8_0`, `TQ1_0`, `TQ2_0`) with `mmap` storage and fused quantized
+  matvec/matmul kernels, keeping resident memory separate from optional fake-quant
+  views.
+
+### 6.6 Mechanistic Interpretability Operations
+
+`src/ops/mechinterp_ops.rs` wires the Wave 1 mechanistic interpretability modules
+into the unified bus:
+
+- **Tuned Lens & Depth Projections (`src/trace/tuned_lens.rs`):** Fits per-layer
+  affine residual translators and evaluates mid-generation concept trajectories.
+- **Flight Recorder & Hybrid Anatomy (`src/trace/flight_recorder.rs`, `src/trace/hybrid.rs`):**
+  Captures structured token/event telemetry sessions and maps mixed attention/recurrent
+  layer sites.
+- **0-GPU Static Whole-Brain Weight X-Ray (`src/steer/xray.rs`):** Row-selectively
+  streams SafeTensors, GGUF, or loaded `Model` weights onto concept axes without a
+  forward pass or GPU context, calibrated against an empirical null ensemble.
+- **Skeptical Controls & Steering Guard (`src/steer/controls.rs`, `src/steer/guard.rs`):**
+  Matched orthogonal nulls, neutral-PCA denoising, dose-coherence summaries, and
+  lease-bounded sparse-mask steering with a 4-tier relief valve, periodic token-loop
+  alarm, and windowed dual-label interoception.
+- **Warm-Prefix CoW Splicing (`src/eval/prefix_splice.rs`):** Runs paired trial arms
+  over forked `LayerState` prefixes to isolate mid-conversation interventions.
+
+See [Mechanistic Interpretability](mechinterp.md) for the full contract and workflows.
+
+### 6.7 External Providers and GPU Exclusivity
+
+`src/providers/` places native and external runtimes behind `InferenceProvider`,
+`ProviderModel`, and `ProviderRegistry` with explicit `EngineCapabilities`
+(`LogitSupport`, `SiteSupport`, and per-site manifests) and structured
+`capability_unsupported` errors:
+
+- **`NativeProvider` (`native.rs`):** Local `tachibana-core` execution with full
+  white-box capabilities.
+- **`OpenAiHttpProvider` (`openai.rs`) and `SidecarProvider` (`sidecar.rs`):**
+  Out-of-process HTTP+SSE servers (`vLLM`, `SGLang`, `llama-server`, `Ollama`) and
+  stdio/Unix-socket research bridges (`tachibana-sidecar/v1`).
+- **`LlamaHyperoptProvider` (`llama_hyperopt.rs`):** Glass-box bridge adding passive
+  non-waking discovery, `/telemetry`, `/steering-vector`, `/draft-lora-adapters`,
+  slot `.state` checkpoint/restore, and `/shadow/stream` SSE telemetry.
+- **GPU Exclusivity & Zero-Waste Lifecycle (`gpu_guard.rs`):** Advisory `flock` lock
+  and process scanner protecting single-GPU / unified-memory hosts from concurrent
+  engine contention, paired with the `Cold` / `Sleeping` / `Warm` / `ResidencyYielded`
+  / `Checkpointing` node lifecycle.
+
+See [Glass-Box Providers](glassbox-providers.md) for endpoints, capabilities, and
+lifecycle details.
 
 ## 7. Security and Networking
 
@@ -398,24 +471,49 @@ leftmost client-supplied one, so a client cannot spoof past the login rate limit
 (10 failures per IP per 5 minutes). HTTPS from the proxy also makes session cookies
 `Secure`.
 
-### 7.9 Browser Content-Security-Policy (Split Nonce Model)
+### 7.9 Browser Content-Security-Policy (Split Nonce Model) and Embedded Assets
 
 Both `tachibana serve` and `tachibana web` enforce a strict script-isolation CSP with
 zero inline script execution (`script-src 'self'`, `object-src` / `default-src 'none'`,
-`base-uri 'none'`, `frame-ancestors 'none'`). On every `GET /` document response, the
-server mints a fresh 128-bit cryptographic hex nonce via `OsRng`, injects it into
-`<meta name="tachibana-csp-nonce" content="...">`, and sends a matching
-`style-src-elem 'self' 'nonce-<nonce>'` directive so dynamic style-sheet engines
-(CodeMirror 6 `style-mod`) inject only nonced stylesheets while `style-src-attr 'unsafe-inline'`
-permits canvas/overlay transform attributes (React Flow, Radix UI, TanStack Virtual).
-All API, asset, and error responses retain the non-nonced baseline policy.
+`font-src 'self'`, `base-uri 'none'`, `frame-ancestors 'none'`). Web fonts are
+self-hosted (`@fontsource-variable/geist` and `@fontsource-variable/geist-mono`) under
+`font-src 'self'` with zero third-party font fetches. On every `GET /` document
+response, the server mints a fresh 128-bit cryptographic hex nonce via `OsRng`,
+injects it into `<meta name="tachibana-csp-nonce" content="...">`, and sends a
+matching `style-src-elem 'self' 'nonce-<nonce>'` directive so dynamic style-sheet
+engines (CodeMirror 6 `style-mod`) inject only nonced stylesheets while
+`style-src-attr 'unsafe-inline'` permits canvas/overlay transform attributes (React
+Flow, Radix UI, TanStack Virtual). All API, asset, and error responses retain the
+non-nonced baseline policy. At compile time, `build.rs` keeps `web/dist/index.html`
+uncompressed (for per-request nonce and theme injection) and gzip-compresses
+`web/dist/assets/*` (`Compression::best()`) into `FILES_GZ`.
 
-### 7.9 Cluster Dispatch Under RBAC
+### 7.10 Cluster Dispatch Under RBAC
 
 Remote routing (`"node"` on a call, `cluster_dispatch`, `cluster_broadcast`)
 requires the dispatch permission *and* enforces the inner operation's RBAC, op
 scope, sandbox, budget and audit checks locally before forwarding with a peer
 token. A peer token is never echoed in a response.
+
+### 7.11 Steering Safety, GPU Lock, and Provider Hardening
+
+- **Steering-guard hash-chained audit & emergency kill switch (`src/steer/guard.rs`):**
+  Every steering state change appends a SHA-256 hash-chained JSONL record serialized
+  across threads (per-path `Mutex`) and processes (`flock(LOCK_EX)`) with `fsync`
+  (`File::sync_all`). Enabling or engaging steering is strictly fail-closed on audit
+  errors, whereas emergency shutoff paths (disabling mutations, `disarm`, `pause_hold`,
+  `latch_tier4`) always succeed immediately even if audit disk writes fail, recording
+  the warning on `audit_errors`.
+- **GPU lock symlink/TOCTOU protection (`src/providers/gpu_guard.rs`):** Opens the
+  advisory lock with `O_NOFOLLOW | O_CLOEXEC` (mode `0600`), verifies the descriptor
+  is a regular file owned by the current effective UID before locking or writing, and
+  scans `ps` for both live and kernel-exiting (`?E`) / zombie (`Z`) GPU processes.
+- **`llama_hyperopt` provider bounds (`src/providers/llama_hyperopt.rs`):** Validates
+  provider URLs, disables HTTP redirects (`Policy::none()`), redacts `api_key`,
+  `X-Shadow-Token`, and `X-Steering-Token` from debug/serialized output, and enforces
+  bounded streaming body (`16 MiB`) and SSE line (`4 MiB`) reads.
+
+For the full threat model and hardening checklist, see [Security](security.md).
 
 ## 8. Workflow DAG Execution Model
 
@@ -573,7 +671,7 @@ Response: `{"ok": true, "result": ...}` or
 `{"ok": false, "error": {"kind", "message", "assessment"?}}`.
 
 The `node` field routes the call to a cluster peer (`local`, `auto` or a name) and
-is subject to the RBAC checks in §7.9.
+is subject to the RBAC checks in §7.10.
 
 ### 11.3 SSE Protocol
 
@@ -642,6 +740,12 @@ resource refusal) and a message; a memory refusal also carries the structured
 | Schedule history | 20 runs | `src/scheduler.rs` |
 | Minimum interval | 5 seconds | `src/scheduler.rs` |
 | Local web connections | 32 | `src/web/` |
+| Steering guard relative-norm dose window | 0.01–0.15 (cumulative ceiling 0.50) | `src/steer/guard.rs` |
+| Steering audit line / string truncation caps | 1 MiB (`MAX_AUDIT_LINE_BYTES`) / 4 KiB (`MAX_AUDIT_STRING_BYTES`) | `src/steer/guard.rs` |
+| Static X-Ray axes / top-K / null axes | `MAX_XRAY_AXES = 256` / `MAX_XRAY_TOP_K = 4,096` / `n_null_axes` `1..=64` (default 32) | `src/steer/xray.rs` |
+| Static X-Ray score buffer cap | 64M elements (`MAX_XRAY_SCORE_ELEMENTS`) | `src/steer/xray.rs` |
+| `llama_hyperopt` streamed body / SSE line caps | 16 MiB (`MAX_STREAM_RESPONSE_BYTES`) / 4 MiB (`MAX_SSE_LINE_BYTES`) | `src/providers/llama_hyperopt.rs` |
+| `llama_hyperopt` prefill-aware streaming timeout | `timeout_secs` (default 300 s) for headers & first token, then `stream_read_timeout_ms` / `stream_max_idle_ms` | `src/providers/llama_hyperopt.rs` |
 
 These are implementation limits, not policy: they are chosen so that a hostile or
 buggy client cannot exhaust the daemon, and they are covered by tests.
