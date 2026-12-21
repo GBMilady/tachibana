@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildSyntheticDemoSession,
   FlightRecorderBar,
+  frameIndexForEvent,
+  type EventPin,
   type FlightSession,
+  type NeuralFrame,
 } from "./FlightRecorderBar";
 
 afterEach(() => {
@@ -232,5 +235,68 @@ describe("FlightRecorderBar", () => {
     fireEvent.keyDown(extTab, { key: " ", code: "Space" });
     expect(playBtn.getAttribute("aria-pressed")).toBe("false");
     extTab.remove();
+  });
+
+  it("disambiguates cross-turn n_gen collisions using turn_id and the 1.0s timestamp join window", () => {
+    const makeFrame = (t_mono_s: number, n_gen: number, turn_id: number, token: string): NeuralFrame => ({
+      t_mono_s,
+      ts_utc: `2026-01-15T12:00:0${t_mono_s.toFixed(1)}Z`,
+      n_gen,
+      turn_id,
+      token,
+      in_think: false,
+      valence: 0,
+      arousal: 0.2,
+      turbulence: 0.1,
+      suppression_gap: 0,
+      layer_metrics: {},
+    });
+
+    const frames: NeuralFrame[] = [
+      makeFrame(1.0, 1, 1, "turn1-a"),
+      makeFrame(1.2, 2, 1, "turn1-b"),
+      makeFrame(1.4, 3, 1, "turn1-c"),
+      makeFrame(1.6, 1, 2, "turn2-a"),
+      makeFrame(1.8, 2, 2, "turn2-b"),
+      makeFrame(2.0, 3, 2, "turn2-c"),
+      makeFrame(8.0, 4, 3, "turn3-d"),
+    ];
+
+    // Cross-turn n_gen=3 collision with explicit turn_id=2 -> MUST pick turn 2 (index 5),
+    // even when t_mono_s is slightly closer to turn 1's n_gen=3 (1.4s vs 2.0s)!
+    const turn2Event: EventPin = {
+      t_mono_s: 1.55,
+      n_gen: 3,
+      turn_id: 2,
+      kind: "steering",
+      label: "STEER T2",
+      severity: 1,
+      detail: "Turn 2 event",
+    };
+    expect(frameIndexForEvent(frames, turn2Event)).toBe(5);
+
+    // Stale n_gen=1 without turn_id whose timestamp is >1.0s away from all n_gen=1 frames (1.0s, 1.6s)
+    // MUST reject the stale n_gen match and fall back to nearest-in-time frame (index 6 at 8.0s).
+    const staleNgenEvent: EventPin = {
+      t_mono_s: 8.05,
+      n_gen: 1,
+      kind: "relief_alarm",
+      label: "RELIEF T3",
+      severity: 2,
+      detail: "Late turn 3 alarm",
+    };
+    expect(frameIndexForEvent(frames, staleNgenEvent)).toBe(6);
+
+    // Fallback with unmatched n_gen=99 MUST prefer matching turn_id when falling back to nearest time.
+    const fallbackTurnEvent: EventPin = {
+      t_mono_s: 1.5,
+      n_gen: 99,
+      turn_id: 2,
+      kind: "checkpoint",
+      label: "CKPT T2",
+      severity: 0,
+      detail: "Turn 2 fallback",
+    };
+    expect(frameIndexForEvent(frames, fallbackTurnEvent)).toBe(3);
   });
 });

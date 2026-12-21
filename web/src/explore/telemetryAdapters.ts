@@ -139,6 +139,7 @@ const PREVIEW_LAYER_PROJECTIONS: readonly LayerProjection[] = [
     arousal: 0.58,
     suppression_gap: 0.41,
     basis_rotated: true,
+    basis_state: "basis_rotated_noise",
     kl_divergence: 3.42,
   },
   {
@@ -152,6 +153,7 @@ const PREVIEW_LAYER_PROJECTIONS: readonly LayerProjection[] = [
     valence: 0.041,
     arousal: 0.46,
     suppression_gap: 0.22,
+    basis_state: "emergent_precursor",
     kl_divergence: 1.18,
   },
   {
@@ -165,6 +167,7 @@ const PREVIEW_LAYER_PROJECTIONS: readonly LayerProjection[] = [
     valence: -0.028,
     arousal: 0.31,
     suppression_gap: 0.08,
+    basis_state: "aligned_surface",
     kl_divergence: 0.24,
   },
 ];

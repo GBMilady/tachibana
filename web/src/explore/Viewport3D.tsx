@@ -21,7 +21,7 @@ import { useStore } from "../store/store";
 import { buildObservatoryLabels, disposeLabelsGroup } from "./labels3d";
 import { readPalette, watchTheme } from "./palette";
 import type { ScenePalette } from "./palette";
-import { getHybridStreamFilter, useHybridAnatomyVersion } from "./registerBuiltinScenes";
+import { getHybridAnatomyData, getHybridStreamFilter, useHybridAnatomyVersion } from "./registerBuiltinScenes";
 import { useCustomObservatoryScenes } from "./sceneRegistry";
 import { buildObservatoryScene, cameraForPreset } from "./scenes";
 import type { BuiltScene, PickMeta } from "./scenes";
@@ -82,12 +82,100 @@ interface GizmoAxisRefs {
   btnZ: HTMLButtonElement | null;
 }
 
+export interface ViewportPipeline {
+  renderer: THREE.WebGLRenderer;
+  composer: EffectComposer;
+  bloomPass: UnrealBloomPass;
+  fxaaPass: ShaderPass;
+  controls: OrbitControls;
+  dispose: () => void;
+}
+
+export interface ViewportPipelineArgs {
+  canvas: HTMLCanvasElement;
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  width: number;
+  height: number;
+  dpr: number;
+  initialBloom: number;
+}
+
+export interface Viewport3DProps {
+  /** True when 3D Hybrid mode is rendering the fallback 40L synthetic demo instead of live model anatomy. */
+  hybridIsDemo?: boolean;
+  /** @internal Optional headless WebGL pipeline factory for deterministic unit testing in jsdom. */
+  createPipeline?: (args: ViewportPipelineArgs) => ViewportPipeline | null;
+}
+
 function createWebGL(canvas: HTMLCanvasElement): THREE.WebGLRenderer | null {
   try {
     return new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "high-performance" });
   } catch {
     return null;
   }
+}
+
+function createDefaultPipeline({
+  canvas,
+  scene,
+  camera,
+  width,
+  height,
+  dpr,
+  initialBloom,
+}: ViewportPipelineArgs): ViewportPipeline | null {
+  const renderer = createWebGL(canvas);
+  if (!renderer) return null;
+  renderer.setPixelRatio(dpr);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  renderer.setSize(width, height, false);
+
+  const composer = new EffectComposer(renderer);
+  composer.setPixelRatio(dpr);
+  composer.setSize(width, height);
+  const renderPass = new RenderPass(scene, camera);
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(width, height),
+    initialBloom,
+    0.42,
+    0.78,
+  );
+  bloomPass.enabled = initialBloom > 0.001;
+  const outputPass = new OutputPass();
+  const fxaaPass = new ShaderPass(FXAAShader);
+  const fxaaResUniform = fxaaPass.uniforms["resolution"] as { value: THREE.Vector2 } | undefined;
+  fxaaResUniform?.value.set(1 / (width * dpr), 1 / (height * dpr));
+
+  composer.addPass(renderPass);
+  composer.addPass(bloomPass);
+  composer.addPass(outputPass);
+  composer.addPass(fxaaPass);
+
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.075;
+  controls.rotateSpeed = 0.72;
+  controls.zoomSpeed = 0.9;
+  controls.minDistance = 1.6;
+  controls.maxDistance = 64;
+  controls.autoRotateSpeed = 0.55;
+
+  return {
+    renderer,
+    composer,
+    bloomPass,
+    fxaaPass,
+    controls,
+    dispose: () => {
+      controls.dispose();
+      fxaaPass.dispose();
+      bloomPass.dispose();
+      composer.dispose();
+      renderer.dispose();
+    },
+  };
 }
 
 function startCameraFlight(
@@ -115,11 +203,13 @@ function findCometCallout(group: THREE.Group): THREE.Sprite | null {
   return null;
 }
 
-export function Viewport3D() {
+export function Viewport3D({ hybridIsDemo, createPipeline }: Viewport3DProps = {}) {
   const s = useStore(explore);
   const customScenes = useCustomObservatoryScenes();
   const hybridAnatomyVersion = useHybridAnatomyVersion();
   const allModes = [...MODES, ...customScenes.map((cs) => ({ id: cs.id as ExploreMode, key: cs.key, label: cs.label }))];
+  const createPipelineRef = useRef(createPipeline);
+  createPipelineRef.current = createPipeline;
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gizmoRefs = useRef<GizmoAxisRefs>({
@@ -156,6 +246,8 @@ export function Viewport3D() {
     flyTo: CameraFlight | null;
     lastFocus: THREE.Vector3 | undefined;
     lastMode: ExploreMode | null;
+    lastBuiltStep: number;
+    rebuildScene: () => void;
     /** Smooth 60fps front-to-back traversal cursor (synced with store.traverseT). */
     liveT: number;
     lastSyncAt: number;
@@ -190,18 +282,9 @@ export function Viewport3D() {
     const host = hostRef.current;
     const canvas = canvasRef.current;
     if (!host || !canvas) return;
-    const renderer = createWebGL(canvas);
-    if (!renderer) {
-      setNoWebGL(true);
-      return;
-    }
 
     const palette = readPalette();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    renderer.setPixelRatio(dpr);
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.0;
-
     const scene = new THREE.Scene();
     scene.background = palette.surface.clone();
     scene.fog = new THREE.FogExp2(palette.surface.getHex(), 0.012);
@@ -209,41 +292,26 @@ export function Viewport3D() {
     const rect = host.getBoundingClientRect();
     const w = Math.max(1, Math.floor(rect.width));
     const h = Math.max(1, Math.floor(rect.height));
-    renderer.setSize(w, h, false);
 
     const camera = new THREE.PerspectiveCamera(46, w / h, 0.08, 220);
     camera.position.set(11.6, 4.8, 16.5);
 
-    const composer = new EffectComposer(renderer);
-    composer.setPixelRatio(dpr);
-    composer.setSize(w, h);
-    const renderPass = new RenderPass(scene, camera);
     const initialBloom = explore.get().bloomStrength;
-    const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(w, h),
+    const pipeline = (createPipelineRef.current ?? createDefaultPipeline)({
+      canvas,
+      scene,
+      camera,
+      width: w,
+      height: h,
+      dpr,
       initialBloom,
-      0.42,
-      0.78,
-    );
-    bloomPass.enabled = initialBloom > 0.001;
-    const outputPass = new OutputPass();
-    const fxaaPass = new ShaderPass(FXAAShader);
+    });
+    if (!pipeline) {
+      setNoWebGL(true);
+      return;
+    }
+    const { renderer, composer, bloomPass, fxaaPass, controls } = pipeline;
     const fxaaResUniform = fxaaPass.uniforms["resolution"] as { value: THREE.Vector2 } | undefined;
-    fxaaResUniform?.value.set(1 / (w * dpr), 1 / (h * dpr));
-
-    composer.addPass(renderPass);
-    composer.addPass(bloomPass);
-    composer.addPass(outputPass);
-    composer.addPass(fxaaPass);
-
-    const controls = new OrbitControls(camera, canvas);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.075;
-    controls.rotateSpeed = 0.72;
-    controls.zoomSpeed = 0.9;
-    controls.minDistance = 1.6;
-    controls.maxDistance = 64;
-    controls.autoRotateSpeed = 0.55;
 
     const hemi = new THREE.HemisphereLight(palette.holoSky, palette.surface, 0.78);
     const keyLight = new THREE.DirectionalLight(palette.text, 0.95);
@@ -270,6 +338,8 @@ export function Viewport3D() {
       flyTo: null as CameraFlight | null,
       lastFocus: undefined as THREE.Vector3 | undefined,
       lastMode: null as ExploreMode | null,
+      lastBuiltStep: -1,
+      rebuildScene: () => {},
       liveT: explore.get().traverseT,
       lastSyncAt: 0,
       lastElapsed: 0,
@@ -306,8 +376,8 @@ export function Viewport3D() {
       bloomPass.resolution.set(rw, rh);
       fxaaResUniform?.value.set(1 / (rw * curDpr), 1 / (rh * curDpr));
     };
-    const ro = new ResizeObserver(onResize);
-    ro.observe(host);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
+    ro?.observe(host);
 
     const applyTheme = (p: ScenePalette) => {
       state.palette = p;
@@ -449,6 +519,7 @@ export function Viewport3D() {
         pixelRatio: state.renderer.getPixelRatio(),
       });
       state.built = next;
+      state.lastBuiltStep = cur.step;
       if (next.labelsGroup) next.labelsGroup.visible = cur.showLabels;
       scene.add(next.root);
 
@@ -469,6 +540,7 @@ export function Viewport3D() {
         }
       }
     }
+    state.rebuildScene = rebuildScene;
 
     // Reusable temp vectors & quaternion for zero-allocation 60fps loop + axis gizmo sync
     const headPos = new THREE.Vector3();
@@ -623,7 +695,7 @@ export function Viewport3D() {
     return () => {
       cancelAnimationFrame(raf);
       stopTheme();
-      ro.disconnect();
+      ro?.disconnect();
       controls.removeEventListener("start", onControlStart);
       canvas.removeEventListener("webglcontextlost", onContextLost);
       canvas.removeEventListener("webglcontextrestored", onContextRestored);
@@ -639,11 +711,7 @@ export function Viewport3D() {
         scene.remove(state.built.root);
         state.built.dispose();
       }
-      controls.dispose();
-      fxaaPass.dispose();
-      bloomPass.dispose();
-      composer.dispose();
-      renderer.dispose();
+      pipeline.dispose();
       threeRef.current = null;
     };
   }, [webglEpoch]);
@@ -657,6 +725,9 @@ export function Viewport3D() {
   // other modes still read `showLabels` during their scene build.
   const sceneBuildShowLabels = s.mode === "lattice" || s.mode === "cathedral" ? true : s.showLabels;
   const hybridAnatomyRev = s.mode === "hybrid" ? hybridAnatomyVersion : 0;
+  // Only `hybrid` implements live `.update()` for step ticks; all 6 classic step-baked scenes
+  // MUST rebuild geometry on `s.step` so scrubbing updates tubes, logit bars, ghost & alternate paths.
+  const stepRebuildKey = s.mode === "hybrid" ? 0 : s.step;
 
   useEffect(() => {
     const st = threeRef.current;
@@ -696,6 +767,7 @@ export function Viewport3D() {
       pixelRatio: st.renderer.getPixelRatio(),
     });
     st.built = next;
+    st.lastBuiltStep = stepNow;
     if (next.labelsGroup) next.labelsGroup.visible = liveShowLabels;
     st.scene.add(next.root);
 
@@ -720,6 +792,7 @@ export function Viewport3D() {
     primaryReport,
     cmpBReport,
     s.liveFrames,
+    stepRebuildKey,
     s.depthIndex,
     s.interventions,
     s.showGhost,
@@ -734,11 +807,12 @@ export function Viewport3D() {
     hybridAnatomyRev,
   ]);
 
-  // 2b. Per-step highlight update without tearing down or rebuilding Three.js scene geometries/meshes
+  // 2b. Per-step live update for scenes implementing `BuiltScene.update` (e.g. `hybrid`);
+  // safety-net rebuild if any scene lacks `.update` and its baked step is stale.
   useEffect(() => {
     const st = threeRef.current;
     if (!st || !st.built) return;
-    if (st.built.update) {
+    if (typeof st.built.update === "function") {
       st.built.update({
         elapsedSec: st.lastElapsed,
         step: s.step,
@@ -746,23 +820,8 @@ export function Viewport3D() {
         activeLayer: s.depthIndex >= 1 ? s.depthIndex - 1 : -1,
         activeStream: getHybridStreamFilter(),
       });
-    }
-    if (primaryReport && (s.mode === "lattice" || s.mode === "cathedral")) {
-      if (st.labelsGroup) {
-        st.scene.remove(st.labelsGroup);
-        disposeLabelsGroup(st.labelsGroup);
-        st.labelsGroup = null;
-        st.cometCalloutSprite = null;
-      }
-      const obsLabels = buildObservatoryLabels(primaryReport, s.step, s.mode, st.palette, {
-        depthIndex: s.depthIndex,
-        anisotropy: st.renderer.capabilities.getMaxAnisotropy(),
-        compareReport: cmpBReport,
-      });
-      obsLabels.visible = explore.get().showLabels;
-      st.labelsGroup = obsLabels;
-      st.cometCalloutSprite = findCometCallout(obsLabels);
-      st.scene.add(obsLabels);
+    } else if (st.lastBuiltStep !== s.step) {
+      st.rebuildScene();
     }
   }, [s.step, s.depthIndex, s.mode, primaryReport, cmpBReport]);
 
@@ -781,6 +840,7 @@ export function Viewport3D() {
     ? [...new Set(s.externalCloud.points.map((pt) => pt.class))].sort()
     : [...new Set((s.report?.cloud ?? []).map((pt) => pt.class))].sort();
   const activeBloomTier = bloomTierOf(s.bloomStrength);
+  const showHybridDemoBadge = s.mode === "hybrid" && (hybridIsDemo ?? getHybridAnatomyData() === null);
 
   // Compute live depth waypoint label for the 3rd-person HUD readout
   const curDepthIdx = s.report
@@ -938,6 +998,15 @@ export function Viewport3D() {
 
       {/* Bottom-left live telemetry & 3rd-person vector coordinates HUD badge */}
       <div className="x3d-hud-meta">
+        {showHybridDemoBadge ? (
+          <span
+            className="x3d-pill busy mono"
+            data-testid="x3d-hybrid-demo-badge"
+            title="3D Hybrid mode is displaying the built-in 40-layer synthetic reference demo, not live model weights"
+          >
+            DEMO 40L
+          </span>
+        ) : null}
         {s.running ? (
           <span className="x3d-pill busy">
             LIVE · {s.liveFrames.length} steps{s.progress ? ` (${s.progress.done}/${s.progress.total})` : ""}

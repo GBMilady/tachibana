@@ -100,8 +100,10 @@ function normalizeConcept(entry: string | ConceptProjection): ConceptProjection 
 }
 
 function isBasisRotatedWarning(layer: LayerProjection, klThreshold: number): boolean {
+  if (layer.basis_state !== undefined) {
+    return layer.basis_state === "basis_rotated_noise";
+  }
   if (layer.kl_warning === true || layer.basis_rotated === true) return true;
-  if (layer.basis_state === "basis_rotated_noise") return true;
   if (
     layer.kl_divergence !== undefined &&
     Number.isFinite(layer.kl_divergence) &&
@@ -177,7 +179,12 @@ export function LayerDiffStrip({
 
             return (
               <div key={`${layer.depth}-${layer.layer_index ?? index}`} className="lds-stage" role="listitem">
-                <article className={cardClass} data-depth={layer.depth} data-kl-warning={hasKlWarn ? "true" : "false"}>
+                <article
+                  className={cardClass}
+                  data-depth={layer.depth}
+                  data-kl-warning={hasKlWarn ? "true" : "false"}
+                  data-basis-state={layer.basis_state}
+                >
                   <div className="lds-card-head">
                     <div className="lds-depth-id">
                       <span className="lds-depth-name">{layer.depth}</span>
@@ -191,7 +198,8 @@ export function LayerDiffStrip({
                   {hasKlWarn && (
                     <div className="lds-kl-banner" role="note" data-testid={`lds-kl-badge-${layer.depth}`}>
                       <span className="lds-kl-badge">
-                        {layer.depth === "L_early" || layer.basis_rotated
+                        {layer.basis_state === "basis_rotated_noise" ||
+                        (layer.basis_state === undefined && (layer.depth === "L_early" || layer.basis_rotated))
                           ? "BASIS-ROTATED · HIGH KL"
                           : "HIGH KL"}
                       </span>
@@ -201,6 +209,24 @@ export function LayerDiffStrip({
                       <span className="lds-kl-note">
                         Raw residual basis is unaligned with surface vocabulary — do not read as inner speech.
                       </span>
+                    </div>
+                  )}
+
+                  {!hasKlWarn && layer.basis_state === "emergent_precursor" && (
+                    <div className="lds-event-nums" role="note" data-testid={`lds-basis-badge-${layer.depth}`}>
+                      <span className="lds-non-output-pill">EMERGENT PRECURSOR</span>
+                      {layer.kl_divergence !== undefined && Number.isFinite(layer.kl_divergence) && (
+                        <span className="lds-event-pill">KL {layer.kl_divergence.toFixed(2)}</span>
+                      )}
+                    </div>
+                  )}
+
+                  {!hasKlWarn && layer.basis_state === "aligned_surface" && (
+                    <div className="lds-event-nums" role="note" data-testid={`lds-basis-badge-${layer.depth}`}>
+                      <span className="lds-event-pill heat-pos-1">ALIGNED</span>
+                      {layer.kl_divergence !== undefined && Number.isFinite(layer.kl_divergence) && (
+                        <span className="lds-event-pill">KL {layer.kl_divergence.toFixed(2)}</span>
+                      )}
                     </div>
                   )}
 

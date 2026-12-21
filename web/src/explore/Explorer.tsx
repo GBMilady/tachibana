@@ -49,7 +49,7 @@ import {
 } from "./telemetryAdapters";
 import { TelemetryInspector } from "./TelemetryInspector";
 import { TimelineBar } from "./TimelineBar";
-import type { ExploreMode } from "./types";
+import type { ExploreMode, FlowReport } from "./types";
 import { Viewport3D } from "./Viewport3D";
 
 registerBuiltinScenes();
@@ -82,6 +82,26 @@ const DECK_TABS: ReadonlyArray<{ id: ObservatoryDeckTab; label: string }> = [
   { id: "hybrid", label: "Hybrid Anatomy" },
   { id: "telemetry", label: "Telemetry Stream" },
 ];
+
+function reportPromptOf(report: FlowReport | null): string {
+  if (!report) return "";
+  const explicit = (report as FlowReport & { prompt?: string }).prompt;
+  return typeof explicit === "string" ? explicit.trim() : "";
+}
+
+function tracedPromptOf(cur: ReturnType<typeof explore.get>): string {
+  const fromReport = reportPromptOf(cur.report);
+  if (fromReport) return fromReport;
+  if (cur.report) {
+    const activeSnap =
+      cur.snapshots.find((snap) => snap.id === cur.activeSnapshotId && snap.report === cur.report) ??
+      cur.snapshots.find((snap) => snap.report === cur.report);
+    if (activeSnap?.prompt?.trim()) {
+      return activeSnap.prompt.trim();
+    }
+  }
+  return cur.prompt.trim();
+}
 
 function isInteractiveControl(target: EventTarget | null): boolean {
   if (isControl(target)) return true;
@@ -117,6 +137,7 @@ export default function Explorer() {
   // Real Tuned Lens basis-rotation diagnostic fetched via OP.tuned_lens (mode: "diagnose")
   const [lensDiagnostic, setLensDiagnostic] = useState<BasisRotationDiagnostic | null>(null);
   const [lensDiagLoading, setLensDiagLoading] = useState<boolean>(false);
+  const diagnoseSeqRef = useRef<number>(0);
 
   useEffect(() => {
     deckTabRef.current = deckTab;
@@ -145,15 +166,19 @@ export default function Explorer() {
     }
   }, []);
 
-  // Reset forced demo override and stale lens diagnostic when active model changes
+  // Reset forced demo override and invalidate any in-flight/stale lens diagnostic on model change
   useEffect(() => {
+    diagnoseSeqRef.current += 1;
     setHybridForceDemo(false);
     setLensDiagnostic(null);
+    setLensDiagLoading(false);
   }, [s.model]);
 
-  // Clear stale tuned-lens diagnostic when the trace report is replaced
+  // Invalidate stale or in-flight tuned-lens diagnostic when the trace report is replaced
   useEffect(() => {
+    diagnoseSeqRef.current += 1;
     setLensDiagnostic(null);
+    setLensDiagLoading(false);
   }, [s.report]);
 
   // Fetch real model hybrid anatomy when Hybrid Anatomy tab or 3D Hybrid mode is open
@@ -276,7 +301,7 @@ export default function Explorer() {
   const handleRunTunedLensDiagnose = useCallback(async () => {
     const cur = explore.get();
     const model = cur.report?.model_id || cur.model || ensureExploreModel();
-    const text = cur.prompt.trim() || cur.report?.base_text?.trim() || "";
+    const text = tracedPromptOf(cur) || cur.report?.base_text?.trim() || "";
     if (!model) {
       status("Tuned Lens Diagnose: pick a model first", "warn");
       return;
@@ -285,6 +310,8 @@ export default function Explorer() {
       status("Tuned Lens Diagnose: enter a prompt first", "warn");
       return;
     }
+    const seq = ++diagnoseSeqRef.current;
+    const reportAtStart = cur.report;
     setLensDiagLoading(true);
     try {
       const res = (await call(
@@ -292,26 +319,43 @@ export default function Explorer() {
         { model, mode: "diagnose", text, quant: cur.quant } as never,
         { scope: EXPLORE_SCOPE },
       )) as unknown as { diagnostic?: BasisRotationDiagnostic };
+      const latest = explore.get();
+      const latestModel = latest.report?.model_id || latest.model;
+      if (
+        seq !== diagnoseSeqRef.current ||
+        latestModel !== model ||
+        latest.report !== reportAtStart
+      ) {
+        return;
+      }
       if (res?.diagnostic && Array.isArray(res.diagnostic.layers)) {
         setLensDiagnostic(res.diagnostic);
         status(`Tuned Lens Diagnose complete (${res.diagnostic.layers.length} depths)`);
       }
     } catch (e) {
+      if (seq !== diagnoseSeqRef.current) return;
       status(`Tuned Lens Diagnose: ${errorText(e)}`, "error");
     } finally {
-      setLensDiagLoading(false);
+      if (seq === diagnoseSeqRef.current) {
+        setLensDiagLoading(false);
+      }
     }
   }, []);
 
   const handleFlightSeek = useCallback((frameIdx: number) => {
-    const rep = explore.get().report;
+    const cur = explore.get();
+    const rep = cur.report;
     const sess = flightSessionRef.current;
-    // Never let a synthetic demo or mismatched model session hijack a real trace's step.
+    const sessPrompt = sess.manifest.prompt?.trim() ?? "";
+    const repPrompt = tracedPromptOf(cur);
+    const promptMatches = !sessPrompt || !repPrompt || sessPrompt === repPrompt;
+    // Never let a synthetic demo or mismatched model/prompt session hijack a real trace's step.
     if (
       rep &&
       rep.steps.length > 0 &&
       !isSyntheticDemoSession(sess) &&
-      sess.manifest.model_id === rep.model_id
+      sess.manifest.model_id === rep.model_id &&
+      promptMatches
     ) {
       patchExplore({
         step: Math.max(0, Math.min(frameIdx, rep.steps.length - 1)),
@@ -454,7 +498,6 @@ export default function Explorer() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
-  const activeHybridLayer = s.depthIndex >= 1 ? s.depthIndex - 1 : hybridLayer;
   const previewBadge = hasReport ? undefined : PREVIEW_SAMPLE_BADGE;
 
   return (
@@ -474,7 +517,7 @@ export default function Explorer() {
       center={
         <div className="col x3d-center">
           <ErrorBoundary label="3D Observatory Viewport" resetKey={s.mode}>
-            <Viewport3D />
+            <Viewport3D hybridIsDemo={hybridIsDemo} />
           </ErrorBoundary>
           <section className="x3d-deck" aria-label="Observatory bottom deck">
             <div className="x3d-deck-bar">
@@ -591,7 +634,7 @@ export default function Explorer() {
                   anatomy={hybridAnatomy ?? undefined}
                   isDemo={hybridIsDemo}
                   loading={hybridLoading}
-                  selectedLayer={activeHybridLayer}
+                  selectedLayer={hybridLayer}
                   onSelectLayer={handleSelectHybridLayer}
                   activeStream={hybridStream}
                   onSelectStream={handleSelectHybridStream}

@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { call } from "../bus/client";
 import type * as Client from "../bus/client";
+import { LayerDiffStrip } from "../components/ui/LayerDiffStrip";
 import { OP } from "../gen/ids";
 import { models } from "../store/models";
 import { computeCompare } from "./compare";
@@ -10,6 +11,7 @@ import Explorer from "./Explorer";
 import { buildObservatoryLabels, createLabelSprite, disposeLabelsGroup } from "./labels3d";
 import { readPalette } from "./palette";
 import { getCustomObservatoryScene } from "./sceneRegistry";
+import * as scenesModule from "./scenes";
 import { computeObservatoryAnchors, disposeGroup } from "./scenes/shared";
 import {
   buildHeatTokensFromReport,
@@ -18,6 +20,7 @@ import {
   type BasisRotationDiagnostic,
 } from "./telemetryAdapters";
 import type { HybridArchitectureMap } from "./HybridAnatomyPanel";
+import { Viewport3D, type ViewportPipeline, type ViewportPipelineArgs } from "./Viewport3D";
 import {
   addNeuronEdit,
   addNeuronEdits,
@@ -771,11 +774,14 @@ describe("3D Observatory", () => {
     expect(screen.queryByTestId("hybrid-demo-badge")).toBeNull();
 
     // Explicitly switch to 40L demo and click L30 -> depthIndex MUST clamp to SAMPLE_REPORT.depths.length - 1 (3), NOT 31!
+    // Meanwhile HybridAnatomyPanel MUST keep displaying L30's own anatomy (never overwritten with clamped L2).
     fireEvent.click(screen.getByRole("button", { name: "Load 40L Demo" }));
     expect(screen.getByTestId("hybrid-demo-badge")).toBeTruthy();
     fireEvent.click(screen.getByRole("option", { name: "L30 GDN" }));
     expect(explore.get().depthIndex).toBe(SAMPLE_REPORT.depths.length - 1);
     expect(explore.get().depthIndex).toBeLessThan(SAMPLE_REPORT.depths.length);
+    expect(screen.getByTestId("selected-layer-heading").textContent).toContain("L30 ·");
+    expect(screen.getByRole("option", { name: "L30 GDN" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("prevents synthetic Flight Recorder demo from hijacking real trace step, wires OP.flight_recorder, and guards Space on focused controls", async () => {
@@ -864,5 +870,292 @@ describe("3D Observatory", () => {
     group.add(inst);
     disposeGroup(group);
     expect(instDisposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("rebuilds step-baked classic scenes (lattice/stream) on step scrub while updating hybrid via .update() without geometry rebuild", () => {
+    const makeFakePipeline = (_args: ViewportPipelineArgs): ViewportPipeline => ({
+      renderer: {
+        getPixelRatio: () => 1,
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        capabilities: { getMaxAnisotropy: () => 1 },
+        dispose: vi.fn(),
+      } as unknown as THREE.WebGLRenderer,
+      composer: {
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        render: vi.fn(),
+        dispose: vi.fn(),
+      } as unknown as ViewportPipeline["composer"],
+      bloomPass: {
+        strength: 0.55,
+        enabled: true,
+        resolution: new THREE.Vector2(1, 1),
+        dispose: vi.fn(),
+      } as unknown as ViewportPipeline["bloomPass"],
+      fxaaPass: {
+        uniforms: { resolution: { value: new THREE.Vector2(1, 1) } },
+        dispose: vi.fn(),
+      } as unknown as ViewportPipeline["fxaaPass"],
+      controls: {
+        target: new THREE.Vector3(),
+        autoRotate: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        update: vi.fn(),
+        dispose: vi.fn(),
+      } as unknown as ViewportPipeline["controls"],
+      dispose: vi.fn(),
+    });
+
+    const updateSpies: ReturnType<typeof vi.fn>[] = [];
+    const buildSpy = vi.spyOn(scenesModule, "buildObservatoryScene").mockImplementation((input) => {
+      const root = new THREE.Group();
+      if (input.mode === "hybrid") {
+        const update = vi.fn();
+        updateSpies.push(update);
+        return {
+          root,
+          animatedMaterials: [],
+          pickables: [],
+          instanceMeta: new Map(),
+          defaultCamera: { pos: new THREE.Vector3(0, 0, 10), target: new THREE.Vector3() },
+          update,
+          dispose: vi.fn(),
+        };
+      }
+      return {
+        root,
+        animatedMaterials: [],
+        pickables: [],
+        instanceMeta: new Map(),
+        defaultCamera: { pos: new THREE.Vector3(0, 0, 10), target: new THREE.Vector3() },
+        dispose: vi.fn(),
+      };
+    });
+
+    try {
+      patchExplore({ report: SAMPLE_REPORT, mode: "lattice", step: 0 });
+      render(<Viewport3D createPipeline={makeFakePipeline} />);
+
+      buildSpy.mockClear();
+
+      // Scrubbing step 0 -> 1 in classic `lattice` mode MUST trigger a fresh geometry rebuild!
+      act(() => {
+        patchExplore({ step: 1 });
+      });
+      expect(buildSpy).toHaveBeenCalledTimes(1);
+      expect(buildSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ mode: "lattice", step: 1 }),
+      );
+
+      // Switching to another classic scene (`stream`) and scrubbing step 1 -> 0 MUST also rebuild!
+      act(() => {
+        patchExplore({ mode: "stream" });
+      });
+      buildSpy.mockClear();
+      act(() => {
+        patchExplore({ step: 0 });
+      });
+      expect(buildSpy).toHaveBeenCalledTimes(1);
+      expect(buildSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ mode: "stream", step: 0 }),
+      );
+
+      // Switching to `hybrid` builds once, then scrubbing step 0 -> 1 MUST update via `.update()`
+      // WITHOUT rebuilding geometry!
+      act(() => {
+        patchExplore({ mode: "hybrid" });
+      });
+      expect(updateSpies.length).toBeGreaterThanOrEqual(1);
+      const hybridUpdate = updateSpies[updateSpies.length - 1]!;
+      buildSpy.mockClear();
+      hybridUpdate.mockClear();
+
+      act(() => {
+        patchExplore({ step: 1 });
+      });
+      expect(buildSpy).not.toHaveBeenCalled();
+      expect(hybridUpdate).toHaveBeenCalledWith(expect.objectContaining({ step: 1 }));
+    } finally {
+      buildSpy.mockRestore();
+    }
+  });
+
+  it("drives LayerDiffStrip badges directly from basis_state without mislabeling emergent_precursor at KL 2.96 as BASIS-ROTATED", () => {
+    const diag: BasisRotationDiagnostic = {
+      layers: [
+        {
+          depth_index: 1,
+          layer: 0,
+          site: "resid_post.0",
+          mean_kl_to_final: 2.96,
+          max_kl_to_final: 3.1,
+          top1_match_rate: 0.2,
+          top5_match_rate: 0.6,
+          state: "emergent_precursor",
+        },
+        {
+          depth_index: 3,
+          layer: 1,
+          site: "final_norm",
+          mean_kl_to_final: 0.05,
+          max_kl_to_final: 0.08,
+          top1_match_rate: 0.98,
+          top5_match_rate: 1.0,
+          state: "aligned_surface",
+        },
+      ],
+      first_reliable_layer: 0,
+      first_aligned_layer: 1,
+      rotated_noise_fraction: 0,
+      warnings: [],
+    };
+
+    const { layers } = buildLayerDiffFromReport(SAMPLE_REPORT, 0, diag);
+    const { container } = render(<LayerDiffStrip layers={layers} events={[]} />);
+
+    // L_early has KL 2.96 (>= 2.0 threshold) but basis_state="emergent_precursor" -> MUST NOT show BASIS-ROTATED!
+    expect(screen.queryByTestId("lds-kl-badge-L_early")).toBeNull();
+    const precursorBadge = screen.getByTestId("lds-basis-badge-L_early");
+    expect(precursorBadge.textContent).toContain("EMERGENT PRECURSOR");
+    expect(precursorBadge.textContent).toContain("KL 2.96");
+    expect(container.textContent).not.toContain("BASIS-ROTATED");
+
+    // L_surface has basis_state="aligned_surface" -> shows ALIGNED badge and no warning banner
+    expect(screen.queryByTestId("lds-kl-badge-L_surface")).toBeNull();
+    expect(screen.getByTestId("lds-basis-badge-L_surface").textContent).toContain("ALIGNED");
+  });
+
+  it("guards async tuned_lens diagnose against model switches, uses the traced prompt, labels 3D Hybrid DEMO 40L, and checks prompt match on flight seek", async () => {
+    let resolveStaleDiag!: (val: unknown) => void;
+    const staleDiagPromise = new Promise((resolve) => {
+      resolveStaleDiag = resolve;
+    });
+
+    const mismatchedPromptFlight = {
+      manifest: {
+        schema: "tachibana/flight-recorder/v1",
+        session_id: "capture-other-prompt-01",
+        model_id: "tiny-moe",
+        prompt: "A completely different prompt",
+        created_utc: "2026-01-15T12:00:00Z",
+        total_frames: 2,
+        total_events: 0,
+        duration_s: 0.16,
+        has_offline_lens: false,
+      },
+      frames: [
+        {
+          t_mono_s: 0.0,
+          ts_utc: "2026-01-15T12:00:00Z",
+          n_gen: 1,
+          turn_id: 1,
+          token: "The",
+          in_think: false,
+          valence: 0,
+          arousal: 0.2,
+          turbulence: 0.1,
+          suppression_gap: 0,
+          layer_metrics: {},
+        },
+        {
+          t_mono_s: 0.08,
+          ts_utc: "2026-01-15T12:00:00.08Z",
+          n_gen: 2,
+          turn_id: 1,
+          token: "wired",
+          in_think: false,
+          valence: 0,
+          arousal: 0.3,
+          turbulence: 0.12,
+          suppression_gap: 0,
+          layer_metrics: {},
+        },
+      ],
+      events: [],
+    };
+
+    const tracedReport = {
+      ...SAMPLE_REPORT,
+      prompt: "Original traced prompt",
+    } as FlowReport & { prompt: string };
+
+    vi.mocked(call).mockImplementation(async (op: string) => {
+      if (op === OP.prompts) return { prompts: [] } as never;
+      if (op === OP.tuned_lens) return staleDiagPromise as never;
+      if (op === OP.flight_recorder) return { action: "load", session: mismatchedPromptFlight } as never;
+      return {} as never;
+    });
+
+    // Prompt box has mutated unsent text, while the active report was traced on "Original traced prompt".
+    patchExplore({
+      model: "tiny-moe",
+      prompt: "Unsent mutated prompt box",
+      report: tracedReport,
+      step: 0,
+      mode: "hybrid",
+    });
+
+    render(<Explorer />);
+
+    // 3D Hybrid mode HUD MUST explicitly display DEMO 40L when rendering the 40L fallback (even on Timeline tab).
+    expect(screen.getByTestId("x3d-hybrid-demo-badge").textContent).toBe("DEMO 40L");
+
+    // Flight seek with matching model_id but mismatched non-empty prompt MUST NOT hijack step!
+    fireEvent.click(screen.getByRole("tab", { name: "Flight Recorder" }));
+    fireEvent.change(screen.getByLabelText("Flight recorder archive directory"), {
+      target: { value: "/tmp/mismatched-prompt" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Fetch from Server" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("fr-demo-badge")).toBeNull();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Step forward 1 token" }));
+    expect(explore.get().step).toBe(0);
+
+    // Trigger tuned_lens diagnose -> MUST pass the actually traced prompt, NOT the mutated unsent prompt box!
+    fireEvent.click(screen.getByRole("tab", { name: "Telemetry Stream" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run Tuned Lens Diagnose" }));
+    expect(vi.mocked(call)).toHaveBeenCalledWith(
+      OP.tuned_lens,
+      expect.objectContaining({
+        model: "tiny-moe",
+        mode: "diagnose",
+        text: "Original traced prompt",
+      }),
+      expect.anything(),
+    );
+
+    // Switch active model before the stale diagnose resolves -> late response MUST be ignored!
+    act(() => {
+      patchExplore({ model: "other-moe", report: null });
+    });
+    await act(async () => {
+      resolveStaleDiag({
+        mode: "diagnose",
+        model: "tiny-moe",
+        diagnostic: {
+          layers: [
+            {
+              depth_index: 1,
+              layer: 0,
+              site: "resid_post.0",
+              mean_kl_to_final: 5.5,
+              max_kl_to_final: 6.0,
+              top1_match_rate: 0.0,
+              top5_match_rate: 0.0,
+              state: "basis_rotated_noise",
+            },
+          ],
+          first_reliable_layer: null,
+          first_aligned_layer: null,
+          rotated_noise_fraction: 1.0,
+          warnings: ["Stale model warning"],
+        } satisfies BasisRotationDiagnostic,
+      });
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("lds-diagnostic-summary")).toBeNull();
   });
 });

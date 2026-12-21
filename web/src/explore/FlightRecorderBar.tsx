@@ -55,6 +55,7 @@ export interface NeuralFrame {
 export interface EventPin {
   t_mono_s: number;
   n_gen: number;
+  turn_id?: number;
   kind: EventKind;
   label: string;
   severity: number;
@@ -69,6 +70,7 @@ export interface LensCandidate {
 export interface OfflineLensFrame {
   t_mono_s: number;
   n_gen: number;
+  turn_id?: number;
   spoken_token: string;
   lens_type: string;
   layers: Record<string, LensCandidate[]>;
@@ -125,34 +127,55 @@ const LANE_EVENTS = { top: 58, height: 22 };
 const LANE_TOOLS = { top: 86, height: 22 };
 const LANE_LENS = { top: 114, height: 18 };
 
+export const MAX_NGEN_JOIN_DELTA_S = 1.0;
+
+function sanitizeFinite(v: number): number {
+  return Number.isFinite(v) ? v : 0;
+}
+
 export function frameIndexForEvent(frames: readonly NeuralFrame[], ev: EventPin): number {
   if (frames.length === 0) return 0;
+  const queryT = sanitizeFinite(ev.t_mono_s);
+  const hasEvTurn = ev.turn_id !== undefined && ev.turn_id !== null;
+  const turnMatches = (fr: NeuralFrame): boolean => {
+    if (!hasEvTurn) return true;
+    if (fr.turn_id === undefined || fr.turn_id === null) return true;
+    return fr.turn_id === ev.turn_id;
+  };
+
   if (ev.n_gen > 0) {
     let bestIdx = -1;
     let bestDt = Number.POSITIVE_INFINITY;
     for (let i = 0; i < frames.length; i++) {
       const fr = frames[i];
-      if (!fr || fr.n_gen !== ev.n_gen) continue;
-      const dt = Math.abs(fr.t_mono_s - ev.t_mono_s);
-      if (dt < bestDt) {
+      if (!fr || fr.n_gen !== ev.n_gen || !turnMatches(fr)) continue;
+      const dt = Math.abs(sanitizeFinite(fr.t_mono_s) - queryT);
+      if (dt <= MAX_NGEN_JOIN_DELTA_S && dt < bestDt) {
         bestDt = dt;
         bestIdx = i;
       }
     }
     if (bestIdx >= 0) return bestIdx;
   }
-  let bestIdx = 0;
-  let bestDt = Number.POSITIVE_INFINITY;
+
+  let bestTurnIdx = -1;
+  let bestTurnDt = Number.POSITIVE_INFINITY;
+  let bestAnyIdx = 0;
+  let bestAnyDt = Number.POSITIVE_INFINITY;
   for (let i = 0; i < frames.length; i++) {
     const fr = frames[i];
     if (!fr) continue;
-    const dt = Math.abs(fr.t_mono_s - ev.t_mono_s);
-    if (dt < bestDt) {
-      bestDt = dt;
-      bestIdx = i;
+    const dt = Math.abs(sanitizeFinite(fr.t_mono_s) - queryT);
+    if (turnMatches(fr) && dt < bestTurnDt) {
+      bestTurnDt = dt;
+      bestTurnIdx = i;
+    }
+    if (dt < bestAnyDt) {
+      bestAnyDt = dt;
+      bestAnyIdx = i;
     }
   }
-  return bestIdx;
+  return bestTurnIdx >= 0 ? bestTurnIdx : bestAnyIdx;
 }
 
 export function jumpNextEvent(
@@ -329,6 +352,7 @@ export function buildSyntheticDemoSession(): FlightSession {
     {
       t_mono_s: at(5).t_mono_s,
       n_gen: at(5).n_gen,
+      turn_id: at(5).turn_id,
       kind: "steering",
       label: "STEER α=0.10",
       severity: 1,
@@ -337,6 +361,7 @@ export function buildSyntheticDemoSession(): FlightSession {
     {
       t_mono_s: at(8).t_mono_s,
       n_gen: at(8).n_gen,
+      turn_id: at(8).turn_id,
       kind: "suppression_spike",
       label: "GAP 0.36",
       severity: 2,
@@ -345,6 +370,7 @@ export function buildSyntheticDemoSession(): FlightSession {
     {
       t_mono_s: at(14).t_mono_s,
       n_gen: at(14).n_gen,
+      turn_id: at(14).turn_id,
       kind: "tool_call",
       label: "read_status",
       severity: 0,
@@ -353,6 +379,7 @@ export function buildSyntheticDemoSession(): FlightSession {
     {
       t_mono_s: at(19).t_mono_s,
       n_gen: at(19).n_gen,
+      turn_id: at(19).turn_id,
       kind: "relief_alarm",
       label: "RELIEF T2",
       severity: 2,
@@ -361,6 +388,7 @@ export function buildSyntheticDemoSession(): FlightSession {
     {
       t_mono_s: at(22).t_mono_s,
       n_gen: at(22).n_gen,
+      turn_id: at(22).turn_id,
       kind: "checkpoint",
       label: "CKPT #1",
       severity: 0,
