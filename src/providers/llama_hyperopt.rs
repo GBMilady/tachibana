@@ -918,7 +918,8 @@ impl LlamaHyperoptProvider {
             .context("building llama_hyperopt HTTP client")?;
         let stream_read_timeout = Duration::from_millis(cfg.stream_read_timeout_ms.max(1));
         let stream_max_idle = Duration::from_millis(cfg.stream_max_idle_ms.max(1));
-        let transport_read_timeout = stream_read_timeout.max(stream_max_idle);
+        let prefill_timeout = Duration::from_secs(cfg.timeout_secs.max(1));
+        let transport_read_timeout = stream_read_timeout.max(stream_max_idle).max(prefill_timeout);
         let stream_client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(cfg.timeout_secs.clamp(1, 30)))
@@ -1702,6 +1703,9 @@ impl LlamaHyperoptModel {
             let read_timeout = Duration::from_millis(self.cfg.stream_read_timeout_ms.max(1));
             let max_idle = Duration::from_millis(self.cfg.stream_max_idle_ms.max(1));
             let stall_timeout = read_timeout.min(max_idle);
+            // Honor `timeout_secs` (default 300s) for long-context prefill / response headers
+            // and first-token latency, then switch to `stall_timeout` once tokens begin flowing.
+            let prefill_timeout = Duration::from_secs(self.cfg.timeout_secs.max(1)).max(stall_timeout);
             let poll_step = stall_timeout.min(Duration::from_millis(50));
 
             let mut req_builder = self
@@ -1755,10 +1759,10 @@ impl LlamaHyperoptModel {
                                 cancelled = true;
                                 break None;
                             }
-                            if last_activity.elapsed() >= stall_timeout {
+                            if last_activity.elapsed() >= prefill_timeout {
                                 bail!(
                                     "SSE streaming request to {url_ref} timed out after {} ms waiting for response headers",
-                                    stall_timeout.as_millis()
+                                    prefill_timeout.as_millis()
                                 );
                             }
                         }
@@ -1773,6 +1777,7 @@ impl LlamaHyperoptModel {
                     }
 
                     let mut pending = Vec::<u8>::new();
+                    let saw_first_token = std::cell::Cell::new(false);
                     last_activity = Instant::now();
 
                     let mut process_line = |line: &str| -> Result<bool> {
@@ -1789,6 +1794,7 @@ impl LlamaHyperoptModel {
                         let data = data.trim();
                         if data == "[DONE]" {
                             saw_done = true;
+                            saw_first_token.set(true);
                             if let Some(cb) = on_chunk.as_deref_mut() {
                                 cb(GenerateChunk {
                                     text: String::new(),
@@ -1863,6 +1869,7 @@ impl LlamaHyperoptModel {
                         }
                         if !delta_text.is_empty() || !delta_reasoning.is_empty() {
                             chunk_tokens += 1;
+                            saw_first_token.set(true);
                         }
                         if !delta_text.is_empty() || !delta_reasoning.is_empty() || fr.is_some() {
                             if let Some(cb) = on_chunk.as_deref_mut() {
@@ -1903,10 +1910,15 @@ impl LlamaHyperoptModel {
                                     cancelled = true;
                                     break;
                                 }
-                                if last_activity.elapsed() >= stall_timeout {
+                                let active_timeout = if saw_first_token.get() {
+                                    stall_timeout
+                                } else {
+                                    prefill_timeout
+                                };
+                                if last_activity.elapsed() >= active_timeout {
                                     bail!(
                                         "SSE streaming response from {url_ref} timed out after {} ms without data",
-                                        stall_timeout.as_millis()
+                                        active_timeout.as_millis()
                                     );
                                 }
                                 continue;
@@ -3287,5 +3299,55 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "generate_cancelable took too long to honor cancel: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn streaming_generate_honors_timeout_secs_during_long_prefill_before_first_token() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server_thread = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = read_http_request(&mut stream);
+                // Simulate prefill taking longer than stream_read_timeout_ms (80ms) before headers/token.
+                thread::sleep(Duration::from_millis(240));
+                let body = concat!(
+                    "HTTP/1.1 200 OK\r\n",
+                    "Content-Type: text/event-stream\r\n",
+                    "Cache-Control: no-cache\r\n",
+                    "\r\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Prefilled!\"},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                let _ = stream.write_all(body.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let cfg = LlamaHyperoptConfig::new("long-prefill", format!("http://127.0.0.1:{}", addr.port()))
+            .with_timeout_secs(5)
+            .with_stream_read_timeout(Duration::from_millis(80))
+            .with_stream_max_idle(Duration::from_millis(120));
+        let provider = LlamaHyperoptProvider::new(cfg).unwrap();
+        let model = provider.load_hyperopt("test-model").unwrap();
+        let req = GenerateRequest {
+            messages: vec![ChatMessage {
+                role: "user".into(),
+                content: "long prompt".into(),
+            }],
+            ..Default::default()
+        };
+
+        let mut received = String::new();
+        let mut cb = |chunk: GenerateChunk| received.push_str(&chunk.text);
+        let resp = model
+            .generate(&req, Some(&mut cb))
+            .expect("prefill exceeding stream_read_timeout_ms must still succeed within timeout_secs");
+        let _ = server_thread.join();
+
+        assert_eq!(resp.text, "Prefilled!");
+        assert_eq!(received, "Prefilled!");
+        assert_eq!(resp.finish_reason, "stop");
     }
 }

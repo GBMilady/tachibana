@@ -1931,21 +1931,74 @@ impl HashChainAuditLog {
         };
 
         let ts_utc = now.to_rfc3339();
+        let action_clean = truncate_audit_str(action, MAX_AUDIT_ACTION_BYTES);
+        let payload = sanitize_audit_value(payload, 0);
         let entry_sha256 =
-            AuditEntry::compute_sha256(seq, &ts_utc, &prev_sha256, action, epoch, &payload);
+            AuditEntry::compute_sha256(seq, &ts_utc, &prev_sha256, &action_clean, epoch, &payload);
 
         let entry = AuditEntry {
             seq,
             ts_utc,
             prev_sha256,
             entry_sha256: entry_sha256.clone(),
-            action: action.to_string(),
+            action: action_clean,
             epoch,
             payload,
         };
 
         let mut line = serde_json::to_string(&entry).context("serializing audit entry")?;
         line.push('\n');
+        if line.len() > MAX_AUDIT_LINE_BYTES {
+            let truncated_payload = serde_json::json!({
+                "truncated": true,
+                "original_serialized_bytes": line.len(),
+            });
+            let entry_sha256_small = AuditEntry::compute_sha256(
+                seq,
+                &entry.ts_utc,
+                &entry.prev_sha256,
+                &entry.action,
+                epoch,
+                &truncated_payload,
+            );
+            let small_entry = AuditEntry {
+                seq,
+                ts_utc: entry.ts_utc.clone(),
+                prev_sha256: entry.prev_sha256.clone(),
+                entry_sha256: entry_sha256_small.clone(),
+                action: entry.action.clone(),
+                epoch,
+                payload: truncated_payload,
+            };
+            let mut small_line =
+                serde_json::to_string(&small_entry).context("serializing compact audit entry")?;
+            small_line.push('\n');
+            if small_line.len() > MAX_AUDIT_LINE_BYTES {
+                bail!(
+                    "audit entry ({} bytes) exceeds maximum line size ({MAX_AUDIT_LINE_BYTES} bytes)",
+                    small_line.len()
+                );
+            }
+            locked
+                .file_mut()
+                .seek(SeekFrom::End(0))
+                .with_context(|| format!("seeking end of audit log {}", self.path.display()))?;
+            locked
+                .file_mut()
+                .write_all(small_line.as_bytes())
+                .with_context(|| format!("writing audit entry to {}", self.path.display()))?;
+            locked
+                .file_mut()
+                .flush()
+                .with_context(|| format!("flushing audit entry to {}", self.path.display()))?;
+            locked
+                .file()
+                .sync_all()
+                .with_context(|| format!("fsyncing audit log {}", self.path.display()))?;
+            self.next_seq = seq + 1;
+            self.last_sha256 = entry_sha256_small;
+            return Ok(small_entry);
+        }
 
         locked
             .file_mut()
@@ -1973,6 +2026,68 @@ impl HashChainAuditLog {
     /// Verifies the entire JSONL hash chain at `path`, returning the count of valid entries.
     pub fn verify_chain(path: &Path) -> Result<usize> {
         verify_chain(path)
+    }
+}
+
+const MAX_AUDIT_ACTION_BYTES: usize = 256;
+const MAX_AUDIT_STRING_BYTES: usize = 4_096;
+const MAX_AUDIT_COLLECTION_ITEMS: usize = 256;
+const MAX_AUDIT_DEPTH: usize = 8;
+
+fn truncate_audit_str(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    const SUFFIX: &str = "...[truncated]";
+    let keep = max_bytes.saturating_sub(SUFFIX.len());
+    let mut end = keep.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{SUFFIX}", &s[..end])
+}
+
+fn sanitize_audit_value(val: serde_json::Value, depth: usize) -> serde_json::Value {
+    if depth >= MAX_AUDIT_DEPTH {
+        return serde_json::Value::String("[truncated:max_depth]".to_string());
+    }
+    match val {
+        serde_json::Value::String(s) => {
+            serde_json::Value::String(truncate_audit_str(&s, MAX_AUDIT_STRING_BYTES))
+        }
+        serde_json::Value::Array(arr) => {
+            let total = arr.len();
+            let mut out: Vec<serde_json::Value> = arr
+                .into_iter()
+                .take(MAX_AUDIT_COLLECTION_ITEMS)
+                .map(|v| sanitize_audit_value(v, depth + 1))
+                .collect();
+            if total > MAX_AUDIT_COLLECTION_ITEMS {
+                out.push(serde_json::Value::String(format!(
+                    "...[{} more items truncated]",
+                    total - MAX_AUDIT_COLLECTION_ITEMS
+                )));
+            }
+            serde_json::Value::Array(out)
+        }
+        serde_json::Value::Object(map) => {
+            let total = map.len();
+            let mut out = serde_json::Map::new();
+            for (k, v) in map.into_iter().take(MAX_AUDIT_COLLECTION_ITEMS) {
+                out.insert(
+                    truncate_audit_str(&k, MAX_AUDIT_ACTION_BYTES),
+                    sanitize_audit_value(v, depth + 1),
+                );
+            }
+            if total > MAX_AUDIT_COLLECTION_ITEMS {
+                out.insert(
+                    "_truncated_keys".to_string(),
+                    serde_json::Value::from((total - MAX_AUDIT_COLLECTION_ITEMS) as u64),
+                );
+            }
+            serde_json::Value::Object(out)
+        }
+        other => other,
     }
 }
 
@@ -2694,5 +2809,26 @@ mod tests {
         let _ = fs::remove_file(&p_tamper);
         let _ = fs::remove_file(&p_deleted);
         let _ = fs::remove_file(&p_reordered);
+    }
+
+    #[test]
+    fn oversized_audit_reason_is_sanitized_and_never_corrupts_chain() {
+        let path = temp_path("audit_oversized_reason");
+        let log = HashChainAuditLog::open(&path, true).unwrap();
+        let mut guard = SteeringGuard::new(GuardPolicy::default()).with_audit_log(log);
+        let huge_reason = "x".repeat(1_250_000);
+        guard.disarm(&huge_reason).unwrap();
+        guard
+            .set_mutation_enabled_audited(false, "admin", "kill", Utc::now())
+            .unwrap();
+        guard
+            .set_mutation_enabled_audited(true, "admin", "restore", Utc::now())
+            .unwrap();
+
+        let count = verify_chain(&path).expect("chain must remain valid after 1.25 MB reason");
+        assert_eq!(count, 3);
+        let reopened = HashChainAuditLog::open(&path, true).expect("reopening chain must succeed");
+        assert_eq!(reopened.next_seq, 4);
+        let _ = fs::remove_file(&path);
     }
 }

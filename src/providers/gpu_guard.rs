@@ -71,17 +71,19 @@ mod sys_flock {
             target_arch = "aarch64",
             target_arch = "arm",
             target_arch = "powerpc",
-            target_arch = "powerpc64"
+            target_arch = "powerpc64",
+            target_arch = "m68k"
         )
     ))]
-    pub const O_NOFOLLOW: c_int = 0x10000;
+    pub const O_NOFOLLOW: c_int = 0x8000;
     #[cfg(all(
         target_os = "linux",
         not(any(
             target_arch = "aarch64",
             target_arch = "arm",
             target_arch = "powerpc",
-            target_arch = "powerpc64"
+            target_arch = "powerpc64",
+            target_arch = "m68k"
         ))
     ))]
     pub const O_NOFOLLOW: c_int = 0x20000;

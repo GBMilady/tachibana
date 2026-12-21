@@ -508,6 +508,7 @@ pub fn trace_patch_schema() -> Value {
 }
 
 pub fn trace_patch(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
+    enforce_steer_guard(ctx)?;
     let mut l = Lab::new("trace_patch", a, &["model", "clean_text", "corrupt_text", "spec", "out_dir"])?;
     let mut sv = l.spec_value()?;
     text_into(ctx, &mut l, &mut sv, "clean_text", "clean")?;
