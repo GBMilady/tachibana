@@ -1,5 +1,10 @@
-// Pure adapters converting Observatory FlowReport traces (or calibrated idle previews)
+// Pure, scientifically honest adapters converting Observatory FlowReport traces
+// (plus optional real Tuned Lens diagnose outputs, or clearly-labeled idle previews)
 // into props for HeatTokenStream and non-output LayerDiffStrip.
+//
+// Honesty rule: never fabricate KL divergence, valence, arousal, suppression_gap,
+// concept labels, or brake units from unrelated metrics when a real trace is present.
+// Any unmeasured field stays `undefined` so the UI renders "—".
 
 import type { HeatToken } from "../components/ui/HeatTokenStream";
 import type {
@@ -7,6 +12,32 @@ import type {
   LayerProjection,
 } from "../components/ui/LayerDiffStrip";
 import type { FlowReport, LayerActivity } from "./types";
+
+export type LayerBasisState =
+  | "basis_rotated_noise"
+  | "emergent_precursor"
+  | "aligned_surface";
+
+export interface LayerBasisMetric {
+  depth_index: number;
+  layer: number | null;
+  site: string;
+  mean_kl_to_final: number;
+  max_kl_to_final: number;
+  top1_match_rate: number;
+  top5_match_rate: number;
+  state: LayerBasisState;
+}
+
+export interface BasisRotationDiagnostic {
+  layers: LayerBasisMetric[];
+  first_reliable_layer: number | null;
+  first_aligned_layer: number | null;
+  rotated_noise_fraction: number;
+  warnings: string[];
+}
+
+export const PREVIEW_SAMPLE_BADGE = "No trace yet — Preview Sample" as const;
 
 const PREVIEW_HEAT_TOKENS: readonly HeatToken[] = [
   {
@@ -99,7 +130,7 @@ const PREVIEW_LAYER_PROJECTIONS: readonly LayerProjection[] = [
   {
     depth: "L_early",
     layer_index: 2,
-    label: "Early Residual",
+    label: "Early Residual (Preview)",
     top_concepts: [
       { concept: "lexical-anchor", score: 0.64 },
       { concept: "context-frame", score: 0.41 },
@@ -113,7 +144,7 @@ const PREVIEW_LAYER_PROJECTIONS: readonly LayerProjection[] = [
   {
     depth: "L_mid",
     layer_index: 16,
-    label: "Mid Concept Basin",
+    label: "Mid Concept Basin (Preview)",
     top_concepts: [
       { concept: "routing-consensus", score: 0.72 },
       { concept: "precision-gate", score: 0.53 },
@@ -126,7 +157,7 @@ const PREVIEW_LAYER_PROJECTIONS: readonly LayerProjection[] = [
   {
     depth: "L_surface",
     layer_index: 39,
-    label: "Surface Logit Head",
+    label: "Surface Logit Head (Preview)",
     top_concepts: [
       { concept: "readout-calibration", score: 0.88 },
       { concept: "entropy-lock", score: 0.69 },
@@ -156,64 +187,100 @@ function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
 }
 
-function structuralConceptsForLayer(layer: LayerActivity, depth: "L_early" | "L_mid" | "L_surface") {
-  const concepts: Array<{ concept: string; score: number }> = [];
-  if (depth === "L_early") {
-    concepts.push({ concept: "input-projection", score: clamp01(layer.resid_norm / 3) });
-  } else if (depth === "L_mid") {
-    concepts.push({
-      concept: layer.router ? "moe-routing-basin" : "residual-mixing",
-      score: clamp01(layer.ffn_norm / Math.max(0.5, layer.resid_norm)),
-    });
-  } else {
-    concepts.push({ concept: "surface-readout", score: clamp01(1 - layer.sparsity * 0.4) });
-  }
-  concepts.push({
-    concept: layer.sparsity >= 0.6 ? "sparse-gating" : "dense-activation",
-    score: clamp01(layer.sparsity),
-  });
-  return concepts;
+function formatPredPiece(piece: string | undefined): string | undefined {
+  if (piece === undefined) return undefined;
+  return piece.replace(/\r?\n/g, "↵").replace(/\t/g, "⇥") || "∅";
 }
 
-/** Build live HeatTokenStream tokens from an active Observatory trace report, or calibrated preview tokens when idle. */
+function meanDepthEntropy(report: FlowReport, depthSlot: number): number | undefined {
+  let sum = 0;
+  let count = 0;
+  for (const st of report.steps) {
+    const h = st.depth_entropy[depthSlot];
+    if (h !== undefined && Number.isFinite(h)) {
+      sum += h;
+      count += 1;
+    }
+  }
+  return count > 0 ? Number((sum / count).toFixed(3)) : undefined;
+}
+
+function matchDiagnosticLayer(
+  diagnostic: BasisRotationDiagnostic | null | undefined,
+  depth: "L_early" | "L_mid" | "L_surface",
+  layerIndex: number,
+  depthSite: string | undefined,
+): LayerBasisMetric | null {
+  if (!diagnostic || diagnostic.layers.length === 0) return null;
+  if (depthSite) {
+    const bySite = diagnostic.layers.find((m) => m.site === depthSite);
+    if (bySite) return bySite;
+  }
+  const byLayer = diagnostic.layers.find((m) => m.layer === layerIndex);
+  if (byLayer) return byLayer;
+  if (depth === "L_surface") {
+    return diagnostic.layers[diagnostic.layers.length - 1] ?? null;
+  }
+  return null;
+}
+
+/**
+ * Build HeatTokenStream tokens from a real Observatory `trace_flow` report, or return the
+ * preview sample when idle (`report === null`).
+ *
+ * When a real report is present, ONLY measured fields are emitted:
+ * - `text`, `n_gen`
+ * - `confidence`: real top-1 probability or `exp(logprob)`
+ * - `turbulence`: normalized token entropy `H / ln(vocab_size)`
+ * Unmeasured fields (`valence`, `suppression_gap`, `top_concept`) stay `undefined` ("—").
+ */
 export function buildHeatTokensFromReport(report: FlowReport | null): readonly HeatToken[] {
   if (!report || report.steps.length === 0) {
     return PREVIEW_HEAT_TOKENS;
   }
+  const maxEntropy = Math.log(Math.max(2, report.arch.vocab_size || 2));
   return report.steps.map((st, idx) => {
-    const topProb = clamp01(st.top_logits[0]?.prob ?? 0.5);
-    const kl = Math.max(0, st.kl_from_base ?? 0);
-    const earlyProb = st.depth_lens[0]?.[0]?.prob ?? topProb;
-    const suppressionGap = clamp01(st.diverged ? Math.max(kl, Math.abs(topProb - earlyProb)) : Math.abs(topProb - earlyProb));
-    const turbulence = clamp01((st.entropy / 4) * 0.65 + Math.min(1, kl) * 0.35);
-    const rawValence = (topProb - 0.5) * 0.32 - (st.diverged ? 0.085 : 0);
-    const valence = Number(Math.max(-1, Math.min(1, rawValence)).toFixed(3));
+    const rawProb =
+      st.top_logits[0]?.prob !== undefined && Number.isFinite(st.top_logits[0].prob)
+        ? clamp01(st.top_logits[0].prob)
+        : st.logprob !== undefined && Number.isFinite(st.logprob)
+          ? clamp01(Math.exp(st.logprob))
+          : undefined;
+    const normEntropy =
+      Number.isFinite(st.entropy) && maxEntropy > 0
+        ? Number(clamp01(st.entropy / maxEntropy).toFixed(3))
+        : undefined;
     return {
       id: `step-${st.step}`,
       text: st.piece,
       n_gen: idx + 1,
       turn_id: 1,
       in_think: false,
-      valence,
-      turbulence: Number(turbulence.toFixed(3)),
-      confidence: Number(topProb.toFixed(3)),
-      suppression_gap: Number(suppressionGap.toFixed(3)),
-      top_concept: st.diverged
-        ? "steered-divergence"
-        : st.is_generated
-          ? "generated-readout"
-          : "prompt-context",
+      confidence: rawProb !== undefined ? Number(rawProb.toFixed(3)) : undefined,
+      turbulence: normEntropy,
+      valence: undefined,
+      suppression_gap: undefined,
+      top_concept: undefined,
     };
   });
 }
 
 /**
- * Build pure non-output hidden-layer divergence projections (`L_early -> L_mid -> L_surface`)
- * from an active FlowReport step, or calibrated preview projections when idle.
+ * Build non-output hidden-layer depth cards (`L_early -> L_mid -> L_surface`) from a real
+ * FlowReport step + optional real `OP.tuned_lens` (`mode: "diagnose"`) diagnostic, or return
+ * preview projections when idle.
+ *
+ * When a real report is present:
+ * - Shows real depth site names from `report.depths`, real mean entropy, top-1 prediction, and top-1 prob.
+ * - Leaves unmeasured probe fields (`valence`, `arousal`, `suppression_gap`, `top_concepts`) empty/`undefined`.
+ * - ONLY populates `kl_divergence` / `basis_rotated` / `kl_warning` when a real `BasisRotationDiagnostic`
+ *   from `OP.tuned_lens` (`mode: "diagnose"`) is supplied.
+ * - Never fabricates `brake_units` or fake divergence events from `top_neurons`.
  */
 export function buildLayerDiffFromReport(
   report: FlowReport | null,
   stepIndex: number,
+  diagnostic?: BasisRotationDiagnostic | null,
 ): {
   layers: readonly LayerProjection[];
   events: readonly LayerDivergenceEvent[];
@@ -229,59 +296,71 @@ export function buildLayerDiffFromReport(
   const st = report.steps[clampedStep];
   if (!st || st.layers.length === 0) {
     return {
-      layers: PREVIEW_LAYER_PROJECTIONS,
-      events: PREVIEW_DIVERGENCE_EVENTS,
+      layers: [],
+      events: [],
     };
   }
 
   const nLayers = st.layers.length;
+  const maxDepthSlot = Math.max(0, Math.max(report.depths.length, st.depth_entropy.length) - 1);
   const earlyIdx = 0;
   const midIdx = Math.floor((nLayers - 1) / 2);
   const surfaceIdx = nLayers - 1;
 
-  const pickEntries: Array<{ depth: "L_early" | "L_mid" | "L_surface"; layer: LayerActivity; depthSlot: number }> = [
-    { depth: "L_early", layer: st.layers[earlyIdx]!, depthSlot: 1 },
-    { depth: "L_mid", layer: st.layers[midIdx]!, depthSlot: Math.min(st.depth_entropy.length - 1, midIdx + 1) },
-    { depth: "L_surface", layer: st.layers[surfaceIdx]!, depthSlot: Math.max(0, st.depth_entropy.length - 1) },
-  ];
-
-  const surfaceEnt = st.depth_entropy[st.depth_entropy.length - 1] ?? st.entropy;
-  const layers: LayerProjection[] = pickEntries.map(({ depth, layer, depthSlot }) => {
-    const ent = st.depth_entropy[depthSlot] ?? st.entropy;
-    const delta = st.depth_deltas[depthSlot] ?? layer.ffn_delta;
-    const cosX0 = st.depth_cos_x0[depthSlot] ?? 0.5;
-    const klEstimate = Math.max(0, Math.abs(ent - surfaceEnt) + (depth === "L_early" ? 1.45 : 0));
-    const valence = Number(Math.max(-1, Math.min(1, (0.5 - layer.sparsity) * 0.4 + (depth === "L_surface" && st.diverged ? -0.09 : 0.04))).toFixed(3));
-    const arousal = Number(clamp01(layer.max_act / 4).toFixed(3));
-    const suppressionGap = Number(clamp01(delta + (st.kl_from_base ?? 0) * 0.4).toFixed(3));
-    return {
-      depth,
-      layer_index: layer.layer,
-      top_concepts: structuralConceptsForLayer(layer, depth),
-      valence,
-      arousal,
-      suppression_gap: suppressionGap,
-      basis_rotated: depth === "L_early" && (cosX0 < 0.9 || klEstimate >= 2.0),
-      kl_divergence: Number(klEstimate.toFixed(2)),
-    };
-  });
-
-  const early = layers[0]!;
-  const surface = layers[layers.length - 1]!;
-  const brakeUnits = st.layers
-    .flatMap((l) => l.top_neurons.slice(0, 1).map((nh) => `L${l.layer}.u${nh.index}`))
-    .slice(0, 2);
-  const events: LayerDivergenceEvent[] = [
+  const pickEntries: Array<{
+    depth: "L_early" | "L_mid" | "L_surface";
+    layer: LayerActivity;
+    depthSlot: number;
+  }> = [
     {
-      id: `step-div-${st.step}`,
-      n_gen: clampedStep + 1,
-      from_depth: "L_early",
-      to_depth: "L_surface",
-      gap: Number(clamp01(Math.max(surface.suppression_gap, st.kl_from_base ?? 0)).toFixed(3)),
-      delta_v: Number((surface.valence - early.valence).toFixed(3)),
-      brake_units: brakeUnits,
+      depth: "L_early",
+      layer: st.layers[earlyIdx]!,
+      depthSlot: Math.min(1, maxDepthSlot),
+    },
+    {
+      depth: "L_mid",
+      layer: st.layers[midIdx]!,
+      depthSlot: Math.min(midIdx + 1, maxDepthSlot),
+    },
+    {
+      depth: "L_surface",
+      layer: st.layers[surfaceIdx]!,
+      depthSlot: maxDepthSlot,
     },
   ];
 
-  return { layers, events };
+  const layers: LayerProjection[] = pickEntries.map(({ depth, layer, depthSlot }) => {
+    const depthSite = report.depths[depthSlot];
+    const meanEnt = meanDepthEntropy(report, depthSlot);
+    const lensTop = st.depth_lens[depthSlot]?.[0];
+    const topPred = formatPredPiece(lensTop?.piece);
+    const topProb =
+      lensTop && Number.isFinite(lensTop.prob) ? Number(clamp01(lensTop.prob).toFixed(3)) : undefined;
+
+    const diagMatch = matchDiagnosticLayer(diagnostic, depth, layer.layer, depthSite);
+    const klDivergence =
+      diagMatch && Number.isFinite(diagMatch.mean_kl_to_final)
+        ? Number(diagMatch.mean_kl_to_final.toFixed(2))
+        : undefined;
+    const isRotated = diagMatch ? diagMatch.state === "basis_rotated_noise" : undefined;
+
+    return {
+      depth,
+      layer_index: layer.layer,
+      label: depthSite ?? `resid_post.${layer.layer}`,
+      top_concepts: [],
+      valence: undefined,
+      arousal: undefined,
+      suppression_gap: undefined,
+      mean_entropy: meanEnt,
+      top_prediction: topPred,
+      top_prob: topProb,
+      kl_divergence: klDivergence,
+      basis_rotated: isRotated,
+      kl_warning: isRotated,
+      basis_state: diagMatch?.state,
+    };
+  });
+
+  return { layers, events: [] };
 }

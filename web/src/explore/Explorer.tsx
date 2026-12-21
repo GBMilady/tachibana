@@ -3,28 +3,50 @@
 // Hybrid Anatomy, Telemetry Stream). Lazy-loaded in its own Vite chunk so the core app stays lean.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isTextBox } from "../actions/focus";
+import { isControl, isTextBox } from "../actions/focus";
+import { call } from "../bus/client";
+import { errorText } from "../bus/errors";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { HeatTokenStream } from "../components/ui/HeatTokenStream";
 import { LayerDiffStrip } from "../components/ui/LayerDiffStrip";
 import { ResizableSplit } from "../components/ui/ResizableSplit";
 import { TextButton } from "../controls/TextButton";
+import { OP } from "../gen/ids";
 import { parseDeepLink, replaceDeepLink } from "../shell/router";
 import { loadPresets } from "../store/runs";
-import { useStore, webTabRunner } from "../store/store";
+import { status, useStore, webTabRunner } from "../store/store";
 import "../styles/views-explore.css";
 import "../styles/views-replay.css";
 import "../styles/views-telemetry.css";
 import {
   buildSyntheticDemoSession,
   FlightRecorderBar,
+  isSyntheticDemoSession,
   type FlightSession,
 } from "./FlightRecorderBar";
-import { HybridAnatomyPanel } from "./HybridAnatomyPanel";
-import { registerBuiltinScenes, setHybridStreamFilter } from "./registerBuiltinScenes";
-import { ensureExploreModel, explore, followExplore, patchExplore, runFlow, stopFlow, triggerCameraPreset } from "./store";
+import { HybridAnatomyPanel, type HybridArchitectureMap } from "./HybridAnatomyPanel";
+import {
+  registerBuiltinScenes,
+  setHybridAnatomyData,
+  setHybridStreamFilter,
+} from "./registerBuiltinScenes";
+import {
+  ensureExploreModel,
+  explore,
+  EXPLORE_SCOPE,
+  followExplore,
+  patchExplore,
+  runFlow,
+  stopFlow,
+  triggerCameraPreset,
+} from "./store";
 import { SurgeryDock } from "./SurgeryDock";
-import { buildHeatTokensFromReport, buildLayerDiffFromReport } from "./telemetryAdapters";
+import {
+  buildHeatTokensFromReport,
+  buildLayerDiffFromReport,
+  PREVIEW_SAMPLE_BADGE,
+  type BasisRotationDiagnostic,
+} from "./telemetryAdapters";
 import { TelemetryInspector } from "./TelemetryInspector";
 import { TimelineBar } from "./TimelineBar";
 import type { ExploreMode } from "./types";
@@ -61,14 +83,40 @@ const DECK_TABS: ReadonlyArray<{ id: ObservatoryDeckTab; label: string }> = [
   { id: "telemetry", label: "Telemetry Stream" },
 ];
 
+function isInteractiveControl(target: EventTarget | null): boolean {
+  if (isControl(target)) return true;
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target.closest(
+      'button, .ctl, select, summary, [role="button"], [role="tab"], [role="option"], [role="slider"], [role="checkbox"], [role="switch"]',
+    ) !== null
+  );
+}
+
 export default function Explorer() {
   const s = useStore(explore);
   const [deckTab, setDeckTab] = useState<ObservatoryDeckTab>("timeline");
   const deckTabRef = useRef<ObservatoryDeckTab>(deckTab);
+
+  // Flight Recorder state (starts with clearly-labeled synthetic demo; server op loads real archives)
   const [flightSession, setFlightSession] = useState<FlightSession>(() => buildSyntheticDemoSession());
+  const flightSessionRef = useRef<FlightSession>(flightSession);
+  flightSessionRef.current = flightSession;
   const [flightEpoch, setFlightEpoch] = useState<number>(0);
+  const [flightDir, setFlightDir] = useState<string>("");
+  const [flightLoading, setFlightLoading] = useState<boolean>(false);
+
+  // Real Hybrid Anatomy state fetched via OP.hybrid_anatomy for the active model
+  const [hybridAnatomy, setHybridAnatomy] = useState<HybridArchitectureMap | null>(null);
+  const [hybridIsDemo, setHybridIsDemo] = useState<boolean>(true);
+  const [hybridLoading, setHybridLoading] = useState<boolean>(false);
+  const [hybridForceDemo, setHybridForceDemo] = useState<boolean>(false);
   const [hybridLayer, setHybridLayer] = useState<number>(0);
   const [hybridStream, setHybridStream] = useState<number | null>(null);
+
+  // Real Tuned Lens basis-rotation diagnostic fetched via OP.tuned_lens (mode: "diagnose")
+  const [lensDiagnostic, setLensDiagnostic] = useState<BasisRotationDiagnostic | null>(null);
+  const [lensDiagLoading, setLensDiagLoading] = useState<boolean>(false);
 
   useEffect(() => {
     deckTabRef.current = deckTab;
@@ -97,6 +145,63 @@ export default function Explorer() {
     }
   }, []);
 
+  // Reset forced demo override and stale lens diagnostic when active model changes
+  useEffect(() => {
+    setHybridForceDemo(false);
+    setLensDiagnostic(null);
+  }, [s.model]);
+
+  // Clear stale tuned-lens diagnostic when the trace report is replaced
+  useEffect(() => {
+    setLensDiagnostic(null);
+  }, [s.report]);
+
+  // Fetch real model hybrid anatomy when Hybrid Anatomy tab or 3D Hybrid mode is open
+  useEffect(() => {
+    if (deckTab !== "hybrid" && s.mode !== "hybrid") return;
+    if (!s.model || hybridForceDemo) {
+      setHybridAnatomy(null);
+      setHybridIsDemo(true);
+      setHybridLoading(false);
+      setHybridAnatomyData(null);
+      return;
+    }
+
+    let cancelled = false;
+    setHybridLoading(true);
+    void (async () => {
+      try {
+        const res = (await call(
+          OP.hybrid_anatomy,
+          { model: s.model } as never,
+          { scope: EXPLORE_SCOPE },
+        )) as unknown as { source?: string; anatomy?: HybridArchitectureMap };
+        if (cancelled) return;
+        if (res?.anatomy && Array.isArray(res.anatomy.layers) && res.anatomy.layers.length > 0) {
+          setHybridAnatomy(res.anatomy);
+          setHybridIsDemo(res.source === "demo");
+          setHybridAnatomyData(res.anatomy);
+        } else {
+          setHybridAnatomy(null);
+          setHybridIsDemo(true);
+          setHybridAnatomyData(null);
+        }
+      } catch (e) {
+        if (cancelled) return;
+        setHybridAnatomy(null);
+        setHybridIsDemo(true);
+        setHybridAnatomyData(null);
+        status(`Hybrid anatomy: ${errorText(e)}`, "warn");
+      } finally {
+        if (!cancelled) setHybridLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [deckTab, s.mode, s.model, hybridForceDemo]);
+
   // Keep Observatory deep-link hash params synced so copied URLs restore model + 3D mode
   useEffect(() => {
     if (typeof location === "undefined") return;
@@ -110,16 +215,104 @@ export default function Explorer() {
   const hasReport = !!s.report;
 
   const heatTokens = useMemo(() => buildHeatTokensFromReport(s.report), [s.report]);
-  const layerDiff = useMemo(() => buildLayerDiffFromReport(s.report, s.step), [s.report, s.step]);
+  const layerDiff = useMemo(
+    () => buildLayerDiffFromReport(s.report, s.step, lensDiagnostic),
+    [s.report, s.step, lensDiagnostic],
+  );
+
+  const lensDiagnosticSummary = useMemo(() => {
+    if (!lensDiagnostic) return undefined;
+    const reliable =
+      lensDiagnostic.first_reliable_layer !== null
+        ? `first reliable layer: L${lensDiagnostic.first_reliable_layer}`
+        : "no aligned intermediate layer detected";
+    const rotatedPct = `${Math.round((lensDiagnostic.rotated_noise_fraction || 0) * 100)}% rotated`;
+    const firstWarn = lensDiagnostic.warnings[0];
+    return firstWarn
+      ? `Tuned Lens Diagnose · ${reliable} (${rotatedPct}) — ${firstWarn}`
+      : `Tuned Lens Diagnose · ${reliable} (${rotatedPct})`;
+  }, [lensDiagnostic]);
 
   const handleLoadDemoFlight = useCallback(() => {
     setFlightSession(buildSyntheticDemoSession());
     setFlightEpoch((n) => n + 1);
   }, []);
 
+  const handleFetchServerFlight = useCallback(async () => {
+    setFlightLoading(true);
+    try {
+      const dir = flightDir.trim();
+      const args = dir ? { action: "load", dir } : { action: "demo" };
+      const res = (await call(
+        OP.flight_recorder,
+        args as never,
+        { scope: EXPLORE_SCOPE },
+      )) as unknown as { action?: string; session?: FlightSession };
+      if (res?.session && Array.isArray(res.session.frames)) {
+        const sess =
+          res.action === "demo"
+            ? {
+                ...res.session,
+                manifest: {
+                  ...res.session.manifest,
+                  metadata: { ...res.session.manifest.metadata, synthetic: "true" },
+                },
+              }
+            : res.session;
+        setFlightSession(sess);
+        setFlightEpoch((n) => n + 1);
+        status(`Flight recorder loaded: ${sess.manifest.session_id} (${sess.frames.length} frames)`);
+      } else {
+        setFlightSession(buildSyntheticDemoSession());
+        setFlightEpoch((n) => n + 1);
+      }
+    } catch (e) {
+      status(`Flight recorder: ${errorText(e)}`, "error");
+    } finally {
+      setFlightLoading(false);
+    }
+  }, [flightDir]);
+
+  const handleRunTunedLensDiagnose = useCallback(async () => {
+    const cur = explore.get();
+    const model = cur.report?.model_id || cur.model || ensureExploreModel();
+    const text = cur.prompt.trim() || cur.report?.base_text?.trim() || "";
+    if (!model) {
+      status("Tuned Lens Diagnose: pick a model first", "warn");
+      return;
+    }
+    if (!text) {
+      status("Tuned Lens Diagnose: enter a prompt first", "warn");
+      return;
+    }
+    setLensDiagLoading(true);
+    try {
+      const res = (await call(
+        OP.tuned_lens,
+        { model, mode: "diagnose", text, quant: cur.quant } as never,
+        { scope: EXPLORE_SCOPE },
+      )) as unknown as { diagnostic?: BasisRotationDiagnostic };
+      if (res?.diagnostic && Array.isArray(res.diagnostic.layers)) {
+        setLensDiagnostic(res.diagnostic);
+        status(`Tuned Lens Diagnose complete (${res.diagnostic.layers.length} depths)`);
+      }
+    } catch (e) {
+      status(`Tuned Lens Diagnose: ${errorText(e)}`, "error");
+    } finally {
+      setLensDiagLoading(false);
+    }
+  }, []);
+
   const handleFlightSeek = useCallback((frameIdx: number) => {
     const rep = explore.get().report;
-    if (rep && rep.steps.length > 0) {
+    const sess = flightSessionRef.current;
+    // Never let a synthetic demo or mismatched model session hijack a real trace's step.
+    if (
+      rep &&
+      rep.steps.length > 0 &&
+      !isSyntheticDemoSession(sess) &&
+      sess.manifest.model_id === rep.model_id
+    ) {
       patchExplore({
         step: Math.max(0, Math.min(frameIdx, rep.steps.length - 1)),
         playing: false,
@@ -128,11 +321,23 @@ export default function Explorer() {
   }, []);
 
   const handleSelectHybridLayer = useCallback((layer: number) => {
-    setHybridLayer(layer);
-    patchExplore({
-      depthIndex: layer + 1,
-      selected: { kind: "layer", layer, depthIndex: layer + 1 },
-    });
+    const cleanLayer = Math.max(0, layer);
+    setHybridLayer(cleanLayer);
+    const rep = explore.get().report;
+    if (rep && rep.depths.length > 0) {
+      const maxDepthIdx = rep.depths.length - 1;
+      const clampedDepth = Math.max(0, Math.min(cleanLayer + 1, maxDepthIdx));
+      const clampedLayer = Math.min(cleanLayer, Math.max(0, rep.arch.n_layers - 1));
+      patchExplore({
+        depthIndex: clampedDepth,
+        selected: { kind: "layer", layer: clampedLayer, depthIndex: clampedDepth },
+      });
+    } else {
+      patchExplore({
+        depthIndex: cleanLayer + 1,
+        selected: { kind: "layer", layer: cleanLayer, depthIndex: cleanLayer + 1 },
+      });
+    }
   }, []);
 
   const handleSelectHybridStream = useCallback((stream: number | null) => {
@@ -154,7 +359,7 @@ export default function Explorer() {
     };
   }, [s.running, s.editsDirty, hasReport]);
 
-  // Observatory keyboard shortcuts (ignored while typing inside an input/textarea)
+  // Observatory keyboard shortcuts (ignored while typing inside an input/textarea or activating a control)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isTextBox(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -168,6 +373,7 @@ export default function Explorer() {
       }
       if (e.key === " ") {
         if (deckTabRef.current === "flight") return;
+        if (isInteractiveControl(e.target)) return;
         const total = cur.report?.steps.length ?? cur.liveFrames.length;
         if (total >= 1) {
           e.preventDefault();
@@ -249,6 +455,7 @@ export default function Explorer() {
   }, []);
 
   const activeHybridLayer = s.depthIndex >= 1 ? s.depthIndex - 1 : hybridLayer;
+  const previewBadge = hasReport ? undefined : PREVIEW_SAMPLE_BADGE;
 
   return (
     <ResizableSplit
@@ -289,13 +496,58 @@ export default function Explorer() {
               </div>
               <div className="x3d-deck-actions">
                 {deckTab === "flight" ? (
-                  <TextButton className="small" onPress={handleLoadDemoFlight}>
-                    Load Demo / Refresh
-                  </TextButton>
+                  <>
+                    <input
+                      type="text"
+                      className="x3d-num-input x3d-unit-input"
+                      aria-label="Flight recorder archive directory"
+                      placeholder="Archive dir…"
+                      value={flightDir}
+                      onChange={(e) => setFlightDir(e.target.value)}
+                    />
+                    <TextButton
+                      className="small"
+                      disabled={flightLoading}
+                      onPress={() => void handleFetchServerFlight()}
+                    >
+                      {flightLoading ? "Fetching…" : "Fetch from Server"}
+                    </TextButton>
+                    <TextButton className="small" onPress={handleLoadDemoFlight}>
+                      Load Demo
+                    </TextButton>
+                  </>
                 ) : null}
-                {deckTab === "hybrid" && s.mode !== "hybrid" ? (
-                  <TextButton className="small" onPress={() => patchExplore({ mode: "hybrid" })}>
-                    Open 3D Hybrid
+                {deckTab === "hybrid" ? (
+                  <>
+                    {s.model && hybridIsDemo ? (
+                      <TextButton
+                        className="small"
+                        onPress={() => setHybridForceDemo(false)}
+                      >
+                        Load Model Anatomy
+                      </TextButton>
+                    ) : (
+                      <TextButton
+                        className="small"
+                        onPress={() => setHybridForceDemo(true)}
+                      >
+                        Load 40L Demo
+                      </TextButton>
+                    )}
+                    {s.mode !== "hybrid" ? (
+                      <TextButton className="small" onPress={() => patchExplore({ mode: "hybrid" })}>
+                        Open 3D Hybrid
+                      </TextButton>
+                    ) : null}
+                  </>
+                ) : null}
+                {deckTab === "telemetry" ? (
+                  <TextButton
+                    className="small"
+                    disabled={lensDiagLoading || !(s.report?.model_id || s.model)}
+                    onPress={() => void handleRunTunedLensDiagnose()}
+                  >
+                    {lensDiagLoading ? "Diagnosing…" : "Run Tuned Lens Diagnose"}
                   </TextButton>
                 ) : null}
               </div>
@@ -321,6 +573,7 @@ export default function Explorer() {
                 <FlightRecorderBar
                   key={flightEpoch}
                   session={flightSession}
+                  isDemo={isSyntheticDemoSession(flightSession)}
                   onSeek={handleFlightSeek}
                   onLoadDemo={handleLoadDemoFlight}
                 />
@@ -335,6 +588,9 @@ export default function Explorer() {
                 className="x3d-deck-panel x3d-deck-hybrid"
               >
                 <HybridAnatomyPanel
+                  anatomy={hybridAnatomy ?? undefined}
+                  isDemo={hybridIsDemo}
+                  loading={hybridLoading}
                   selectedLayer={activeHybridLayer}
                   onSelectLayer={handleSelectHybridLayer}
                   activeStream={hybridStream}
@@ -353,18 +609,22 @@ export default function Explorer() {
                 <div className="x3d-telemetry-grid">
                   <HeatTokenStream
                     tokens={heatTokens}
+                    mode={hasReport ? "confidence" : "valence"}
                     selectedIndex={s.report ? s.step : undefined}
                     onSelectToken={(_, idx) => {
                       if (s.report && idx < s.report.steps.length) {
                         patchExplore({ step: idx, playing: false });
                       }
                     }}
-                    title={s.report ? `Live Token Heat Stream · ${s.report.model_id}` : "Token Heat Stream (Preview)"}
+                    title={s.report ? `Live Token Heat Stream · ${s.report.model_id}` : "Token Heat Stream"}
+                    previewBadge={previewBadge}
                   />
                   <LayerDiffStrip
                     layers={layerDiff.layers}
                     events={layerDiff.events}
-                    title={s.report ? `Non-Output Layer Diff · Step ${s.step + 1}` : "Non-Output Layer Diff (Preview)"}
+                    title={s.report ? `Non-Output Layer Diff · Step ${s.step + 1}` : "Non-Output Layer Diff"}
+                    previewBadge={previewBadge}
+                    diagnosticSummary={lensDiagnosticSummary}
                   />
                 </div>
               </div>

@@ -16,6 +16,10 @@ export type { HybridArchitectureMap, HybridLayerAnatomy, HybridMixerKind };
 export interface HybridAnatomyPanelProps {
   /** Hybrid architecture descriptor (defaults to the 40-layer GDN+QSA+PLE+HC4+MoE reference map). */
   anatomy?: HybridArchitectureMap;
+  /** Whether the displayed anatomy is the built-in 40L synthetic reference demo. */
+  isDemo?: boolean;
+  /** Whether a real model anatomy lookup (`OP.hybrid_anatomy`) is currently in progress. */
+  loading?: boolean;
   /** Controlled selected layer index. */
   selectedLayer?: number;
   /** Callback invoked when the user clicks a layer in the band ribbon. */
@@ -84,12 +88,15 @@ export function validHybridSitesForLayer(layer: HybridLayerAnatomy, streamFilter
 
 export function HybridAnatomyPanel({
   anatomy,
+  isDemo,
+  loading = false,
   selectedLayer,
   onSelectLayer,
   activeStream,
   onSelectStream,
   onSelectSite,
 }: HybridAnatomyPanelProps) {
+  const showDemoBadge = isDemo ?? anatomy === undefined;
   const map = useMemo(() => anatomy ?? buildDemoHybrid40L(), [anatomy]);
   const [internalLayer, setInternalLayer] = useState<number>(0);
   const [internalStream, setInternalStream] = useState<number | null>(null);
@@ -142,6 +149,24 @@ export function HybridAnatomyPanel({
         <section className="x3d-group" aria-label="Architecture summary">
           <Ruled name="Architecture Summary" meta={map.model_name} />
           <div className="x3d-pad">
+            {showDemoBadge || loading ? (
+              <div className="x3d-row x3d-row-wrap">
+                {showDemoBadge ? (
+                  <span
+                    className="x3d-pill busy mono"
+                    data-testid="hybrid-demo-badge"
+                    title="Displaying the built-in 40-layer synthetic reference blueprint, not live model weights"
+                  >
+                    DEMO — 40L Hybrid Reference
+                  </span>
+                ) : null}
+                {loading ? (
+                  <span className="x3d-pill mono muted" data-testid="hybrid-loading-badge">
+                    Loading model anatomy…
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
             <div className="x3d-row x3d-row-wrap" role="list" aria-label="Hybrid anatomy badges">
               <span className="x3d-pill mono" role="listitem" data-badge="gdn-ssm">
                 GDN/SSM: {map.n_recurrent}

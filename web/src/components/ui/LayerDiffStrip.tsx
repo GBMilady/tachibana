@@ -13,12 +13,16 @@ export interface LayerProjection {
   layer_index?: number;
   label?: string;
   top_concepts: readonly (string | ConceptProjection)[];
-  valence: number;
-  arousal: number;
-  suppression_gap: number;
+  valence?: number;
+  arousal?: number;
+  suppression_gap?: number;
+  mean_entropy?: number;
+  top_prediction?: string;
+  top_prob?: number;
   kl_warning?: boolean;
   kl_divergence?: number;
   basis_rotated?: boolean;
+  basis_state?: "basis_rotated_noise" | "emergent_precursor" | "aligned_surface";
 }
 
 export interface LayerDivergenceEvent {
@@ -26,8 +30,8 @@ export interface LayerDivergenceEvent {
   n_gen?: number;
   from_depth?: LayerDepth;
   to_depth?: LayerDepth;
-  gap: number;
-  delta_v: number;
+  gap?: number;
+  delta_v?: number;
   brake_units?: readonly string[];
   silent_units?: readonly string[];
   label?: string;
@@ -38,6 +42,8 @@ export interface LayerDiffStripProps {
   events?: readonly LayerDivergenceEvent[];
   klThreshold?: number;
   title?: string;
+  previewBadge?: string;
+  diagnosticSummary?: string;
   className?: string;
   emptyLabel?: string;
 }
@@ -54,29 +60,36 @@ const DEPTH_SUBTITLE: Record<LayerDepth, string> = {
   L_surface: "Surface Logit Head",
 };
 
-function valenceClass(value: number): HeatClass {
-  if (!Number.isFinite(value) || Math.abs(value) < VALENCE_THRESHOLDS.low) return "heat-neutral";
+function valenceClass(value: number | undefined): HeatClass {
+  if (value === undefined || !Number.isFinite(value) || Math.abs(value) < VALENCE_THRESHOLDS.low) {
+    return "heat-neutral";
+  }
   const abs = Math.abs(value);
   const tier = abs >= VALENCE_THRESHOLDS.high ? 3 : abs >= VALENCE_THRESHOLDS.mid ? 2 : 1;
   return value > 0 ? (`heat-pos-${tier}` as HeatClass) : (`heat-neg-${tier}` as HeatClass);
 }
 
-function gapClass(gap: number): HeatClass {
-  if (!Number.isFinite(gap) || gap < 0.15) return "heat-neutral";
+function gapClass(gap: number | undefined): HeatClass {
+  if (gap === undefined || !Number.isFinite(gap) || gap < 0.15) return "heat-neutral";
   if (gap >= 0.55) return "heat-neg-3";
   if (gap >= 0.35) return "heat-neg-2";
   return "heat-neg-1";
 }
 
-function formatSigned(value: number): string {
-  if (!Number.isFinite(value)) return "—";
+function formatSigned(value: number | undefined): string {
+  if (value === undefined || !Number.isFinite(value)) return "—";
   const sign = value > 0 ? "+" : "";
   return `${sign}${value.toFixed(3)}`;
 }
 
-function formatScalar(value: number): string {
-  if (!Number.isFinite(value)) return "—";
+function formatScalar(value: number | undefined): string {
+  if (value === undefined || !Number.isFinite(value)) return "—";
   return value.toFixed(3);
+}
+
+function formatPercent(value: number | undefined): string {
+  if (value === undefined || !Number.isFinite(value)) return "—";
+  return `${(value * 100).toFixed(1)}%`;
 }
 
 function normalizeConcept(entry: string | ConceptProjection): ConceptProjection {
@@ -88,7 +101,12 @@ function normalizeConcept(entry: string | ConceptProjection): ConceptProjection 
 
 function isBasisRotatedWarning(layer: LayerProjection, klThreshold: number): boolean {
   if (layer.kl_warning === true || layer.basis_rotated === true) return true;
-  if (layer.kl_divergence !== undefined && Number.isFinite(layer.kl_divergence) && layer.kl_divergence >= klThreshold) {
+  if (layer.basis_state === "basis_rotated_noise") return true;
+  if (
+    layer.kl_divergence !== undefined &&
+    Number.isFinite(layer.kl_divergence) &&
+    layer.kl_divergence >= klThreshold
+  ) {
     return true;
   }
   return false;
@@ -96,13 +114,15 @@ function isBasisRotatedWarning(layer: LayerProjection, klThreshold: number): boo
 
 /**
  * Pure non-output multi-depth hidden-layer divergence strip (L_early -> L_mid -> L_surface).
- * Strictly renders geometric layer projections and divergence telemetry with zero spoken-token echoing.
+ * Strictly renders geometric layer projections and real diagnostic telemetry with zero spoken-token echoing.
  */
 export function LayerDiffStrip({
   layers,
   events = [],
   klThreshold = 2.0,
   title = "Non-Output Layer Diff",
+  previewBadge,
+  diagnosticSummary,
   className,
   emptyLabel = "No layer projections captured yet.",
 }: LayerDiffStripProps) {
@@ -117,11 +137,22 @@ export function LayerDiffStrip({
           <span className="lds-pipeline" aria-label="Layer progression">
             {"L_early → L_mid → L_surface"}
           </span>
+          {previewBadge ? (
+            <span className="lds-kl-badge" data-testid="lds-preview-badge">
+              {previewBadge}
+            </span>
+          ) : null}
         </div>
         <span className="lds-non-output-pill" title="Strictly hidden-state projections; no spoken tokens echoed">
           NON-OUTPUT PROJECTION
         </span>
       </header>
+
+      {diagnosticSummary ? (
+        <div className="lds-kl-note" data-testid="lds-diagnostic-summary">
+          {diagnosticSummary}
+        </div>
+      ) : null}
 
       {ordered.length === 0 ? (
         <div className="lds-empty">{emptyLabel}</div>
@@ -129,6 +160,11 @@ export function LayerDiffStrip({
         <div className="lds-strip" role="list" aria-label="Hidden layer depth projections">
           {ordered.map((layer, index) => {
             const hasKlWarn = isBasisRotatedWarning(layer, klThreshold);
+            const hasTraceLens =
+              layer.mean_entropy !== undefined ||
+              layer.top_prediction !== undefined ||
+              layer.top_prob !== undefined ||
+              (layer.kl_divergence !== undefined && !hasKlWarn);
             const vClass = valenceClass(layer.valence);
             const gClass = gapClass(layer.suppression_gap);
             const cardClass = [
@@ -165,6 +201,29 @@ export function LayerDiffStrip({
                       <span className="lds-kl-note">
                         Raw residual basis is unaligned with surface vocabulary — do not read as inner speech.
                       </span>
+                    </div>
+                  )}
+
+                  {hasTraceLens && (
+                    <div className="lds-metrics" data-testid={`lds-trace-metrics-${layer.depth}`}>
+                      <div className="lds-metric">
+                        <span className="lds-metric-k">MEAN H</span>
+                        <span className="lds-metric-v">{formatScalar(layer.mean_entropy)}</span>
+                      </div>
+                      <div className="lds-metric">
+                        <span className="lds-metric-k">TOP PRED</span>
+                        <span className="lds-metric-v">{layer.top_prediction ?? "—"}</span>
+                      </div>
+                      <div className="lds-metric">
+                        <span className="lds-metric-k">
+                          {layer.kl_divergence !== undefined && !hasKlWarn ? "KL" : "TOP-1 P"}
+                        </span>
+                        <span className="lds-metric-v">
+                          {layer.kl_divergence !== undefined && !hasKlWarn
+                            ? layer.kl_divergence.toFixed(2)
+                            : formatPercent(layer.top_prob)}
+                        </span>
+                      </div>
                     </div>
                   )}
 

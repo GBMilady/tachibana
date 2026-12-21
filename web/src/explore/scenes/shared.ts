@@ -42,6 +42,15 @@ export interface ChaseTrack {
   waypoints: ChaseWaypoint[];
 }
 
+export interface SceneFrameState {
+  elapsedSec: number;
+  step?: number;
+  depthIndex?: number;
+  activeLayer?: number;
+  activeStream?: number | null;
+  streamEnergy?: number[];
+}
+
 export interface BuiltScene {
   root: THREE.Group;
   /** Optional scene-local 3D labels group whose `.visible` toggles live without geometry rebuild. */
@@ -53,6 +62,8 @@ export interface BuiltScene {
   defaultCamera: { pos: THREE.Vector3; target: THREE.Vector3 };
   /** Smooth 3rd-person cinematic traversal spline & comet head (updated at 60fps in RAF). */
   chaseTrack?: ChaseTrack;
+  /** Optional per-frame / per-step imperative update hook (avoids full geometry teardown on step ticks). */
+  update?: (frame: SceneFrameState) => void;
   dispose: () => void;
 }
 
@@ -93,6 +104,9 @@ export function disposeGroup(group: THREE.Object3D): void {
       }
     } else if (mat) {
       disposeMaterial(mat);
+    }
+    if (obj instanceof THREE.InstancedMesh) {
+      obj.dispose();
     }
   });
 }

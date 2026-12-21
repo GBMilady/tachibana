@@ -21,6 +21,7 @@ import { useStore } from "../store/store";
 import { buildObservatoryLabels, disposeLabelsGroup } from "./labels3d";
 import { readPalette, watchTheme } from "./palette";
 import type { ScenePalette } from "./palette";
+import { getHybridStreamFilter, useHybridAnatomyVersion } from "./registerBuiltinScenes";
 import { useCustomObservatoryScenes } from "./sceneRegistry";
 import { buildObservatoryScene, cameraForPreset } from "./scenes";
 import type { BuiltScene, PickMeta } from "./scenes";
@@ -117,6 +118,7 @@ function findCometCallout(group: THREE.Group): THREE.Sprite | null {
 export function Viewport3D() {
   const s = useStore(explore);
   const customScenes = useCustomObservatoryScenes();
+  const hybridAnatomyVersion = useHybridAnatomyVersion();
   const allModes = [...MODES, ...customScenes.map((cs) => ({ id: cs.id as ExploreMode, key: cs.key, label: cs.label }))];
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -157,6 +159,7 @@ export function Viewport3D() {
     /** Smooth 60fps front-to-back traversal cursor (synced with store.traverseT). */
     liveT: number;
     lastSyncAt: number;
+    lastElapsed: number;
   } | null>(null);
 
   // Keep liveT aligned whenever user scrubs the traversal slider or changes step
@@ -269,6 +272,7 @@ export function Viewport3D() {
       lastMode: null as ExploreMode | null,
       liveT: explore.get().traverseT,
       lastSyncAt: 0,
+      lastElapsed: 0,
     };
     threeRef.current = state;
 
@@ -515,12 +519,22 @@ export function Viewport3D() {
       timer.update();
       const dt = Math.min(0.05, timer.getDelta());
       const elapsed = timer.getElapsed();
+      state.lastElapsed = elapsed;
       const cur = explore.get();
       const built = state.built;
 
       if (built) {
         for (const m of built.animatedMaterials) {
           if (m.uniforms.uTime) m.uniforms.uTime.value = elapsed;
+        }
+        if (built.update) {
+          built.update({
+            elapsedSec: elapsed,
+            step: cur.step,
+            depthIndex: cur.depthIndex,
+            activeLayer: cur.depthIndex >= 1 ? cur.depthIndex - 1 : -1,
+            activeStream: getHybridStreamFilter(),
+          });
         }
 
         // Advance smooth front-to-back neuron/layer glide when playing in "glide" style
@@ -642,6 +656,7 @@ export function Viewport3D() {
   // In lattice/cathedral, toggling Labels flips `labelsGroup.visible` live without geometry rebuild;
   // other modes still read `showLabels` during their scene build.
   const sceneBuildShowLabels = s.mode === "lattice" || s.mode === "cathedral" ? true : s.showLabels;
+  const hybridAnatomyRev = s.mode === "hybrid" ? hybridAnatomyVersion : 0;
 
   useEffect(() => {
     const st = threeRef.current;
@@ -657,13 +672,15 @@ export function Viewport3D() {
       st.labelsGroup = null;
       st.cometCalloutSprite = null;
     }
-    const liveShowLabels = explore.get().showLabels;
+    const curState = explore.get();
+    const liveShowLabels = curState.showLabels;
+    const stepNow = curState.step;
     const next = buildObservatoryScene({
       mode: s.mode,
       report: primaryReport,
       compareReport: cmpBReport,
       liveFrames: s.liveFrames,
-      step: s.step,
+      step: stepNow,
       depthIndex: s.depthIndex,
       interventions: s.interventions,
       showGhost: s.showGhost,
@@ -682,7 +699,7 @@ export function Viewport3D() {
     if (next.labelsGroup) next.labelsGroup.visible = liveShowLabels;
     st.scene.add(next.root);
 
-    const obsLabels = buildObservatoryLabels(primaryReport, s.step, s.mode, st.palette, {
+    const obsLabels = buildObservatoryLabels(primaryReport, stepNow, s.mode, st.palette, {
       depthIndex: s.depthIndex,
       anisotropy: st.renderer.capabilities.getMaxAnisotropy(),
       compareReport: cmpBReport,
@@ -694,7 +711,7 @@ export function Viewport3D() {
 
     if (st.lastMode !== s.mode) {
       st.lastMode = s.mode;
-      if (!explore.get().followCam) {
+      if (!curState.followCam) {
         startCameraFlight(st, next.defaultCamera.pos, next.defaultCamera.target);
       }
     }
@@ -703,7 +720,6 @@ export function Viewport3D() {
     primaryReport,
     cmpBReport,
     s.liveFrames,
-    s.step,
     s.depthIndex,
     s.interventions,
     s.showGhost,
@@ -715,7 +731,40 @@ export function Viewport3D() {
     s.externalCloud,
     s.neighbors,
     s.neighborOrigin,
+    hybridAnatomyRev,
   ]);
+
+  // 2b. Per-step highlight update without tearing down or rebuilding Three.js scene geometries/meshes
+  useEffect(() => {
+    const st = threeRef.current;
+    if (!st || !st.built) return;
+    if (st.built.update) {
+      st.built.update({
+        elapsedSec: st.lastElapsed,
+        step: s.step,
+        depthIndex: s.depthIndex,
+        activeLayer: s.depthIndex >= 1 ? s.depthIndex - 1 : -1,
+        activeStream: getHybridStreamFilter(),
+      });
+    }
+    if (primaryReport && (s.mode === "lattice" || s.mode === "cathedral")) {
+      if (st.labelsGroup) {
+        st.scene.remove(st.labelsGroup);
+        disposeLabelsGroup(st.labelsGroup);
+        st.labelsGroup = null;
+        st.cometCalloutSprite = null;
+      }
+      const obsLabels = buildObservatoryLabels(primaryReport, s.step, s.mode, st.palette, {
+        depthIndex: s.depthIndex,
+        anisotropy: st.renderer.capabilities.getMaxAnisotropy(),
+        compareReport: cmpBReport,
+      });
+      obsLabels.visible = explore.get().showLabels;
+      st.labelsGroup = obsLabels;
+      st.cometCalloutSprite = findCometCallout(obsLabels);
+      st.scene.add(obsLabels);
+    }
+  }, [s.step, s.depthIndex, s.mode, primaryReport, cmpBReport]);
 
   // 3. Respond to explicit camera preset triggers & Axis Gizmo clicks with smooth 360ms flight
   useEffect(() => {

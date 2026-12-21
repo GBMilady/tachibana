@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 
 export type HeatMode = "valence" | "turbulence" | "confidence";
@@ -32,6 +32,7 @@ export interface HeatTokenStreamProps {
   onSelectToken?: (token: HeatToken, index: number) => void;
   selectedIndex?: number;
   title?: string;
+  previewBadge?: string;
   className?: string;
   emptyLabel?: string;
 }
@@ -123,6 +124,110 @@ function formatMetric(value: number | undefined): string {
   return value.toFixed(3);
 }
 
+interface HeatTokenSpanProps {
+  tok: HeatToken;
+  index: number;
+  heatClass: HeatClass;
+  isSelected: boolean;
+  showDivider: boolean;
+  onHoverIndex: (index: number) => void;
+  onSelectIndex: (index: number) => void;
+}
+
+const HeatTokenSpan = memo(function HeatTokenSpan({
+  tok,
+  index,
+  heatClass,
+  isSelected,
+  showDivider,
+  onHoverIndex,
+  onSelectIndex,
+}: HeatTokenSpanProps) {
+  const tokenClass = [
+    "hts-tok",
+    heatClass,
+    tok.in_think ? "hts-tok-think" : "",
+    isSelected ? "is-selected" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      onSelectIndex(index);
+    }
+  };
+
+  return (
+    <span className="hts-slot">
+      {showDivider && (
+        <span
+          className="hts-turn-divider"
+          role="separator"
+          aria-label={tok.turn_id !== undefined ? `New turn ${String(tok.turn_id)}` : "New turn"}
+        >
+          {"──── NEW TURN ────"}
+        </span>
+      )}
+      <span
+        role="button"
+        tabIndex={0}
+        className={tokenClass}
+        data-token-index={index}
+        data-n-gen={tok.n_gen}
+        data-heat={heatClass}
+        aria-pressed={isSelected}
+        onMouseEnter={() => onHoverIndex(index)}
+        onFocus={() => onHoverIndex(index)}
+        onClick={() => onSelectIndex(index)}
+        onKeyDown={handleKeyDown}
+      >
+        {tok.text}
+      </span>
+    </span>
+  );
+});
+
+interface HeatTokenListProps {
+  tokens: readonly HeatToken[];
+  activeMode: HeatMode;
+  selectedIndex: number | null;
+  emptyLabel: string;
+  onHoverIndex: (index: number) => void;
+  onSelectIndex: (index: number) => void;
+}
+
+/** Memoized token stream list: hover changes in the parent inspector never re-render token spans. */
+const HeatTokenList = memo(function HeatTokenList({
+  tokens,
+  activeMode,
+  selectedIndex,
+  emptyLabel,
+  onHoverIndex,
+  onSelectIndex,
+}: HeatTokenListProps) {
+  if (tokens.length === 0) {
+    return <span className="hts-empty">{emptyLabel}</span>;
+  }
+  return (
+    <>
+      {tokens.map((tok, index) => (
+        <HeatTokenSpan
+          key={`${String(tok.id)}-${index}`}
+          tok={tok}
+          index={index}
+          heatClass={classifyHeat(tok, activeMode)}
+          isSelected={selectedIndex === index}
+          showDivider={isTurnBoundary(tokens, index)}
+          onHoverIndex={onHoverIndex}
+          onSelectIndex={onSelectIndex}
+        />
+      ))}
+    </>
+  );
+});
+
 export function HeatTokenStream({
   tokens,
   mode,
@@ -130,6 +235,7 @@ export function HeatTokenStream({
   onSelectToken,
   selectedIndex,
   title = "Live Token Heat Stream",
+  previewBadge,
   className,
   emptyLabel = "No generated tokens yet.",
 }: HeatTokenStreamProps) {
@@ -145,6 +251,13 @@ export function HeatTokenStream({
     }
   }
 
+  const tokensRef = useRef(tokens);
+  tokensRef.current = tokens;
+  const onSelectRef = useRef(onSelectToken);
+  onSelectRef.current = onSelectToken;
+  const controlledSelectRef = useRef(selectedIndex !== undefined);
+  controlledSelectRef.current = selectedIndex !== undefined;
+
   const effectiveSelected = selectedIndex !== undefined ? selectedIndex : internalSelected;
   const inspectedIndex = hoveredIndex !== null ? hoveredIndex : effectiveSelected;
   const inspectedToken =
@@ -157,19 +270,22 @@ export function HeatTokenStream({
     onModeChange?.(next);
   };
 
-  const handleSelect = (tok: HeatToken, index: number) => {
-    if (selectedIndex === undefined) {
+  const handleHoverIndex = useCallback((index: number) => {
+    setHoveredIndex(index);
+  }, []);
+
+  const handleSelectIndex = useCallback((index: number) => {
+    const tok = tokensRef.current[index];
+    if (!tok) return;
+    if (!controlledSelectRef.current) {
       setInternalSelected(index);
     }
-    onSelectToken?.(tok, index);
-  };
+    onSelectRef.current?.(tok, index);
+  }, []);
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLSpanElement>, tok: HeatToken, index: number) => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      handleSelect(tok, index);
-    }
-  };
+  const handleFlowLeave = useCallback(() => {
+    setHoveredIndex(null);
+  }, []);
 
   const rootClass = className ? `hts-root ${className}` : "hts-root";
 
@@ -179,6 +295,11 @@ export function HeatTokenStream({
         <div className="hts-title-group">
           <span className="hts-title">{title}</span>
           <span className="hts-count">{tokens.length} tok</span>
+          {previewBadge ? (
+            <span className="hts-insp-tag" data-testid="hts-preview-badge">
+              {previewBadge}
+            </span>
+          ) : null}
         </div>
 
         <div className="hts-controls">
@@ -212,54 +333,16 @@ export function HeatTokenStream({
         className="hts-flow"
         role="region"
         aria-label="Heat-shaded token stream"
-        onMouseLeave={() => setHoveredIndex(null)}
+        onMouseLeave={handleFlowLeave}
       >
-        {tokens.length === 0 ? (
-          <span className="hts-empty">{emptyLabel}</span>
-        ) : (
-          tokens.map((tok, index) => {
-            const heatClass = classifyHeat(tok, activeMode);
-            const isSelected = effectiveSelected === index;
-            const showDivider = isTurnBoundary(tokens, index);
-            const tokenClass = [
-              "hts-tok",
-              heatClass,
-              tok.in_think ? "hts-tok-think" : "",
-              isSelected ? "is-selected" : "",
-            ]
-              .filter(Boolean)
-              .join(" ");
-
-            return (
-              <span key={`${String(tok.id)}-${index}`} className="hts-slot">
-                {showDivider && (
-                  <span
-                    className="hts-turn-divider"
-                    role="separator"
-                    aria-label={tok.turn_id !== undefined ? `New turn ${String(tok.turn_id)}` : "New turn"}
-                  >
-                    {"──── NEW TURN ────"}
-                  </span>
-                )}
-                <span
-                  role="button"
-                  tabIndex={0}
-                  className={tokenClass}
-                  data-token-index={index}
-                  data-n-gen={tok.n_gen}
-                  data-heat={heatClass}
-                  aria-pressed={isSelected}
-                  onMouseEnter={() => setHoveredIndex(index)}
-                  onFocus={() => setHoveredIndex(index)}
-                  onClick={() => handleSelect(tok, index)}
-                  onKeyDown={(e) => handleKeyDown(e, tok, index)}
-                >
-                  {tok.text}
-                </span>
-              </span>
-            );
-          })
-        )}
+        <HeatTokenList
+          tokens={tokens}
+          activeMode={activeMode}
+          selectedIndex={effectiveSelected}
+          emptyLabel={emptyLabel}
+          onHoverIndex={handleHoverIndex}
+          onSelectIndex={handleSelectIndex}
+        />
       </div>
 
       <footer className="hts-inspector" aria-live="polite" aria-label="Token telemetry inspector">
@@ -290,14 +373,14 @@ export function HeatTokenStream({
               </span>
             </div>
 
-            <div className="hts-insp-metric">
+            <div className="hts-insp-metric" title="Normalized token entropy (H / ln V)">
               <span className="hts-insp-label">TURB</span>
               <span className="hts-insp-val" data-testid="hts-insp-turbulence">
                 {formatMetric(inspectedToken.turbulence)}
               </span>
             </div>
 
-            <div className="hts-insp-metric">
+            <div className="hts-insp-metric" title="Top-1 token probability / exp(logprob)">
               <span className="hts-insp-label">CONF</span>
               <span className="hts-insp-val" data-testid="hts-insp-confidence">
                 {formatMetric(inspectedToken.confidence)}

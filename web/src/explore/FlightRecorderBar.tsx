@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
+import { isControl } from "../actions/focus";
 import { TextButton } from "../controls/TextButton";
 
 export const FLIGHT_RECORDER_SCHEMA = "tachibana/flight-recorder/v1" as const;
@@ -84,10 +85,19 @@ export interface FlightSession {
 
 export interface FlightRecorderBarProps {
   session?: FlightSession | null;
+  isDemo?: boolean;
   initialIndex?: number;
   initialPlaying?: boolean;
   onSeek?: (frameIndex: number, frame: NeuralFrame) => void;
   onLoadDemo?: () => void;
+}
+
+/** Returns true when a FlightSession is a built-in synthetic demo rather than a real captured run. */
+export function isSyntheticDemoSession(session: FlightSession | null | undefined): boolean {
+  if (!session) return false;
+  if (session.manifest.metadata?.synthetic === "true") return true;
+  if (session.manifest.session_id.startsWith("demo-")) return true;
+  return false;
 }
 
 export const REPLAY_SPEEDS = [
@@ -253,6 +263,16 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
+function isInteractiveControl(target: EventTarget | null): boolean {
+  if (isControl(target)) return true;
+  if (!target || !(target instanceof HTMLElement)) return false;
+  return (
+    target.closest(
+      'button, .ctl, select, summary, [role="button"], [role="tab"], [role="option"], [role="slider"], [role="checkbox"], [role="switch"]',
+    ) !== null
+  );
+}
+
 export function buildSyntheticDemoSession(): FlightSession {
   const script: ReadonlyArray<readonly [string, boolean, number]> = [
     ["<think>", true, 1],
@@ -386,6 +406,7 @@ export function buildSyntheticDemoSession(): FlightSession {
       duration_s: frames[frames.length - 1]?.t_mono_s ?? 0,
       has_offline_lens: true,
       lens_type: "tuned_lens_v1",
+      metadata: { synthetic: "true" },
     },
     frames,
     events,
@@ -396,6 +417,7 @@ export function buildSyntheticDemoSession(): FlightSession {
 
 export function FlightRecorderBar({
   session,
+  isDemo,
   initialIndex = 0,
   initialPlaying = false,
   onSeek,
@@ -403,6 +425,7 @@ export function FlightRecorderBar({
 }: FlightRecorderBarProps) {
   const [internalDemo, setInternalDemo] = useState<FlightSession | null>(null);
   const activeSession = session ?? internalDemo;
+  const showDemoBadge = isDemo ?? isSyntheticDemoSession(activeSession);
   const frames = useMemo(() => activeSession?.frames ?? [], [activeSession]);
   const events = useMemo(() => activeSession?.events ?? [], [activeSession]);
   const offlineLens = useMemo(() => activeSession?.offline_lens ?? {}, [activeSession]);
@@ -415,63 +438,81 @@ export function FlightRecorderBar({
   const clampedIndex = frames.length > 0 ? Math.max(0, Math.min(index, frames.length - 1)) : 0;
   const currentFrame = frames[clampedIndex] ?? null;
 
+  // Refs keep playback stepping and callbacks completely outside React state updaters.
+  const indexRef = useRef<number>(clampedIndex);
+  indexRef.current = clampedIndex;
+  const playingRef = useRef<boolean>(playing);
+  playingRef.current = playing;
+  const onSeekRef = useRef(onSeek);
+  onSeekRef.current = onSeek;
+
   const seekTo = useCallback(
     (nextIdx: number, pause = true) => {
       if (frames.length === 0) return;
       const clamped = Math.max(0, Math.min(nextIdx, frames.length - 1));
+      indexRef.current = clamped;
       setIndex(clamped);
-      if (pause) setPlaying(false);
+      if (pause) {
+        playingRef.current = false;
+        setPlaying(false);
+      }
       const fr = frames[clamped];
-      if (fr && onSeek) onSeek(clamped, fr);
+      if (fr && onSeekRef.current) onSeekRef.current(clamped, fr);
     },
-    [frames, onSeek],
+    [frames],
   );
 
   const stepBy = useCallback(
     (delta: number) => {
-      seekTo(clampedIndex + delta, true);
+      seekTo(indexRef.current + delta, true);
     },
-    [clampedIndex, seekTo],
+    [seekTo],
   );
 
   const togglePlay = useCallback(() => {
     if (frames.length === 0) return;
-    setPlaying((prev) => {
-      if (!prev && clampedIndex >= frames.length - 1) {
-        setIndex(0);
-        const first = frames[0];
-        if (first && onSeek) onSeek(0, first);
-      }
-      return !prev;
-    });
-  }, [clampedIndex, frames, onSeek]);
+    const wasPlaying = playingRef.current;
+    if (!wasPlaying && indexRef.current >= frames.length - 1) {
+      indexRef.current = 0;
+      setIndex(0);
+      const first = frames[0];
+      if (first && onSeekRef.current) onSeekRef.current(0, first);
+    }
+    const nextPlaying = !wasPlaying;
+    playingRef.current = nextPlaying;
+    setPlaying(nextPlaying);
+  }, [frames]);
 
-  // Playback timer driven by speed multiplier.
+  // Playback timer driven by speed multiplier (never invokes onSeek inside a state updater).
   useEffect(() => {
     if (!playing || frames.length <= 1) return;
     const intervalMs = Math.max(40, Math.round(BASE_STEP_MS / Math.max(0.25, speed)));
     const id = window.setInterval(() => {
-      setIndex((cur) => {
-        const next = cur + 1;
-        if (next >= frames.length) {
-          setPlaying(false);
-          return frames.length - 1;
-        }
-        const fr = frames[next];
-        if (fr && onSeek) onSeek(next, fr);
-        return next;
-      });
+      const next = indexRef.current + 1;
+      if (next >= frames.length) {
+        const lastIdx = frames.length - 1;
+        indexRef.current = lastIdx;
+        playingRef.current = false;
+        setIndex(lastIdx);
+        setPlaying(false);
+        return;
+      }
+      indexRef.current = next;
+      setIndex(next);
+      const fr = frames[next];
+      if (fr && onSeekRef.current) onSeekRef.current(next, fr);
     }, intervalMs);
     return () => window.clearInterval(id);
-  }, [playing, speed, frames, onSeek]);
+  }, [playing, speed, frames]);
 
-  // Keyboard shortcuts (Space, ←/→, Shift+←/→), safely ignoring focused inputs/textareas.
+  // Keyboard shortcuts (Space, ←/→, Shift+←/→), safely ignoring focused inputs and controls.
   useEffect(() => {
     if (frames.length === 0) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableTarget(e.target)) return;
       if (e.key === " " || e.code === "Space") {
+        if (isInteractiveControl(e.target)) return;
         e.preventDefault();
         togglePlay();
       } else if (e.key === "ArrowLeft") {
@@ -606,6 +647,17 @@ export function FlightRecorderBar({
     [frames.length, seekTo],
   );
 
+  const toolAndActionPins = useMemo(
+    () =>
+      indexedEvents.filter(
+        (item) =>
+          item.ev.kind === "tool_call" ||
+          item.ev.kind === "checkpoint" ||
+          item.ev.kind === "steering",
+      ),
+    [indexedEvents],
+  );
+
   if (!activeSession || frames.length === 0) {
     return (
       <section className="fr-bar fr-empty" aria-label="Flight recorder replay timeline">
@@ -633,12 +685,6 @@ export function FlightRecorderBar({
   const elapsedS = Math.max(0, (currentFrame?.t_mono_s ?? startMono) - startMono);
   const durationS = Math.max(activeSession.manifest.duration_s || 0, endMono - startMono);
   const playheadX = xForFrame(clampedIndex, frames.length);
-  const toolAndActionPins = indexedEvents.filter(
-    (item) =>
-      item.ev.kind === "tool_call" ||
-      item.ev.kind === "checkpoint" ||
-      item.ev.kind === "steering",
-  );
 
   return (
     <section className="fr-bar" aria-label="Flight recorder replay timeline">
@@ -748,6 +794,15 @@ export function FlightRecorderBar({
         <span className="spacer" />
 
         <div className="fr-readout mono">
+          {showDemoBadge ? (
+            <span
+              className="fr-warn-pill"
+              data-testid="fr-demo-badge"
+              title="Built-in synthetic demo replay session"
+            >
+              DEMO
+            </span>
+          ) : null}
           <span className="fr-session-tag">{activeSession.manifest.session_id || "session"}</span>
           <span className="muted">
             frame {clampedIndex + 1}/{frames.length}

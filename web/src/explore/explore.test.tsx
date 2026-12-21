@@ -10,7 +10,14 @@ import Explorer from "./Explorer";
 import { buildObservatoryLabels, createLabelSprite, disposeLabelsGroup } from "./labels3d";
 import { readPalette } from "./palette";
 import { getCustomObservatoryScene } from "./sceneRegistry";
-import { computeObservatoryAnchors } from "./scenes/shared";
+import { computeObservatoryAnchors, disposeGroup } from "./scenes/shared";
+import {
+  buildHeatTokensFromReport,
+  buildLayerDiffFromReport,
+  PREVIEW_SAMPLE_BADGE,
+  type BasisRotationDiagnostic,
+} from "./telemetryAdapters";
+import type { HybridArchitectureMap } from "./HybridAnatomyPanel";
 import {
   addNeuronEdit,
   addNeuronEdits,
@@ -578,22 +585,28 @@ describe("3D Observatory", () => {
       expect(flightTab.getAttribute("aria-selected")).toBe("true");
       expect(timelineTab.getAttribute("aria-selected")).toBe("false");
       expect(screen.getByLabelText("Flight recorder replay timeline")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Load Demo / Refresh" })).toBeTruthy();
+      expect(screen.getByTestId("fr-demo-badge").textContent).toBe("DEMO");
+      expect(screen.getByRole("button", { name: "Load Demo" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Fetch from Server" })).toBeTruthy();
       expect(container.querySelector(".x3d-deck")?.querySelectorAll("[style]").length).toBe(0);
 
-      // Switch to Hybrid Anatomy and click a layer to highlight in 3D
+      // Switch to Hybrid Anatomy (falls back to labeled demo when mock returns {}) and click a layer
       fireEvent.click(hybridTab);
       expect(hybridTab.getAttribute("aria-selected")).toBe("true");
       expect(screen.getByLabelText("Hybrid architecture anatomy inspector")).toBeTruthy();
+      expect(screen.getByTestId("hybrid-demo-badge").textContent).toContain("DEMO — 40L Hybrid Reference");
       expect(screen.getByText(/GDN\/SSM: 30/)).toBeTruthy();
       fireEvent.click(screen.getByRole("option", { name: "L3 QSA" }));
       expect(explore.get().depthIndex).toBe(4);
       expect(container.querySelector(".x3d-deck")?.querySelectorAll("[style]").length).toBe(0);
 
-      // Switch to Telemetry Stream (HeatTokenStream + non-output LayerDiffStrip with KL guard)
+      // Switch to Telemetry Stream (idle preview explicitly badged + Run Tuned Lens Diagnose button)
       fireEvent.click(telemetryTab);
       expect(telemetryTab.getAttribute("aria-selected")).toBe("true");
       expect(screen.getByLabelText("Heat-shaded token stream")).toBeTruthy();
+      expect(screen.getByTestId("hts-preview-badge").textContent).toBe(PREVIEW_SAMPLE_BADGE);
+      expect(screen.getByTestId("lds-preview-badge").textContent).toBe(PREVIEW_SAMPLE_BADGE);
+      expect(screen.getByRole("button", { name: "Run Tuned Lens Diagnose" })).toBeTruthy();
       expect(screen.getByText("NON-OUTPUT PROJECTION")).toBeTruthy();
       expect(screen.getByTestId("lds-kl-badge-L_early")).toBeTruthy();
       expect(container.querySelector(".x3d-deck")?.querySelectorAll("[style]").length).toBe(0);
@@ -609,5 +622,247 @@ describe("3D Observatory", () => {
       errSpy.mockRestore();
       warnSpy.mockRestore();
     }
+  });
+
+  it("emits only honest measured fields for real reports (no fake +1.45 KL, valence, concepts, or BRAKE units) and wires OP.tuned_lens diagnose", async () => {
+    const tokens = buildHeatTokensFromReport(SAMPLE_REPORT);
+    expect(tokens).toHaveLength(2);
+    expect(tokens[0]?.text).toBe("The");
+    expect(tokens[0]?.confidence).toBeCloseTo(0.72, 3);
+    expect(tokens[0]?.turbulence).toBeCloseTo(1.2 / Math.log(64), 2);
+    expect(tokens[0]?.valence).toBeUndefined();
+    expect(tokens[0]?.suppression_gap).toBeUndefined();
+    expect(tokens[0]?.top_concept).toBeUndefined();
+
+    // Without OP.tuned_lens diagnostic: zero fabricated KL, zero BASIS-ROTATED, zero fake brake units
+    const diffNoDiag = buildLayerDiffFromReport(SAMPLE_REPORT, 1);
+    expect(diffNoDiag.events).toHaveLength(0);
+    for (const lp of diffNoDiag.layers) {
+      expect(lp.kl_divergence).toBeUndefined();
+      expect(lp.basis_rotated).toBeUndefined();
+      expect(lp.kl_warning).toBeUndefined();
+      expect(lp.valence).toBeUndefined();
+      expect(lp.arousal).toBeUndefined();
+      expect(lp.suppression_gap).toBeUndefined();
+      expect(lp.top_concepts).toHaveLength(0);
+      expect(lp.mean_entropy).toBeDefined();
+      expect(lp.top_prediction).toBe(".");
+      expect(lp.top_prob).toBeGreaterThan(0);
+    }
+    expect(diffNoDiag.layers.map((l) => l.label)).toEqual([
+      "resid_post.0",
+      "resid_post.0",
+      "final_norm",
+    ]);
+
+    const realDiagnostic: BasisRotationDiagnostic = {
+      layers: [
+        {
+          depth_index: 1,
+          layer: 0,
+          site: "resid_post.0",
+          mean_kl_to_final: 6.42,
+          max_kl_to_final: 7.1,
+          top1_match_rate: 0.0,
+          top5_match_rate: 0.05,
+          state: "basis_rotated_noise",
+        },
+        {
+          depth_index: 2,
+          layer: 1,
+          site: "final_norm",
+          mean_kl_to_final: 0.0,
+          max_kl_to_final: 0.0,
+          top1_match_rate: 1.0,
+          top5_match_rate: 1.0,
+          state: "aligned_surface",
+        },
+      ],
+      first_reliable_layer: 1,
+      first_aligned_layer: 1,
+      rotated_noise_fraction: 0.5,
+      warnings: ["Early residual stream is rotated relative to unembedding head."],
+    };
+
+    vi.mocked(call).mockImplementation(async (op: string) => {
+      if (op === OP.prompts) return { prompts: [] } as never;
+      if (op === OP.tuned_lens) return { mode: "diagnose", model: "tiny-moe", diagnostic: realDiagnostic } as never;
+      return {} as never;
+    });
+
+    patchExplore({ report: SAMPLE_REPORT, step: 1 });
+    render(<Explorer />);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Telemetry Stream" }));
+    // Real report loaded -> NO preview badge, NO invented KL badge before diagnose runs
+    expect(screen.queryByTestId("hts-preview-badge")).toBeNull();
+    expect(screen.queryByTestId("lds-preview-badge")).toBeNull();
+    expect(screen.queryByTestId("lds-kl-badge-L_early")).toBeNull();
+
+    // Click "Run Tuned Lens Diagnose" -> calls OP.tuned_lens and renders real KL + basis-rotated warning
+    fireEvent.click(screen.getByRole("button", { name: "Run Tuned Lens Diagnose" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("lds-kl-badge-L_early")).toBeTruthy();
+    });
+    expect(vi.mocked(call)).toHaveBeenCalledWith(
+      OP.tuned_lens,
+      expect.objectContaining({ model: "tiny-moe", mode: "diagnose" }),
+      expect.anything(),
+    );
+    expect(screen.getByTestId("lds-kl-badge-L_early").textContent).toContain("KL 6.42");
+    expect(screen.queryByTestId("lds-kl-badge-L_surface")).toBeNull();
+    expect(screen.getByTestId("lds-diagnostic-summary").textContent).toContain("first reliable layer: L1");
+  });
+
+  it("loads real model anatomy via OP.hybrid_anatomy and clamps layer selection to report.depths.length", async () => {
+    const realAnatomy: HybridArchitectureMap = {
+      schema: "tachibana/hybrid-anatomy/v1",
+      model_name: "tiny-moe",
+      layers: [
+        {
+          layer: 0,
+          mixer: { kind: "dense_attn" },
+          has_ple: false,
+          hc_streams: 1,
+          moe_routed_experts: 4,
+          moe_top_k: 2,
+          has_shared_expert: true,
+          compress_ratio: 1,
+        },
+        {
+          layer: 1,
+          mixer: { kind: "dense_attn" },
+          has_ple: false,
+          hc_streams: 1,
+          moe_routed_experts: 4,
+          moe_top_k: 2,
+          has_shared_expert: true,
+          compress_ratio: 1,
+        },
+      ],
+      n_recurrent: 0,
+      n_sparse_attn: 0,
+      n_dense_attn: 2,
+      n_ple: 0,
+      hc_streams: 1,
+      period_pattern: "D",
+      total_routed_experts: 8,
+      shared_expert_layers: 2,
+    };
+
+    vi.mocked(call).mockImplementation(async (op: string) => {
+      if (op === OP.prompts) return { prompts: [] } as never;
+      if (op === OP.hybrid_anatomy) return { source: "model", anatomy: realAnatomy } as never;
+      return {} as never;
+    });
+
+    patchExplore({ report: SAMPLE_REPORT, step: 0, depthIndex: -1 });
+    render(<Explorer />);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Hybrid Anatomy" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Dense: 2/)).toBeTruthy();
+    });
+    expect(vi.mocked(call)).toHaveBeenCalledWith(
+      OP.hybrid_anatomy,
+      { model: "tiny-moe" },
+      expect.anything(),
+    );
+    expect(screen.queryByTestId("hybrid-demo-badge")).toBeNull();
+
+    // Explicitly switch to 40L demo and click L30 -> depthIndex MUST clamp to SAMPLE_REPORT.depths.length - 1 (3), NOT 31!
+    fireEvent.click(screen.getByRole("button", { name: "Load 40L Demo" }));
+    expect(screen.getByTestId("hybrid-demo-badge")).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "L30 GDN" }));
+    expect(explore.get().depthIndex).toBe(SAMPLE_REPORT.depths.length - 1);
+    expect(explore.get().depthIndex).toBeLessThan(SAMPLE_REPORT.depths.length);
+  });
+
+  it("prevents synthetic Flight Recorder demo from hijacking real trace step, wires OP.flight_recorder, and guards Space on focused controls", async () => {
+    const serverRealSession = {
+      manifest: {
+        schema: "tachibana/flight-recorder/v1",
+        session_id: "capture-tiny-moe-01",
+        model_id: "tiny-moe",
+        created_utc: "2026-01-15T12:00:00Z",
+        total_frames: 2,
+        total_events: 0,
+        duration_s: 0.16,
+        has_offline_lens: false,
+      },
+      frames: [
+        {
+          t_mono_s: 0.0,
+          ts_utc: "2026-01-15T12:00:00Z",
+          n_gen: 1,
+          turn_id: 1,
+          token: "The",
+          in_think: false,
+          valence: 0,
+          arousal: 0.2,
+          turbulence: 0.1,
+          suppression_gap: 0,
+          layer_metrics: {},
+        },
+        {
+          t_mono_s: 0.08,
+          ts_utc: "2026-01-15T12:00:00.08Z",
+          n_gen: 2,
+          turn_id: 1,
+          token: "wired",
+          in_think: false,
+          valence: 0,
+          arousal: 0.3,
+          turbulence: 0.12,
+          suppression_gap: 0,
+          layer_metrics: {},
+        },
+      ],
+      events: [],
+    };
+
+    vi.mocked(call).mockImplementation(async (op: string) => {
+      if (op === OP.prompts) return { prompts: [] } as never;
+      if (op === OP.flight_recorder) return { action: "load", session: serverRealSession } as never;
+      return {} as never;
+    });
+
+    patchExplore({ report: SAMPLE_REPORT, step: 0, playing: false });
+    render(<Explorer />);
+
+    // Opus P2 #9: Space on a focused button or tab must NOT hijack playback toggle
+    const telemetryTab = screen.getByRole("tab", { name: "Telemetry Stream" });
+    telemetryTab.focus();
+    fireEvent.keyDown(telemetryTab, { key: " ", code: "Space" });
+    expect(explore.get().playing).toBe(false);
+
+    // Switch to Flight Recorder (starts on synthetic demo) and step forward: must NOT hijack real trace step!
+    fireEvent.click(screen.getByRole("tab", { name: "Flight Recorder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Step forward 1 token" }));
+    expect(explore.get().step).toBe(0);
+
+    // Fetch a real matching-model session from server via OP.flight_recorder -> seeking DOES sync step!
+    fireEvent.change(screen.getByLabelText("Flight recorder archive directory"), {
+      target: { value: "/tmp/fr-archive" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Fetch from Server" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("fr-demo-badge")).toBeNull();
+    });
+    expect(vi.mocked(call)).toHaveBeenCalledWith(
+      OP.flight_recorder,
+      { action: "load", dir: "/tmp/fr-archive" },
+      expect.anything(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Step forward 1 token" }));
+    expect(explore.get().step).toBe(1);
+
+    // Grok P2: verify disposeGroup disposes InstancedMesh GPU buffers too
+    const group = new THREE.Group();
+    const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), 4);
+    const instDisposeSpy = vi.spyOn(inst, "dispose");
+    group.add(inst);
+    disposeGroup(group);
+    expect(instDisposeSpy).toHaveBeenCalledTimes(1);
   });
 });

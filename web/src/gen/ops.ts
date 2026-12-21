@@ -2539,6 +2539,7 @@ export interface OpArgs {
     layers?: Array<number>;
     mem_guard?: "enforce" | "warn" | "off";
     model?: string;
+    n_null_axes?: number;
     path?: string;
     seed?: number;
     threshold?: number;
@@ -2641,6 +2642,19 @@ export interface OpArgs {
   };
   prefix_splice_eval: {
     arms: Array<{
+      edits?: Array<{
+        experts?: Array<number>;
+        factor?: number;
+        index?: number;
+        indices?: Array<number>;
+        layer?: number;
+        op: "add" | "scale" | "set" | "zero" | "replace" | "force_experts" | "ban_experts";
+        scale?: number;
+        site?: string;
+        value?: number;
+        vector?: Array<number>;
+        when?: unknown;
+      }>;
       id: string;
       max_gen_tokens?: number;
       seed?: number;

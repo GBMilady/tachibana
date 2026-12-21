@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -165,5 +166,71 @@ describe("FlightRecorderBar", () => {
     expect(lensStrip.textContent).toContain("L4");
     expect(lensStrip.textContent).toContain("L24");
     expect(lensStrip.textContent).toContain("91%");
+  });
+
+  it("labels built-in synthetic demo with a DEMO badge and omits it for real sessions", () => {
+    renderDemo();
+    expect(screen.getByTestId("fr-demo-badge").textContent).toBe("DEMO");
+
+    cleanup();
+    const realSession = buildSyntheticDemoSession();
+    realSession.manifest = {
+      ...realSession.manifest,
+      session_id: "real-run-042",
+      model_id: "lain-moe-16m",
+      metadata: {},
+    };
+    render(<FlightRecorderBar session={realSession} />);
+    expect(screen.queryByTestId("fr-demo-badge")).toBeNull();
+  });
+
+  it("never triggers React update-during-render warnings when onSeek updates parent state during playback", () => {
+    vi.useFakeTimers();
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      function StatefulHost() {
+        const [step, setStep] = useState(0);
+        const [session] = useState(() => buildSyntheticDemoSession());
+        return (
+          <div>
+            <span data-testid="parent-step">{step}</span>
+            <FlightRecorderBar session={session} onSeek={(idx) => setStep(idx)} />
+          </div>
+        );
+      }
+
+      render(<StatefulHost />);
+      fireEvent.click(screen.getByRole("button", { name: "Play replay" }));
+      act(() => {
+        vi.advanceTimersByTime(970);
+      });
+      expect(Number(screen.getByTestId("parent-step").textContent)).toBeGreaterThanOrEqual(2);
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("does not hijack Space key when focus is on a button, tab, or interactive control", () => {
+    renderDemo();
+    const playBtn = screen.getByRole("button", { name: "Play replay" });
+    expect(playBtn.getAttribute("aria-pressed")).toBe("false");
+
+    const extBtn = document.createElement("button");
+    extBtn.textContent = "Other Control";
+    document.body.appendChild(extBtn);
+    extBtn.focus();
+    fireEvent.keyDown(extBtn, { key: " ", code: "Space" });
+    expect(playBtn.getAttribute("aria-pressed")).toBe("false");
+    extBtn.remove();
+
+    const extTab = document.createElement("div");
+    extTab.setAttribute("role", "tab");
+    extTab.tabIndex = 0;
+    document.body.appendChild(extTab);
+    extTab.focus();
+    fireEvent.keyDown(extTab, { key: " ", code: "Space" });
+    expect(playBtn.getAttribute("aria-pressed")).toBe("false");
+    extTab.remove();
   });
 });

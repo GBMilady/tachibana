@@ -117,16 +117,36 @@ describe("HybridAnatomyPanel & 3D Hybrid Scene", () => {
     expect(handle.root.getObjectByName("hc-stream-rail-3")).toBeTruthy();
     expect(handle.root.getObjectByName("routed-moe-clusters")).toBeTruthy();
 
+    const instancedMeshes: THREE.InstancedMesh[] = [];
+    handle.root.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) instancedMeshes.push(obj);
+    });
+    expect(instancedMeshes.length).toBeGreaterThanOrEqual(2);
+    const instDisposeSpies = instancedMeshes.map((im) => vi.spyOn(im, "dispose"));
+
     handle.update({ elapsedSec: 1.5, streamEnergy: [0.9, 0.3, 0.8, 0.4], activeLayer: 7, activeStream: 2 });
     expect(handle.animatedMaterials[0]?.uniforms.uTime?.value).toBeCloseTo(1.5, 5);
 
     handle.dispose();
+    for (const spy of instDisposeSpies) {
+      expect(spy).toHaveBeenCalledTimes(1);
+    }
     expect(handle.animatedMaterials).toHaveLength(0);
     expect(handle.pickables).toHaveLength(0);
     expect(handle.instanceMeta.size).toBe(0);
 
     // Double-dispose is a safe no-op.
     handle.dispose();
+  });
+
+  it("shows DEMO — 40L Hybrid Reference badge only when displaying demo anatomy", () => {
+    render(<HybridAnatomyPanel />);
+    expect(screen.getByTestId("hybrid-demo-badge").textContent).toBe("DEMO — 40L Hybrid Reference");
+
+    cleanup();
+    const map = buildDemoHybrid40L();
+    render(<HybridAnatomyPanel anatomy={map} isDemo={false} />);
+    expect(screen.queryByTestId("hybrid-demo-badge")).toBeNull();
   });
 
   it("generates accurate validHybridSitesForLayer across mixer types", () => {

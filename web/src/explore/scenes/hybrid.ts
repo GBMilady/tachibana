@@ -51,6 +51,10 @@ export interface HybridArchitectureMap {
 export interface HybridFrameState {
   /** Elapsed wall-clock or playback time in seconds. */
   elapsedSec: number;
+  /** Optional active trace step index. */
+  step?: number;
+  /** Optional active depth index (`0` = embed, `layer + 1` = layer). */
+  depthIndex?: number;
   /** Optional per-stream normalized energy values `[0..1]` for Hyper-Connection rails. */
   streamEnergy?: number[];
   /** Optional focused layer index for highlight emphasis. */
@@ -489,11 +493,19 @@ export function buildHybridAnatomyScene(input: HybridSceneInput = {}): HybridSce
       pleMat.emissiveIntensity = 0.72 + 0.32 * (0.5 + 0.5 * Math.sin(t * 2.4));
     }
 
-    if (frame.activeLayer !== undefined) {
+    const resolvedActiveLayer =
+      frame.activeLayer !== undefined
+        ? frame.activeLayer
+        : frame.depthIndex !== undefined
+          ? frame.depthIndex >= 1
+            ? frame.depthIndex - 1
+            : -1
+          : undefined;
+    if (resolvedActiveLayer !== undefined) {
       bandMaterials.forEach((mat, idx) => {
-        const isFocus = idx === frame.activeLayer;
-        mat.emissiveIntensity = isFocus ? 0.56 : frame.activeLayer! >= 0 ? 0.09 : 0.22;
-        mat.opacity = isFocus ? 0.36 : frame.activeLayer! >= 0 ? 0.08 : 0.16;
+        const isFocus = idx === resolvedActiveLayer;
+        mat.emissiveIntensity = isFocus ? 0.56 : resolvedActiveLayer >= 0 ? 0.09 : 0.22;
+        mat.opacity = isFocus ? 0.36 : resolvedActiveLayer >= 0 ? 0.08 : 0.16;
       });
     }
   };

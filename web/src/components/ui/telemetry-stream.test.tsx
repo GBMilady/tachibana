@@ -172,6 +172,34 @@ describe("HeatTokenStream", () => {
     expect(screen.getByTestId("hts-insp-concept").textContent).toBe("transition");
     expect(container.querySelectorAll("[style]").length).toBe(0);
   });
+
+  it("renders unmeasured fields as em-dashes and displays explicit preview badge when provided", () => {
+    const honestTokens: HeatToken[] = [
+      {
+        id: "r0",
+        text: "Real",
+        n_gen: 1,
+        confidence: 0.82,
+        turbulence: 0.25,
+      },
+    ];
+    const { container } = render(
+      <HeatTokenStream
+        tokens={honestTokens}
+        mode="confidence"
+        selectedIndex={0}
+        previewBadge="No trace yet — Preview Sample"
+      />,
+    );
+
+    expect(screen.getByTestId("hts-preview-badge").textContent).toBe("No trace yet — Preview Sample");
+    expect(screen.getByTestId("hts-insp-confidence").textContent).toBe("0.820");
+    expect(screen.getByTestId("hts-insp-turbulence").textContent).toBe("0.250");
+    expect(screen.getByTestId("hts-insp-valence").textContent).toBe("—");
+    expect(screen.getByTestId("hts-insp-suppression").textContent).toBe("—");
+    expect(screen.getByTestId("hts-insp-concept").textContent).toBe("—");
+    expect(container.querySelectorAll("[style]").length).toBe(0);
+  });
 });
 
 describe("LayerDiffStrip", () => {
@@ -291,5 +319,39 @@ describe("LayerDiffStrip", () => {
     expect(rendered).not.toContain("RAW_TOKEN_LEAK");
     expect(rendered).not.toContain("EVENT_SPOKEN_TOKEN_LEAK");
     expect(rendered).not.toContain("SHOULD_NOT_APPEAR");
+  });
+
+  it("renders honest trace lens metrics with em-dashes for unmeasured probe fields and no KL warning when diagnostic is absent", () => {
+    const layers: LayerProjection[] = [
+      {
+        depth: "L_early",
+        layer_index: 0,
+        label: "resid_post.0",
+        top_concepts: [],
+        mean_entropy: 1.7,
+        top_prediction: "Wired",
+        top_prob: 0.45,
+      },
+      {
+        depth: "L_surface",
+        layer_index: 1,
+        label: "final_norm",
+        top_concepts: [],
+        mean_entropy: 1.05,
+        top_prediction: "Wired",
+        top_prob: 0.81,
+      },
+    ];
+
+    const { container } = render(
+      <LayerDiffStrip layers={layers} events={[]} previewBadge="No trace yet — Preview Sample" />,
+    );
+
+    expect(screen.getByTestId("lds-preview-badge").textContent).toBe("No trace yet — Preview Sample");
+    expect(screen.queryByTestId("lds-kl-badge-L_early")).toBeNull();
+    expect(screen.queryByTestId("lds-kl-badge-L_surface")).toBeNull();
+    expect(screen.getByTestId("lds-trace-metrics-L_early").textContent).toContain("1.700");
+    expect(screen.getByTestId("lds-trace-metrics-L_early").textContent).toContain("45.0%");
+    expect(container.querySelectorAll("[style]").length).toBe(0);
   });
 });
