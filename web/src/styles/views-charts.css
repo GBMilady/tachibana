@@ -5,6 +5,15 @@
   position: relative;
   width: 100%;
   min-width: 0;
+  background: var(--surface-1);
+  border: 1px solid var(--hairline-subtle);
+  border-radius: 0;
+}
+
+.hm-canvas-wrap .echart-shell,
+.scatter-canvas-wrap .echart-shell {
+  background: transparent;
+  border: 0;
 }
 
 .echart-host {
@@ -22,14 +31,14 @@
   font-family: var(--mono);
   font-size: var(--t-key);
   color: var(--faint);
-  background: color-mix(in srgb, var(--surface) 75%, transparent);
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
   pointer-events: none;
 }
 
 .echart-toolbar {
   display: inline-flex;
   align-items: center;
-  gap: var(--s1);
+  gap: 2px;
   flex-wrap: wrap;
 }
 
@@ -38,29 +47,33 @@
   align-items: center;
   justify-content: center;
   gap: 3px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: var(--ctl-r);
-  border: 1px solid var(--rule);
-  background: var(--surface);
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 0;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--muted);
   font-family: var(--mono);
   font-size: var(--t-key);
   line-height: 1;
   white-space: nowrap;
-  transition: background var(--quick), color var(--quick), border-color var(--quick);
+  transition: background var(--quick), color var(--quick);
 }
 
 .echart-btn:hover:not(:disabled) {
-  background: var(--hover);
+  background: var(--surface-2);
   color: var(--text);
-  border-color: var(--muted);
+}
+
+.echart-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .echart-btn[aria-pressed="true"] {
-  background: var(--sel);
-  color: var(--text);
-  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
   font-weight: 600;
 }
 
@@ -83,7 +96,7 @@
 .mchart-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 /* Lab Sections: Heatmap & Scatter mode bar + canvas frames */
@@ -94,29 +107,29 @@
   justify-content: space-between;
   gap: var(--s2);
   flex-wrap: wrap;
-  padding: 0 var(--s3) var(--s1) var(--gutter);
+  padding: var(--s1) var(--s3) var(--s1) var(--gutter);
   font-size: var(--t-small);
 }
 
 .section-view-group {
   display: inline-flex;
   align-items: center;
-  gap: var(--s1);
+  gap: 2px;
   flex-wrap: wrap;
 }
 
 .section-view-sep {
   width: 1px;
   height: 12px;
-  background: var(--rule);
-  margin: 0 2px;
+  background: var(--hairline);
+  margin: 0 4px;
 }
 
 .hm-canvas-wrap,
 .scatter-canvas-wrap {
   margin: var(--s1) var(--s3) var(--s1) var(--gutter);
-  border: 1px solid var(--rule);
-  border-radius: var(--ctl-r);
-  background: color-mix(in srgb, var(--raised) 35%, var(--surface));
+  border: 1px solid var(--hairline-subtle);
+  border-radius: 0;
+  background: var(--surface-1);
   overflow: hidden;
 }

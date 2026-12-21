@@ -6,7 +6,7 @@
       "name": "copland",
       "label": "Copland",
       "kind": "dark",
-      "description": "The default: a sapphire-blue field with ice-blue ink, a cyan accent, amber for the console and lilac for the float reference.",
+      "description": "A sapphire-blue field with ice-blue ink, a cyan accent, amber for the console and lilac for the float reference.",
       "source": "tachibana",
       "licence": "part of tachibana (the project's own palette)",
       "roles": {
@@ -390,7 +390,7 @@
       "name": "tokyo-night",
       "label": "Tokyo Night",
       "kind": "dark",
-      "description": "Tokyo Night in its darker Night variant: an ink-blue field with a blue accent, sand yellow for the console and purple for the float reference.",
+      "description": "The default: Tokyo Night in its darker Night variant, an ink-blue field with a blue accent, sand yellow for the console and purple for the float reference.",
       "source": "Tokyo Night",
       "licence": "MIT (Enkia)",
       "roles": {

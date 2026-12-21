@@ -801,7 +801,7 @@ fn the_three_mcp_modes() {
     let seed = row(&get, key::SEED);
     assert_eq!((&seed["value"], &seed["source"], &seed["scope"], &seed["read"]), (&json!(42), &json!("builtin"), &json!("profile"), &json!(false)), "the TUI's own seed is not passed on");
     let theme = row(&get, key::THEME);
-    assert_eq!((&theme["value"], &theme["source"], &theme["scope"], &theme["read"], &theme["settable"]), (&json!("copland"), &json!("builtin"), &json!("app"), &json!(false), &json!(false)));
+    assert_eq!((&theme["value"], &theme["source"], &theme["scope"], &theme["read"], &theme["settable"]), (&json!("tokyo-night"), &json!("builtin"), &json!("app"), &json!(false), &json!(false)));
     assert_eq!(row(&get, key::MEM_SAFETY)["value"], 1.3);
     assert_eq!(get["profiles"].as_array().unwrap().iter().map(|p| p["name"].clone()).collect::<Vec<_>>(), [json!("agent-eval"), json!("n64-strict")]);
     let r = shared.tool("generate", gen.clone()).unwrap();

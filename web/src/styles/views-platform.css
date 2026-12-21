@@ -14,9 +14,9 @@
 .login-card {
   width: 100%;
   max-width: 420px;
-  background: var(--raised);
-  border: 1px solid var(--rule);
-  border-radius: 6px;
+  background: var(--surface-1);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 0;
   padding: 24px;
   box-shadow: var(--float-shadow);
   display: flex;
@@ -46,7 +46,7 @@
 .login-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px solid var(--hairline);
   gap: var(--s2);
 }
 
@@ -56,11 +56,19 @@
   font-size: var(--t-small);
   color: var(--muted);
   border-bottom: 2px solid transparent;
+  border-radius: 0;
+  transition: color var(--quick), border-color var(--quick), background var(--quick);
+}
+
+.login-tabs button:hover {
+  color: var(--text);
+  background: var(--hover);
 }
 
 .login-tabs button.active {
   color: var(--text);
   border-bottom-color: var(--accent);
+  background: var(--accent-soft);
   font-weight: 600;
 }
 
@@ -81,20 +89,22 @@
 
 .login-field input:not([type="checkbox"]),
 .login-field select {
-  background: var(--surface);
-  border: 1px solid var(--rule);
-  border-radius: var(--ctl-r);
+  background: var(--surface-1);
+  border: 1px solid var(--hairline-subtle);
+  border-radius: 0;
   height: var(--ctl-h);
   line-height: 1;
   padding: 0 10px;
   color: var(--text);
   font-size: var(--t-small);
+  transition: border-color var(--quick), background var(--quick);
 }
 
 .login-field input:not([type="checkbox"]):focus,
 .login-field select:focus {
   outline: none;
   border-color: var(--focus);
+  background: var(--surface);
 }
 
 .plat-check {
@@ -118,10 +128,11 @@
 }
 
 .login-error {
-  padding: 6px 10px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--error) 16%, var(--surface));
-  border: 1px solid var(--error);
+  padding: 7px 10px;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--error) 12%, var(--surface-1));
+  border: 0;
+  border-left: 2px solid var(--error);
   color: var(--error);
   font-size: var(--t-small);
 }
@@ -131,7 +142,7 @@
   color: var(--onprimary);
   text-align: center;
   padding: 8px 12px;
-  border-radius: 4px;
+  border-radius: 0;
   font-weight: 600;
 }
 
@@ -143,7 +154,7 @@
   font-size: var(--t-key);
   color: var(--muted);
   line-height: 1.45;
-  border-top: 1px solid var(--rule);
+  border-top: 1px solid var(--hairline-subtle);
   padding-top: var(--s2);
 }
 
@@ -151,7 +162,7 @@
 .tab-pill-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   padding: 0 var(--s2);
   flex: none;
 }
@@ -164,19 +175,29 @@
   font-size: var(--t-key);
   line-height: 1;
   padding: 0 8px;
-  border: 1px solid var(--rule);
-  border-radius: var(--ctl-r);
+  border: 1px solid var(--hairline-subtle);
+  border-radius: 0;
+  background: var(--surface-1);
   color: var(--muted);
   white-space: nowrap;
+  transition: background var(--quick), border-color var(--quick), color var(--quick);
+}
+
+.nav-pill:hover {
+  background: var(--surface-2);
+  border-color: var(--hairline-strong);
+  color: var(--text);
 }
 
 .nav-pill.accent {
-  border-color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
   color: var(--accent);
 }
 
 .nav-pill.danger:hover {
-  border-color: var(--error);
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+  border-color: color-mix(in srgb, var(--error) 45%, transparent);
   color: var(--error);
 }
 
@@ -207,7 +228,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--s3);
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px solid var(--hairline);
   padding-bottom: var(--s2);
   flex-wrap: wrap;
   flex-shrink: 0;
@@ -239,25 +260,26 @@
   height: var(--ctl-h);
   padding: 0 12px;
   margin: 0;
-  border: 1px solid var(--rule);
-  border-radius: var(--ctl-r);
+  border: 1px solid var(--hairline-subtle);
+  border-radius: 0;
   font-size: var(--t-small);
   line-height: 1;
   white-space: nowrap;
   color: var(--text);
-  background: var(--raised);
-  transition: border-color var(--quick), background var(--quick);
+  background: var(--surface-1);
+  transition: border-color var(--quick), background var(--quick), color var(--quick);
 }
 
 .plat-btn:hover {
-  border-color: var(--accent);
+  background: var(--surface-2);
+  border-color: var(--hairline-strong);
 }
 
 .plat-btn.primary {
   height: var(--ctl-h);
   padding: 0 12px;
   margin: 0;
-  border-radius: var(--ctl-r);
+  border-radius: 0;
   background: var(--accent);
   color: var(--onprimary);
   border-color: var(--accent);
@@ -266,16 +288,29 @@
 
 .plat-btn.primary:hover {
   background: color-mix(in srgb, var(--accent) 88%, var(--text));
+  border-color: var(--accent);
 }
 
 .plat-btn.good {
-  border-color: var(--good);
+  background: color-mix(in srgb, var(--good) 10%, var(--surface-1));
+  border-color: color-mix(in srgb, var(--good) 45%, transparent);
   color: var(--good);
 }
 
+.plat-btn.good:hover {
+  background: color-mix(in srgb, var(--good) 18%, var(--surface-1));
+  border-color: var(--good);
+}
+
 .plat-btn.danger {
-  border-color: var(--error);
+  background: color-mix(in srgb, var(--error) 10%, var(--surface-1));
+  border-color: color-mix(in srgb, var(--error) 45%, transparent);
   color: var(--error);
+}
+
+.plat-btn.danger:hover {
+  background: color-mix(in srgb, var(--error) 18%, var(--surface-1));
+  border-color: var(--error);
 }
 
 .plat-kpis {
@@ -286,9 +321,9 @@
 }
 
 .plat-kpi {
-  background: var(--raised);
-  border: 1px solid var(--rule);
-  border-radius: 4px;
+  background: var(--surface-1);
+  border: 1px solid var(--hairline-subtle);
+  border-radius: 0;
   padding: var(--s3);
 }
 
@@ -327,9 +362,9 @@
 }
 
 .plat-card {
-  background: var(--raised);
-  border: 1px solid var(--rule);
-  border-radius: var(--card-r);
+  background: var(--surface-1);
+  border: 1px solid var(--hairline);
+  border-radius: 0;
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
@@ -341,6 +376,7 @@
 
 .plat-card.active {
   border-color: var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .plat-card-head {
@@ -354,29 +390,33 @@
   font-family: var(--mono);
   font-size: var(--t-key);
   padding: 1px 6px;
-  border-radius: 3px;
-  border: 1px solid var(--rule);
+  border-radius: 0;
+  border: 1px solid var(--hairline-subtle);
+  background: var(--surface-2);
   color: var(--muted);
 }
 
 .plat-badge.online,
 .plat-badge.done,
 .plat-badge.ok {
-  border-color: var(--good);
+  background: color-mix(in srgb, var(--good) 12%, transparent);
+  border-color: color-mix(in srgb, var(--good) 38%, transparent);
   color: var(--good);
 }
 
 .plat-badge.waiting_approval,
 .plat-badge.warn,
 .plat-badge.running {
-  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 38%, transparent);
   color: var(--warn);
 }
 
 .plat-badge.offline,
 .plat-badge.failed,
 .plat-badge.denied {
-  border-color: var(--error);
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+  border-color: color-mix(in srgb, var(--error) 38%, transparent);
   color: var(--error);
 }
 
@@ -397,18 +437,19 @@
 .plat-select {
   height: var(--ctl-h);
   line-height: 1;
-  background: var(--surface);
-  border: 1px solid var(--rule);
-  border-radius: var(--ctl-r);
+  background: var(--surface-1);
+  border: 1px solid var(--hairline-subtle);
+  border-radius: 0;
   padding: 0 10px;
   color: var(--text);
   font-size: var(--t-small);
+  transition: border-color var(--quick), background var(--quick);
 }
 
 .plat-textarea {
-  background: var(--surface);
-  border: 1px solid var(--rule);
-  border-radius: var(--ctl-r);
+  background: var(--surface-1);
+  border: 1px solid var(--hairline-subtle);
+  border-radius: 0;
   padding: 8px 10px;
   color: var(--text);
   font-size: var(--t-small);
@@ -417,6 +458,7 @@
   width: 100%;
   min-height: 96px;
   resize: vertical;
+  transition: border-color var(--quick), background var(--quick);
 }
 
 .plat-input:focus,
@@ -424,12 +466,13 @@
 .plat-textarea:focus {
   outline: none;
   border-color: var(--focus);
+  background: var(--surface);
 }
 
 .plat-pre {
   background: var(--surface);
-  border: 1px solid var(--rule);
-  border-radius: var(--ctl-r);
+  border: 1px solid var(--hairline-subtle);
+  border-radius: 0;
   padding: 10px 12px;
   font-family: var(--mono);
   font-size: var(--t-key);
@@ -450,13 +493,13 @@
   text-align: left;
   color: var(--muted);
   font-size: var(--t-key);
-  border-bottom: 1px solid var(--rule);
-  padding: 4px 6px;
+  border-bottom: 1px solid var(--hairline);
+  padding: 5px 6px;
 }
 
 .plat-table td {
-  border-bottom: 1px solid color-mix(in srgb, var(--rule) 50%, transparent);
-  padding: 5px 6px;
+  border-bottom: 1px solid var(--hairline-subtle);
+  padding: 6px 6px;
   font-family: var(--mono);
   font-size: var(--t-key);
   vertical-align: middle;
@@ -469,9 +512,10 @@
 }
 
 .plat-secret-banner {
-  background: color-mix(in srgb, var(--good) 14%, var(--surface));
-  border: 1px solid var(--good);
-  border-radius: 4px;
+  background: color-mix(in srgb, var(--good) 10%, var(--surface-1));
+  border: 0;
+  border-left: 2px solid var(--good);
+  border-radius: 0;
   padding: var(--s3);
   font-family: var(--mono);
   font-size: var(--t-small);
@@ -482,9 +526,10 @@
 }
 
 .plat-gate-banner {
-  background: color-mix(in srgb, var(--warn) 14%, var(--surface));
-  border: 1px solid var(--warn);
-  border-radius: 4px;
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface-1));
+  border: 0;
+  border-left: 2px solid var(--warn);
+  border-radius: 0;
   padding: var(--s3);
   display: flex;
   flex-direction: column;

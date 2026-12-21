@@ -122,7 +122,7 @@ describe("a setting", () => {
     // the value in force is printed as the server prints it
     expect(shownValue(row(SETTING.sampling_precision))).toBe("N64-QAT");
     expect(shownValue(row(SETTING.chat_ctx_cap))).toBe("the model's own");
-    expect(shownValue(row(SETTING.display_theme))).toBe("Copland");
+    expect(shownValue(row(SETTING.display_theme))).toBe("Tokyo Night");
     expect(shownValue({ ...row(SETTING.sampling_seed), shown: "as the server says" })).toBe("as the server says");
     // another value of the setting: by its label where the row has one
     expect(shownValue(row(SETTING.sampling_precision), "fp32")).toBe("FP32");

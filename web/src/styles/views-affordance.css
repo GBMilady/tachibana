@@ -63,7 +63,7 @@
 .x3d-dock-scroll::-webkit-scrollbar-thumb,
 .dialog .body-scroll::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--muted) 34%, transparent);
-  border-radius: 99px;
+  border-radius: 0;
 }
 
 .scroll:hover::-webkit-scrollbar-thumb,
@@ -179,15 +179,14 @@
   z-index: 3;
   width: 18px;
   height: 18px;
-  border-radius: 50%;
+  border-radius: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--raised) 92%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--rule));
+  background: var(--surface-2);
+  border: 1px solid var(--hairline-strong);
   color: var(--text);
-  box-shadow: 0 2px 6px color-mix(in srgb, var(--surface) 70%, transparent);
-  transition: border-color var(--quick), background var(--quick), color var(--quick), transform var(--quick);
+  transition: border-color var(--quick), background var(--quick), color var(--quick);
 }
 
 .scroll-cue-btn.left {
@@ -202,21 +201,20 @@
   border-color: var(--accent);
   color: var(--accent);
   background: var(--raised);
-  transform: translateY(-50%) scale(1.06);
 }
 
 .scroll-cue-wrap.strip-cue {
   flex: none;
   width: 100%;
-  background: var(--raised);
-  border-top: 1px solid var(--rule);
+  background: var(--surface-1);
+  border-top: 1px solid var(--hairline);
 }
 
 .scroll-cue-wrap.strip-cue .strip {
   border-top: 0;
 }
 
-/* ---- 3. ResizableSplit Drag Handle Grip Pill ---- */
+/* ---- 3. ResizableSplit Drag Handle Grip ---- */
 
 .rsplit-sash::before {
   content: "";
@@ -226,7 +224,7 @@
   transform: translateY(-50%);
   width: 3px;
   height: 30px;
-  border-radius: 99px;
+  border-radius: 0;
   background: color-mix(in srgb, var(--muted) 42%, transparent);
   transition: background var(--quick), height var(--quick);
 }
@@ -243,7 +241,7 @@
    they are interactive steppers rather than static readouts! */
 .ctl.wide-row {
   cursor: pointer;
-  border-radius: 3px;
+  border-radius: 0;
   padding: 0 4px;
   transition: background var(--quick);
 }
@@ -267,12 +265,12 @@
 /* Strip controls & text buttons: subtle border/hover lift + pressed clarity */
 .strip .btn,
 .strip .ctl {
-  border-radius: var(--ctl-r);
+  border-radius: 0;
   transition: background var(--quick), color var(--quick), border-color var(--quick);
 }
 
 .btn {
-  border-radius: 3px;
+  border-radius: 0;
   transition: background var(--quick), color var(--quick), opacity var(--quick);
 }
 
@@ -337,7 +335,7 @@ input:disabled {
 .login-field select:hover:not(:disabled):not(:focus),
 .x3d-select:hover:not(:disabled):not(:focus),
 .x3d-num-input:hover:not(:disabled):not(:focus) {
-  border-color: color-mix(in srgb, var(--muted) 65%, var(--rule));
+  border-color: var(--hairline-strong);
 }
 
 .plat-input:focus,
@@ -348,13 +346,13 @@ input:disabled {
 .x3d-select:focus,
 .x3d-num-input:focus,
 .codeed:focus-within {
-  border-color: var(--focus);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 24%, transparent);
+  border-color: var(--accent);
+  box-shadow: none;
 }
 
 /* Collapsible accordion headers (Chat State, etc.) */
 .ruled.fold {
-  border-radius: 3px;
+  border-radius: 0;
   cursor: pointer;
   transition: background var(--quick), color var(--quick);
 }
@@ -435,9 +433,9 @@ input:disabled {
   font-size: 10px;
   line-height: 14px;
   padding: 1px 6px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--raised) 88%, transparent);
-  border: 1px solid var(--rule);
+  border-radius: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--hairline-subtle);
   color: var(--muted);
   opacity: 0;
   transition: opacity var(--quick);

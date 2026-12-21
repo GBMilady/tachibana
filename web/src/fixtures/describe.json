@@ -6483,7 +6483,7 @@
   ],
   "schema": "lain-eval/describe/v1",
   "themes": {
-    "default": "copland",
+    "default": "tokyo-night",
     "roles": [
       "surface",
       "raised",
@@ -6510,7 +6510,7 @@
     ],
     "themes": [
       {
-        "description": "The default: a sapphire-blue field with ice-blue ink, a cyan accent, amber for the console and lilac for the float reference.",
+        "description": "A sapphire-blue field with ice-blue ink, a cyan accent, amber for the console and lilac for the float reference.",
         "kind": "dark",
         "label": "Copland",
         "licence": "part of tachibana (the project's own palette)",
@@ -7686,7 +7686,7 @@
         "source": "Gruvbox"
       },
       {
-        "description": "Tokyo Night in its darker Night variant: an ink-blue field with a blue accent, sand yellow for the console and purple for the float reference.",
+        "description": "The default: Tokyo Night in its darker Night variant, an ink-blue field with a blue accent, sand yellow for the console and purple for the float reference.",
         "kind": "dark",
         "label": "Tokyo Night",
         "licence": "MIT (Enkia)",

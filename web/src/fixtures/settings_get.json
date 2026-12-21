@@ -1232,7 +1232,7 @@
     },
     {
       "applies": "this app only",
-      "base": "copland",
+      "base": "tokyo-night",
       "choices": [
         "copland",
         "night",
@@ -1253,7 +1253,7 @@
         "ocean",
         "retro"
       ],
-      "default": "copland",
+      "default": "tokyo-night",
       "from": "built in",
       "group": "Display",
       "key": "display.theme",
@@ -1289,11 +1289,11 @@
       "scope": "app",
       "set": false,
       "settable": true,
-      "shown": "Copland",
+      "shown": "Tokyo Night",
       "source": "builtin",
       "tip": "The colour theme.",
       "type": "choice",
-      "value": "copland"
+      "value": "tokyo-night"
     },
     {
       "applies": "this app only",

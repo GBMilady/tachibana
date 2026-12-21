@@ -332,7 +332,7 @@ fn a_change_in_the_tab_replaces_what_a_view_control_set_for_the_session() {
         key(&mut a, KeyCode::Up);
         assert_eq!((a.ctx.settings().source(k), a.ctx.settings().session_values().contains_key(k)), (Source::BuiltIn, false), "{k}: it does not come back as a session value");
     }
-    assert!((a.temperature - 0.7).abs() < 1e-6 && a.qat && a.theme == ThemeId::of("copland"));
+    assert!((a.temperature - 0.7).abs() < 1e-6 && a.qat && a.theme == ThemeId::of("tokyo-night"));
     assert!(reload(&path).is_plain());
     // the same for a whole group
     a.switch_view(View::Playground);
@@ -420,7 +420,7 @@ fn every_setting_is_edited_in_place_applied_and_saved_at_once() {
     }
     assert_eq!(a.settings_ui.changed, DEFS.len(), "the tab's info line counts each setting once");
     // applied at once: what the app itself reads, and what the operations layer reads
-    assert_eq!((a.theme, a.density, a.hints_on, a.mouse_capture, a.mem_limit, a.qat, a.max_tokens), (ThemeId::of("night"), Density::Compact, false, false, 1 << 20, false, 256));
+    assert_eq!((a.theme, a.density, a.hints_on, a.mouse_capture, a.mem_limit, a.qat, a.max_tokens), (ThemeId::of("rose-pine"), Density::Compact, false, false, 1 << 20, false, 256));
     assert!((a.temperature - 0.8).abs() < 1e-6 && (a.top_p - 0.95).abs() < 1e-6 && a.seed == 43 && a.heat && a.n64_pace);
     assert_eq!(a.report_dir, data.join("paths-reports"));
     assert_eq!(a.flag.dir, data.join("paths-flags"));
@@ -441,7 +441,7 @@ fn every_setting_is_edited_in_place_applied_and_saved_at_once() {
     }
     let on_disk = reload(&path);
     assert!(DEFS.iter().all(|d| on_disk.saved_value(d.key).is_none()) && on_disk.profile_name().is_none() && on_disk.profile_names() == vec!["lab".to_string()]);
-    assert_eq!((a.theme, a.density, a.hints_on, a.mouse_capture, a.qat), (ThemeId::of("copland"), Density::Auto, true, true, true));
+    assert_eq!((a.theme, a.density, a.hints_on, a.mouse_capture, a.qat), (ThemeId::of("tokyo-night"), Density::Auto, true, true, true));
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(data);
 }
@@ -658,7 +658,7 @@ fn comes_from_names_what_outranks_the_saved_value() {
 fn the_theme_row_walks_every_theme_and_applies_each_at_once() {
     let (mut a, path) = tab_with_file("settings-theme");
     let i = goto(&mut a, key::THEME);
-    assert_eq!((a.theme, DEFS[i].choices().len()), (ThemeId::of("copland"), ThemeId::ALL.len()));
+    assert_eq!((a.theme, DEFS[i].choices().len()), (ThemeId::of("tokyo-night"), ThemeId::ALL.len()));
     for (w, h) in [(80, 24), (120, 36), (160, 40)] {
         let mut seen = vec![a.theme];
         for _ in 0..ThemeId::ALL.len() {
@@ -678,12 +678,12 @@ fn the_theme_row_walks_every_theme_and_applies_each_at_once() {
             assert!(panel.split("choices").nth(1).unwrap().contains(now.label()), "{w}x{h}: {} is not among the choices shown\n{s}", now.label());
             seen.push(now);
         }
-        assert_eq!(a.theme, ThemeId::of("copland"), "the choice goes round");
+        assert_eq!(a.theme, ThemeId::of("tokyo-night"), "the choice goes round");
         assert_eq!(seen.len(), ThemeId::ALL.len() + 1);
         assert!(ThemeId::ALL.iter().all(|t| seen.contains(t)));
     }
     key(&mut a, KeyCode::Left);
-    assert_eq!(a.theme, *ThemeId::ALL.last().unwrap());
+    assert_eq!(a.theme, ThemeId::of("gruvbox-light"));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 

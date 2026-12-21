@@ -25,7 +25,7 @@
 @media (max-width: 699px) {
   .body[data-view="playground"] > .col.pick, .body[data-view="arena"] > .col.pick {
     display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: min(320px, 86%);
-    background: var(--surface); border-right: 1px solid var(--float-edge); box-shadow: var(--float-shadow);
+    background: var(--surface); border-right: 1px solid var(--hairline-strong); box-shadow: var(--float-shadow);
   }
   .body[data-view="playground"] > .col.pick:not(:focus-within), .body[data-view="arena"] > .col.pick:not(:focus-within) {
     opacity: 0; pointer-events: none; box-shadow: none;
@@ -41,7 +41,7 @@
   flex: 1 1 0; min-height: 120px; overflow: hidden;
   display: grid; grid-template-columns: repeat(auto-fit, minmax(248px, 1fr)); grid-auto-rows: minmax(0, 1fr);
 }
-.slot { border-top: 1px solid var(--rule); border-left: 1px solid var(--rule); margin: -1px 0 0 -1px; }
+.slot { border-top: 1px solid var(--hairline); border-left: 1px solid var(--hairline); margin: -1px 0 0 -1px; }
 .slots[data-zoom="true"] .slot:not([data-current="true"]) { display: none; }
 /* the slot the slot keys act on, when the keyboard is elsewhere: its letter stays in the text
    colour and the others step back */
@@ -76,7 +76,7 @@
   .body[data-view="arena"] { grid-template-columns: minmax(0, 1fr); }
   .body[data-view="arena"] > .col.pick {
     display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: min(320px, 86%);
-    background: var(--surface); border-right: 1px solid var(--float-edge); box-shadow: var(--float-shadow);
+    background: var(--surface); border-right: 1px solid var(--hairline-strong); box-shadow: var(--float-shadow);
   }
   .body[data-view="arena"] > .col.pick:not(:focus-within) { opacity: 0; pointer-events: none; box-shadow: none; }
   .body[data-view="arena"] > .col.pick + .col { border-left: 0; }
@@ -106,18 +106,19 @@
 .item.kv.plain:hover { background: none; }
 .item.kv .value.faint { color: var(--faint); }
 .item.kv .value.n64 { color: var(--n64); }
-.chat-state .card { overflow-wrap: anywhere; font-size: var(--t-small); line-height: 18px; }
+.chat-state .card { overflow-wrap: anywhere; font-size: var(--t-small); line-height: 18px; border-radius: 0; }
 .chat-state .words { font-size: var(--t-small); line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-state .words.warn { color: var(--warn); }
 .chat-state .pad { padding-bottom: 0; margin: 0; }
 .chat-state .state-head { flex: none; }
 /* a section header of the State panel can hold the cursor */
-.ruled.fold[aria-selected="true"] { background: var(--raised); }
+.ruled.fold[aria-selected="true"] { background: var(--surface-1); }
 .pane:focus .ruled.fold[aria-selected="true"], .pane:focus-within .ruled.fold[aria-selected="true"] { background: var(--sel); }
 
 /* in a dialog: the tokens of the palette, one of several values, the prompt as it was fed */
 .palette { display: flex; flex-wrap: wrap; gap: 0 var(--s1); padding: 0 var(--s3) var(--s3); }
-.palette .btn[aria-selected="true"] { background: var(--sel); }
+.palette .btn { border-radius: 0; }
+.palette .btn[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
 .choice-row { display: inline-flex; flex-wrap: wrap; gap: var(--s1); margin-left: calc(-1 * var(--s2)); }
 .context-text { padding: 0 var(--s4) var(--s3); margin: 0; }
 
@@ -126,7 +127,7 @@
   .body[data-view="chat"][data-inspect] { grid-template-columns: minmax(0, 1fr); }
   .body[data-view="chat"] > .chat-state {
     display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; right: 0; width: min(344px, 86%);
-    background: var(--surface); border-left: 1px solid var(--float-edge); box-shadow: var(--float-shadow);
+    background: var(--surface); border-left: 1px solid var(--hairline-strong); box-shadow: var(--float-shadow);
   }
   .body[data-view="chat"] > .chat-state:not(:focus-within) { opacity: 0; pointer-events: none; box-shadow: none; }
 }

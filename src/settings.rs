@@ -599,7 +599,7 @@ pub static DEFS: &[Def] = &[
             c("ocean", "Ocean"),
             c("retro", "Retro"),
         ]),
-        S("copland"),
+        S("tokyo-night"),
         App,
         "The colour theme.",
     ),
@@ -2403,7 +2403,7 @@ mod tests {
         let t = def(key::THEME).unwrap();
         let choices = t.choices();
         assert_eq!(choices.iter().map(|(v, _)| v.as_str().unwrap()).collect::<Vec<_>>(), names);
-        assert_eq!(t.default_value(), json!("copland"));
+        assert_eq!(t.default_value(), json!("tokyo-night"));
         for (i, (value, label)) in choices.iter().enumerate() {
             let name = value.as_str().unwrap();
             assert!(choices[..i].iter().all(|(v, l)| v != value && !l.eq_ignore_ascii_case(label)), "{name} is listed twice");
@@ -2650,7 +2650,7 @@ mod tests {
         // a headless run reads the shared values, not the app's and not the TUI's own seed
         let head = Settings::parse(FILE, Reader::Headless).unwrap();
         assert_eq!(head.lookup(key::TEMPERATURE), (json!(0.3), Source::Saved));
-        assert_eq!(head.lookup(key::THEME), (json!("copland"), Source::BuiltIn));
+        assert_eq!(head.lookup(key::THEME), (json!("tokyo-night"), Source::BuiltIn));
         assert_eq!(head.lookup(key::SEED), (json!(42), Source::BuiltIn));
         let row = head.row(key::THEME).unwrap();
         assert!(!row.read && row.saved.is_none());

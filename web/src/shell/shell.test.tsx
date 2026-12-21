@@ -168,25 +168,25 @@ describe("the shell", () => {
 
   it("walks the themes: each is shown as it is reached, Enter keeps one, Esc goes back", async () => {
     const user = await open();
-    expect(document.documentElement.dataset.theme).toBe("copland");
+    expect(document.documentElement.dataset.theme).toBe("tokyo-night");
     await user.keyboard("{F1}{ArrowLeft}");
     expect(screen.getByRole("menu", { name: "View" })).toBeTruthy();
     await user.click(screen.getByText("Theme"));
     expect(entryLabels()).toEqual(d.themes.themes.map((t) => t.label));
     await user.keyboard("{ArrowDown}{ArrowDown}");
-    expect(document.documentElement.dataset.theme).toBe("silver");
-    expect(document.querySelector(".menu-foot")?.textContent).toBe(d.themes.themes[2]?.description);
+    expect(document.documentElement.dataset.theme).toBe("minimal");
+    expect(document.querySelector(".menu-foot")?.textContent).toBe(d.themes.themes[14]?.description);
     // Esc: back to the View menu, and the theme in force again
     await user.keyboard("{Escape}");
-    expect(document.documentElement.dataset.theme).toBe("copland");
+    expect(document.documentElement.dataset.theme).toBe("tokyo-night");
     expect(screen.getByRole("menu", { name: "View" })).toBeTruthy();
     await user.click(screen.getByText("Theme"));
     await user.keyboard("{ArrowDown}{Enter}");
-    expect(sets().at(-1)).toEqual({ values: { [SETTING.display_theme]: "night" }, scope: "session" });
-    await screen.findByText("Theme = Night");
+    expect(sets().at(-1)).toEqual({ values: { [SETTING.display_theme]: "rose-pine" }, scope: "session" });
+    await screen.findByText("Theme = Rose Pine");
     await user.keyboard("{Escape}{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
-    expect(document.documentElement.dataset.theme).toBe("night");
+    expect(document.documentElement.dataset.theme).toBe("rose-pine");
   });
 
   it("gives a dialog the keyboard and gives it back where it was", async () => {

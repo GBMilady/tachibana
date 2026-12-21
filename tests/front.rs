@@ -153,7 +153,7 @@ fn describe_returns_every_table(d: &mut dyn Door) {
 
     // themes: the eighteen, as tools/themes.json has them
     let file: Value = serde_json::from_str(&source("tools/themes.json").expect("tools/themes.json")).unwrap();
-    assert_eq!((&all["themes"]["themes"], &all["themes"]["roles"], all["themes"]["default"].as_str()), (&file["themes"], &file["roles"], Some("copland")));
+    assert_eq!((&all["themes"]["themes"], &all["themes"]["roles"], all["themes"]["default"].as_str()), (&file["themes"], &file["roles"], Some("tokyo-night")));
     assert_eq!(all["themes"]["themes"].as_array().unwrap().len(), 18);
     assert_eq!(json!(settings::def(settings::key::THEME).unwrap().default_value()), all["themes"]["default"]);
 

@@ -47,13 +47,13 @@
 .rich-md h1 {
   font-size: 1.25rem;
   padding-bottom: var(--s1);
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px solid var(--hairline);
 }
 
 .rich-md h2 {
   font-size: 1.08rem;
   padding-bottom: 3px;
-  border-bottom: 1px solid color-mix(in srgb, var(--rule) 70%, transparent);
+  border-bottom: 1px solid var(--hairline-subtle);
 }
 
 .rich-md h3 {
@@ -88,7 +88,7 @@
 
 .rich-md hr {
   border: 0;
-  border-top: 1px solid var(--rule);
+  border-top: 1px solid var(--hairline);
   margin: var(--s3) 0;
 }
 
@@ -131,10 +131,10 @@
 /* ---- Blockquotes ---- */
 .rich-md blockquote {
   margin: 0 0 var(--s2) 0;
-  padding: var(--s1) var(--s3);
-  border-left: 3px solid var(--accent);
-  background: color-mix(in srgb, var(--raised) 65%, var(--surface));
-  border-radius: 0 var(--ctl-r) var(--ctl-r) 0;
+  padding: var(--s2) var(--s3);
+  border-left: 2px solid var(--accent);
+  background: var(--surface-1);
+  border-radius: 0;
   color: var(--muted);
 }
 
@@ -147,18 +147,19 @@
   font-family: var(--mono);
   font-size: 0.88em;
   padding: 1px 5px;
-  border-radius: var(--ctl-r);
-  background: var(--raised);
-  border: 1px solid color-mix(in srgb, var(--rule) 75%, transparent);
+  border-radius: 0;
+  background: var(--surface-1);
+  border: 1px solid var(--hairline-subtle);
   color: var(--text);
 }
 
 /* ---- Fenced code blocks & Copy bar ---- */
 .md-code-block {
   margin: 0 0 var(--s2) 0;
-  border: 1px solid var(--rule);
-  border-radius: var(--ctl-r);
-  background: var(--raised);
+  border: 1px solid var(--hairline-subtle);
+  border-left: 2px solid var(--accent);
+  border-radius: 0;
+  background: var(--surface-1);
   overflow: hidden;
 }
 
@@ -168,8 +169,8 @@
   justify-content: space-between;
   gap: var(--s2);
   padding: 4px 10px;
-  border-bottom: 1px solid var(--rule);
-  background: color-mix(in srgb, var(--raised) 72%, var(--surface));
+  border-bottom: 1px solid var(--hairline-subtle);
+  background: var(--surface-2);
 }
 
 .md-code-lang {
@@ -185,19 +186,21 @@
   line-height: 1;
   color: var(--muted);
   padding: 3px 8px;
-  border: 1px solid var(--rule);
-  border-radius: var(--ctl-r);
-  background: var(--surface);
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
   transition: border-color var(--quick), color var(--quick), background var(--quick);
 }
 
 .md-code-copy:hover {
-  border-color: var(--accent);
+  border-color: var(--hairline-strong);
+  background: var(--surface-1);
   color: var(--text);
 }
 
 .md-code-copy[data-copied="true"] {
-  border-color: var(--good);
+  border-color: color-mix(in srgb, var(--good) 45%, transparent);
+  background: color-mix(in srgb, var(--good) 10%, transparent);
   color: var(--good);
 }
 
@@ -205,7 +208,7 @@
   margin: 0;
   padding: 10px 12px;
   overflow-x: auto;
-  background: var(--surface);
+  background: var(--surface-1);
   color: var(--text);
   font-family: var(--mono);
   font-size: var(--t-small);
@@ -225,8 +228,10 @@
 .md-table-wrap {
   margin: 0 0 var(--s2) 0;
   overflow-x: auto;
-  border: 1px solid var(--rule);
-  border-radius: var(--ctl-r);
+  border: 1px solid var(--hairline-subtle);
+  border-left: 2px solid var(--accent);
+  border-radius: 0;
+  background: var(--surface-1);
 }
 
 .md-table {
@@ -239,15 +244,15 @@
   text-align: left;
   font-weight: 600;
   color: var(--muted);
-  background: var(--raised);
+  background: var(--surface-2);
   padding: 6px 10px;
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px solid var(--hairline);
   white-space: nowrap;
 }
 
 .md-table td {
   padding: 6px 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--rule) 55%, transparent);
+  border-bottom: 1px solid var(--hairline-subtle);
   color: var(--text);
   vertical-align: top;
 }
@@ -275,9 +280,9 @@
   font-family: var(--mono);
   font-size: var(--t-key);
   padding: 1px 6px;
-  border-radius: var(--ctl-r);
-  border: 1px solid var(--rule);
-  background: var(--raised);
+  border-radius: 0;
+  border: 1px solid var(--hairline-subtle);
+  background: var(--surface-1);
   color: var(--muted);
 }
 
@@ -289,7 +294,10 @@
 
 .rich-md .katex-display {
   margin: var(--s2) 0;
-  padding: var(--s1) 0;
+  padding: var(--s2) var(--s3);
+  background: var(--surface-1);
+  border-left: 2px solid var(--accent);
+  border-radius: 0;
   overflow-x: auto;
   overflow-y: hidden;
   max-width: 100%;

@@ -1008,9 +1008,9 @@ fn tab_walks_the_panes_of_every_view() {
 fn settings_are_applied_at_start_and_a_view_control_saves_nothing() {
     let dir = lab_tmp("shell-settings");
     let path = dir.join("settings.json");
-    // built in: the Copland theme, 24-bit until `run` has asked the terminal, the mouse on
+    // built in: the Tokyo Night theme, 24-bit until `run` has asked the terminal, the mouse on
     let mut a = app();
-    assert_eq!((a.theme.name(), a.depth, a.density, a.mouse_capture, a.hints_on, a.balloons, a.dwell), ("copland", Depth::True, Density::Auto, true, true, Balloons::HoverAndKey, Duration::from_millis(400)));
+    assert_eq!((a.theme.name(), a.depth, a.density, a.mouse_capture, a.hints_on, a.balloons, a.dwell), ("tokyo-night", Depth::True, Density::Auto, true, true, Balloons::HoverAndKey, Duration::from_millis(400)));
     assert_eq!((a.temperature, a.top_p, a.max_tokens, a.seed, a.seed_random, a.qat, a.k_override, a.n64_pace, a.heat), (0.7, 0.9, 128, 42, [false, false, true, false, false, false], true, None, false, false));
     assert_eq!((a.mem_limit, a.arena_nway, a.measure, a.double_click), (u64::MAX, None, Some(100), Duration::from_millis(400)));
     // what `run` found the terminal to have is what the depth `auto` means
@@ -1093,7 +1093,7 @@ fn settings_are_applied_at_start_and_a_view_control_saves_nothing() {
     c.use_settings(refused);
     assert!(c.status.starts_with("settings: ") && c.status.contains("not valid JSON"), "{}", c.status);
     assert!(rows(&mut c, 160, 30)[29].starts_with(" ! settings: "));
-    assert_eq!((c.theme.name(), c.ctx.settings().save_to.is_none(), c.view), ("copland", true, View::Playground));
+    assert_eq!((c.theme.name(), c.ctx.settings().save_to.is_none(), c.view), ("tokyo-night", true, View::Playground));
     key(&mut c, KeyCode::Char('t'));
     c.act(Act::SamplingSave);
     assert_eq!(c.status, settings::NOT_SAVED);
@@ -1164,7 +1164,7 @@ fn a_hostile_settings_file_never_reaches_an_app_built_for_a_test() {
     let clean = dump("clean", None, false);
     let hostile = dump("hostile", Some(HOSTILE), true);
     let corrupt = dump("corrupt", Some("{ nope"), true);
-    assert!(clean.contains("theme copland depth True") && clean.contains("mouse true hints true density Auto balloons HoverAndKey"), "{clean}");
+    assert!(clean.contains("theme tokyo-night depth True") && clean.contains("mouse true hints true density Auto balloons HoverAndKey"), "{clean}");
     assert!(clean == hostile, "a settings file reached a test app:\n--- no file\n{clean}\n--- hostile file\n{hostile}");
     assert_eq!(clean, corrupt, "a file that cannot be read reached a test app");
     // the files are as they were, and nothing else appeared beside them
