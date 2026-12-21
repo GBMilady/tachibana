@@ -27,7 +27,9 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
+#[cfg(not(unix))]
+use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,16 +50,93 @@ const MAX_LOCK_READ_BYTES: usize = 512;
 #[cfg(unix)]
 mod sys_flock {
     use std::ffi::c_int;
-    use std::fs::File;
+    use std::fs::{File, OpenOptions};
     use std::io;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::os::unix::io::AsRawFd;
+    use std::path::Path;
 
     pub const LOCK_EX: c_int = 2;
     pub const LOCK_NB: c_int = 4;
     pub const LOCK_UN: c_int = 8;
 
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub const O_NOFOLLOW: c_int = 0x0100;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub const O_CLOEXEC: c_int = 0x1000000;
+
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        )
+    ))]
+    pub const O_NOFOLLOW: c_int = 0x10000;
+    #[cfg(all(
+        target_os = "linux",
+        not(any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        ))
+    ))]
+    pub const O_NOFOLLOW: c_int = 0x20000;
+    #[cfg(target_os = "linux")]
+    pub const O_CLOEXEC: c_int = 0x80000;
+
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+    pub const O_NOFOLLOW: c_int = 0;
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+    pub const O_CLOEXEC: c_int = 0;
+
     extern "C" {
         fn flock(fd: c_int, operation: c_int) -> c_int;
+        fn geteuid() -> u32;
+    }
+
+    pub fn current_euid() -> u32 {
+        // SAFETY: `geteuid()` is a standard POSIX syscall with no pointer arguments or failure modes.
+        unsafe { geteuid() }
+    }
+
+    /// Safely open a lock file without following symlinks (`O_NOFOLLOW | O_CLOEXEC`) and verify
+    /// that the opened descriptor refers to a regular file owned by the current effective UID
+    /// (when opened for writing) before any flock/truncation/write occurs.
+    pub fn open_lock_file_nofollow(path: &Path, writable: bool) -> io::Result<File> {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        if writable {
+            opts.write(true).create(true).truncate(false).mode(0o600);
+        }
+        let flags = O_NOFOLLOW | O_CLOEXEC;
+        if flags != 0 {
+            opts.custom_flags(flags);
+        }
+        let file = opts.open(path)?;
+        let meta = file.metadata()?;
+        if !meta.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "lock path is not a regular file",
+            ));
+        }
+        if writable {
+            let euid = current_euid();
+            if meta.uid() != euid {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "lock file is owned by uid {} instead of current effective uid {euid}",
+                        meta.uid()
+                    ),
+                ));
+            }
+        }
+        Ok(file)
     }
 
     /// Attempt a non-blocking exclusive advisory lock on `file`, retrying on `EINTR`.
@@ -765,8 +844,11 @@ where
 
     let lock_key = canonical_lock_key(&config.lock_path);
     let local_reservation = LocalLockReservation::try_acquire(lock_key).map_err(|()| {
-        let holder = File::open(&config.lock_path)
-            .ok()
+        #[cfg(unix)]
+        let opened = sys_flock::open_lock_file_nofollow(&config.lock_path, false).ok();
+        #[cfg(not(unix))]
+        let opened = File::open(&config.lock_path).ok();
+        let holder = opened
             .and_then(|mut f| read_lock_holder_safe(&mut f))
             .or_else(|| Some(format!("pid={} (in-process)", std::process::id())));
         let message = format!(
@@ -784,19 +866,15 @@ where
 
     #[cfg(unix)]
     let mut file = {
-        let mut f = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&config.lock_path)
-            .map_err(|err| GpuGuardError::Io {
+        let mut f = sys_flock::open_lock_file_nofollow(&config.lock_path, true).map_err(|err| {
+            GpuGuardError::Io {
                 lock_path: config.lock_path.clone(),
                 message: format!(
-                    "failed to open GPU lock file {}: {err}",
+                    "failed to safely open GPU lock file {} (O_NOFOLLOW): {err}",
                     config.lock_path.display()
                 ),
-            })?;
+            }
+        })?;
 
         if let Err(err) = sys_flock::try_lock_exclusive(&f) {
             if err.kind() == std::io::ErrorKind::WouldBlock {
@@ -974,13 +1052,21 @@ fn probe_lock_file(lock_path: &Path) -> (bool, Option<String>) {
         held.contains(&lock_key)
     };
     if held_in_process {
-        let holder = File::open(lock_path)
-            .ok()
+        #[cfg(unix)]
+        let opened = sys_flock::open_lock_file_nofollow(lock_path, false).ok();
+        #[cfg(not(unix))]
+        let opened = File::open(lock_path).ok();
+        let holder = opened
             .and_then(|mut f| read_lock_holder_safe(&mut f))
             .or_else(|| Some(format!("pid={} (in-process)", std::process::id())));
         return (true, holder);
     }
 
+    #[cfg(unix)]
+    let Ok(mut file) = sys_flock::open_lock_file_nofollow(lock_path, false) else {
+        return (false, None);
+    };
+    #[cfg(not(unix))]
     let Ok(mut file) = File::open(lock_path) else {
         return (false, None);
     };
@@ -1789,5 +1875,38 @@ mod tests {
         // Completing checkpoint wakes instead of entering Sleeping/Cold.
         assert_eq!(lc.complete_checkpoint(), NodePowerState::Waking);
         assert_eq!(lc.complete_wake(), Ok(NodePowerState::Warm));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acquire_gpu_lock_refuses_symlink_without_truncating_target() {
+        let victim_path = unique_test_lock_path("symlink-victim");
+        let lock_path = unique_test_lock_path("symlink-lock");
+        let sentinel = "important-victim-content-must-not-be-truncated\n";
+        std::fs::write(&victim_path, sentinel).expect("write victim file");
+        std::os::unix::fs::symlink(&victim_path, &lock_path).expect("create symlink at lock_path");
+
+        let cfg = GpuGuardConfig {
+            lock_path: lock_path.clone(),
+            watched_processes: Vec::new(),
+            allow_concurrent: false,
+            respect_env_override: false,
+            scan_processes: false,
+        };
+
+        let err = acquire_gpu_lock(&cfg).expect_err("symlink at lock_path must be refused");
+        assert!(
+            matches!(err, GpuGuardError::Io { .. }),
+            "expected Io error refusing symlink, got: {err:?}"
+        );
+
+        let victim_after = std::fs::read_to_string(&victim_path).expect("read victim after refusal");
+        assert_eq!(
+            victim_after, sentinel,
+            "symlink target must never be followed or truncated"
+        );
+
+        let _ = std::fs::remove_file(&lock_path);
+        let _ = std::fs::remove_file(&victim_path);
     }
 }

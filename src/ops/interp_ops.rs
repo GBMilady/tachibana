@@ -555,6 +555,9 @@ pub fn trace_flow(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
     let mut sv = l.spec_value()?;
     text_into(ctx, &mut l, &mut sv, "text", "tokens")?;
     let spec: trace::flow::FlowSpec = lab::parse_spec("trace_flow", sv)?;
+    if !spec.interventions.is_empty() || !spec.doses.is_empty() {
+        enforce_steer_guard(ctx)?;
+    }
     let sessions = if spec.compare_base && (!spec.interventions.is_empty() || !spec.doses.is_empty()) { 2 } else { 1 };
     let (e, m, _hold) = model_and_hold(ctx, &mut l, sessions)?;
     let _captures = hold_captures(ctx, "trace_flow", &e, trace::flow::capture_bytes(&m, &spec))?;
@@ -648,6 +651,7 @@ pub fn neuron_edit_schema() -> Value {
 }
 
 pub fn neuron_edit(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
+    enforce_steer_guard(ctx)?;
     let mut l = Lab::new("neuron_edit", a, &["model", "doc_texts", "prompt_texts", "spec", "out_dir"])?;
     let mut sv = l.spec_value()?;
     texts_into(ctx, &mut l, &mut sv, "doc_texts", "docs")?;
@@ -750,15 +754,12 @@ pub fn steer_apply_schema() -> Value {
     schema(&[p_model(), v, vp, p_texts("prompt_texts", "fill `spec.prompts`."), sc::spec("docs/steer.md, `ApplySpec`", body)], &["model", "spec"])
 }
 
-/// Enforces `ctx.steer_guard` kill-switch and Tier-4 session latch before live steering.
-fn enforce_steer_guard(ctx: &Ctx) -> Result<()> {
-    let guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
-    if guard.session_latched_tier4 || !guard.steering_mutation_enabled {
-        return Err(super::forbidden(
-            "steering blocked by steer_guard (Tier-4 session latch or mutation kill-switch active)",
-        ));
-    }
-    Ok(())
+const MAX_STEER_SCALE: f32 = 10_000.0;
+
+/// Enforces `ctx.steer_guard` kill-switch and Tier-4 session latch before live steering
+/// or activation editing.
+pub(crate) fn enforce_steer_guard(ctx: &Ctx) -> Result<()> {
+    ctx.enforce_steer_guard()
 }
 
 pub fn steer_apply(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
@@ -767,9 +768,33 @@ pub fn steer_apply(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
     let mut sv = l.spec_value()?;
     texts_into(ctx, &mut l, &mut sv, "prompt_texts", "prompts")?;
     let spec: steer::vector::ApplySpec = lab::parse_spec("steer_apply", sv)?;
+    if !spec.scale.is_finite() || spec.scale.abs() > MAX_STEER_SCALE {
+        return Err(bad(format!(
+            "steer_apply: spec.scale ({}) must be finite and within [-{MAX_STEER_SCALE}, {MAX_STEER_SCALE}]",
+            spec.scale
+        )));
+    }
     let vector = vector_of(&mut l)?;
+    if vector.vector.iter().any(|x| !x.is_finite()) {
+        return Err(bad("steer_apply: steering vector contains non-finite values"));
+    }
     check_norm_matched("steer_apply", &vector, spec.norm_matched)?;
     let (e, m, _hold) = model_and_hold(ctx, &mut l, 2)?;
+    {
+        let mut guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
+        let exceeds_guard_safe_dose =
+            spec.norm_matched && (spec.scale.abs() as f64) > guard.policy().max_safe_dose;
+        let _ = guard.record_op_audit(
+            "steer_apply",
+            json!({
+                "model": e.id,
+                "site": vector.site,
+                "scale": spec.scale,
+                "norm_matched": spec.norm_matched,
+                "exceeds_guard_safe_dose": exceeds_guard_safe_dose,
+            }),
+        );
+    }
     let report = or_cancelled(steer::vector::apply(&m, &vector, &spec, &ctl.cancel)?)?;
     done(ctx, ctl, "steer_apply", &report, &[&e], None)
 }
@@ -812,10 +837,34 @@ pub fn steer_sweep(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
     texts_into(ctx, &mut l, &mut sv, "pos_texts", "pos_docs")?;
     texts_into(ctx, &mut l, &mut sv, "neg_texts", "neg_docs")?;
     let spec: steer::vector::SweepSpec = lab::parse_spec("steer_sweep", sv)?;
+    if let Some(&bad_scale) = spec
+        .scales
+        .iter()
+        .find(|s| !s.is_finite() || s.abs() > MAX_STEER_SCALE)
+    {
+        return Err(bad(format!(
+            "steer_sweep: scale ({bad_scale}) must be finite and within [-{MAX_STEER_SCALE}, {MAX_STEER_SCALE}]"
+        )));
+    }
     let vector = vector_of(&mut l)?;
+    if vector.vector.iter().any(|x| !x.is_finite()) {
+        return Err(bad("steer_sweep: steering vector contains non-finite values"));
+    }
     check_norm_matched("steer_sweep", &vector, spec.norm_matched)?;
     let out_dir = l.out_dir()?;
     let (e, m, _hold) = model_and_hold(ctx, &mut l, 2)?;
+    {
+        let mut guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = guard.record_op_audit(
+            "steer_sweep",
+            json!({
+                "model": e.id,
+                "site": vector.site,
+                "n_scales": spec.scales.len(),
+                "norm_matched": spec.norm_matched,
+            }),
+        );
+    }
     let report = or_cancelled(steer::vector::sweep(&m, &vector, &spec, &ctl.cancel)?)?;
     done(ctx, ctl, "steer_sweep", &report, &[&e], out_dir.as_ref())
 }
@@ -1343,5 +1392,130 @@ mod tests {
         .expect("admin_reset_tier4");
         ctx.call(&admin, "steer-apply-restored", "steer_apply", apply_args)
             .expect("steer_apply after admin_reset_tier4");
+    }
+
+    #[test]
+    fn mutation_kill_switch_blocks_neuron_edit_trace_flow_edits_and_prefix_splice_edits() {
+        use crate::bus::Caller;
+        use crate::resources::{FixedProbe, Governor};
+
+        let root = fixtures().join("root_tiny");
+        let probe = Arc::new(FixedProbe::machine(64 << 30, 32 << 30, 8));
+        let gov = Governor::new(probe, Default::default(), None);
+        let ctx = Ctx::open_with(root, gov).expect("open root_tiny Ctx");
+        let admin = Caller::cli();
+        let dim = ctx.resolve("tiny-dense").unwrap().cfg.unwrap().dim;
+        let steer_vec = vec![0.5f32; dim];
+
+        // Engage kill-switch: steering_mutation_enabled = false.
+        ctx.call(
+            &admin,
+            "kill-all-off",
+            "steer_guard",
+            json!({"action": "set_mutation_enabled", "enabled": false, "reason": "full kill-switch test"}),
+        )
+        .expect("set_mutation_enabled false");
+
+        // 1. neuron_edit MUST be blocked.
+        let err_neuron = neuron_edit(
+            &ctx,
+            json!({
+                "model": "tiny-dense",
+                "spec": {
+                    "interventions": [{"kind": "ablate", "layer": 0, "indices": [0]}],
+                    "quants": ["fp32"],
+                    "prompts": [[1, 2, 3]]
+                }
+            }),
+            &JobCtl::new("neuron-edit-killed"),
+        )
+        .unwrap_err();
+        assert!(crate::ops::is_forbidden(&err_neuron), "expected Forbidden on neuron_edit, got: {err_neuron:#}");
+
+        // 2. trace_flow WITH interventions or doses MUST be blocked.
+        let err_flow_inter = ctx
+            .call(
+                &admin,
+                "flow-inter-killed",
+                "trace_flow",
+                json!({
+                    "model": "tiny-dense",
+                    "spec": {
+                        "tokens": [1, 2, 3],
+                        "interventions": [{"kind": "ablate", "layer": 0, "indices": [0]}]
+                    }
+                }),
+            )
+            .unwrap_err();
+        assert!(
+            crate::ops::is_forbidden(&err_flow_inter),
+            "expected Forbidden on trace_flow with interventions, got: {err_flow_inter:#}"
+        );
+
+        let err_flow_dose = ctx
+            .call(
+                &admin,
+                "flow-dose-killed",
+                "trace_flow",
+                json!({
+                    "model": "tiny-dense",
+                    "spec": {
+                        "tokens": [1, 2, 3],
+                        "doses": [{"site": "resid_post.0", "vector": steer_vec.clone(), "scale": 0.5}]
+                    }
+                }),
+            )
+            .unwrap_err();
+        assert!(
+            crate::ops::is_forbidden(&err_flow_dose),
+            "expected Forbidden on trace_flow with doses, got: {err_flow_dose:#}"
+        );
+
+        // Read-only trace_flow (no interventions/doses) MUST still succeed.
+        ctx.call(
+            &admin,
+            "flow-readonly-ok",
+            "trace_flow",
+            json!({
+                "model": "tiny-dense",
+                "spec": {"tokens": [1, 2, 3]}
+            }),
+        )
+        .expect("read-only trace_flow should succeed when kill-switch is active");
+
+        // 3. prefix_splice_eval WITH non-empty arm edits MUST be blocked.
+        let err_splice_edit = ctx
+            .call(
+                &admin,
+                "splice-edit-killed",
+                "prefix_splice_eval",
+                json!({
+                    "model": "tiny-dense",
+                    "prefix_tokens": [1, 2],
+                    "arms": [{
+                        "id": "edited",
+                        "suffix_tokens": [3, 4],
+                        "edits": [{"site": "resid_post.0", "op": "add", "vector": steer_vec, "scale": 0.5}]
+                    }]
+                }),
+            )
+            .unwrap_err();
+        assert!(
+            crate::ops::is_forbidden(&err_splice_edit),
+            "expected Forbidden on prefix_splice_eval with edits, got: {err_splice_edit:#}"
+        );
+
+        // Read-only prefix_splice_eval (no arm edits) MUST still succeed.
+        ctx.call(
+            &admin,
+            "splice-readonly-ok",
+            "prefix_splice_eval",
+            json!({
+                "model": "tiny-dense",
+                "prefix_tokens": [1, 2],
+                "arms": [{"id": "clean", "suffix_tokens": [3, 4]}]
+            }),
+        )
+        .expect("read-only prefix_splice_eval should succeed when kill-switch is active");
     }
 }

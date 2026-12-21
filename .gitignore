@@ -5,6 +5,7 @@ target/
 ._*
 *.orig
 *.rej
+.tachibana/
 /reports/
 /flags/
 /_scratch/

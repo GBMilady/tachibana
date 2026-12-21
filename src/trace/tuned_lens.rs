@@ -560,10 +560,16 @@ pub struct TunedLensLayer {
     /// Held-out validation MSE after translation (when a validation split was available).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub val_mse_tuned: Option<f32>,
+    /// Held-out validation KL(final || raw) in nats (when holdout logits were available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub val_kl_raw: Option<f64>,
+    /// Held-out validation KL(final || tuned) in nats (when holdout logits were available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub val_kl_tuned: Option<f64>,
     /// Ridge regularization `lambda` selected on the held-out validation split.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_ridge_lambda: Option<f32>,
-    /// `true` if held-out `val_mse_tuned >= val_mse_raw` (translator did not generalize).
+    /// `true` if held-out `val_kl_tuned >= val_kl_raw` OR `val_mse_tuned >= val_mse_raw` (translator did not generalize).
     #[serde(default)]
     pub overfit_warning: bool,
     /// Diagnostic warnings emitted during fitting (e.g., rank clamping, Cholesky fallback, overfit).
@@ -588,6 +594,8 @@ impl TunedLensLayer {
             n_samples: 0,
             val_mse_raw: None,
             val_mse_tuned: None,
+            val_kl_raw: None,
+            val_kl_tuned: None,
             selected_ridge_lambda: None,
             overfit_warning: false,
             warnings: Vec::new(),
@@ -668,9 +676,12 @@ pub struct TunedLensModel {
     /// `true` if held-out `val_mse_tuned >= val_mse_raw` overall or on any non-final layer.
     #[serde(default)]
     pub overfit_warning: bool,
-    /// SHA-256 hex digests of every training sequence seen during `fit_tuned_lens` (for overlap detection).
+    /// SHA-256 hex digests of every unique training sequence seen during `fit_tuned_lens` (for overlap detection).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub train_sequence_hashes: Vec<String>,
+    /// SHA-256 hex digests of training sequence prefixes (lengths `2..=4`, capped) for shared-prefix overlap detection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub train_prefix_hashes: Vec<String>,
     /// Model-level scientific honesty warnings emitted during fitting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -724,6 +735,11 @@ impl TunedLensModel {
     }
 }
 
+/// Maximum number of prefix hashes stored on [`TunedLensModel`] to avoid artifact bloat.
+const MAX_TRAIN_PREFIX_HASHES: usize = 4096;
+/// Minimum shared prefix length required to flag overlap for sequences of length `>= 4`.
+const MIN_PREFIX_OVERLAP_LEN: usize = 4;
+
 /// Deterministic SHA-256 hex digest of a token sequence (used to detect train/eval overlap).
 fn hash_token_sequence(tokens: &[u32]) -> String {
     let mut hasher = Sha256::new();
@@ -738,6 +754,87 @@ fn hash_token_sequence(tokens: &[u32]) -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
+}
+
+/// Deduplicates exact token sequences while preserving first-seen order.
+/// Returns `(unique_sequences, duplicates_removed)`.
+fn deduplicate_sequences(sequences: &[Vec<u32>]) -> (Vec<Vec<u32>>, usize) {
+    let mut seen = BTreeSet::new();
+    let mut unique = Vec::with_capacity(sequences.len());
+    let mut removed = 0usize;
+    for seq in sequences {
+        let h = hash_token_sequence(seq);
+        if seen.insert(h) {
+            unique.push(seq.clone());
+        } else {
+            removed += 1;
+        }
+    }
+    (unique, removed)
+}
+
+/// Collects capped rolling prefix hashes (prioritizing length `4`, then lengths `3` and `2`
+/// for short-sequence overlap detection) across unique training sequences.
+fn collect_train_prefix_hashes(sequences: &[Vec<u32>]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for prefix_len in [MIN_PREFIX_OVERLAP_LEN, 3, 2] {
+        for seq in sequences {
+            if out.len() >= MAX_TRAIN_PREFIX_HASHES {
+                return out;
+            }
+            if seq.len() >= prefix_len {
+                let h = hash_token_sequence(&seq[..prefix_len]);
+                if seen.insert(h.clone()) {
+                    out.push(h);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Checks whether `eval_tokens` overlaps with training sequences by exact sequence hash
+/// or by sharing a prefix of length `>= min(4, eval_tokens.len())` (when `eval_tokens.len() >= 2`)
+/// or having an entire training sequence of length `>= 2` as a prefix (catching `train = eval[..n-1]`).
+fn detect_train_eval_overlap(
+    eval_tokens: &[u32],
+    train_sequence_hashes: &[String],
+    train_prefix_hashes: &[String],
+) -> Option<&'static str> {
+    let eval_hash = hash_token_sequence(eval_tokens);
+    if train_sequence_hashes.iter().any(|h| h == &eval_hash) {
+        return Some("exact sequence match");
+    }
+    if eval_tokens.len() < 2 {
+        return None;
+    }
+
+    let min_prefix = eval_tokens.len().min(MIN_PREFIX_OVERLAP_LEN);
+    let eval_prefix_hash = hash_token_sequence(&eval_tokens[..min_prefix]);
+    if train_prefix_hashes.iter().any(|h| h == &eval_prefix_hash) {
+        return Some("shared prefix match");
+    }
+
+    // Also catch any training sequence that is an exact prefix of `eval_tokens` (e.g., `train = eval[..n-1]`,
+    // including short `train.len() < 4` or legacy artifacts without `train_prefix_hashes`).
+    let mut candidate_lens = Vec::with_capacity(4);
+    if eval_tokens.len() > 2 {
+        candidate_lens.push(eval_tokens.len() - 1);
+    }
+    for k in 2..eval_tokens.len().min(MIN_PREFIX_OVERLAP_LEN) {
+        if !candidate_lens.contains(&k) {
+            candidate_lens.push(k);
+        }
+    }
+    for k in candidate_lens {
+        let h = hash_token_sequence(&eval_tokens[..k]);
+        if train_sequence_hashes.iter().any(|th| th == &h) {
+            return Some("shared prefix match (training sequence is a prefix of eval)");
+        }
+    }
+
+    None
 }
 
 /// Computes a safe regularized rank given `n_samples` to prevent small-sample memorization.
@@ -997,6 +1094,8 @@ pub fn fit_layer_translator(
         n_samples: n,
         val_mse_raw: None,
         val_mse_tuned: None,
+        val_kl_raw: None,
+        val_kl_tuned: None,
         selected_ridge_lambda: Some(ridge_lambda),
         overfit_warning: false,
         warnings,
@@ -1223,7 +1322,135 @@ fn ridge_candidate_grid(base_lambda: f32) -> Vec<f32> {
     grid
 }
 
-/// Fit one layer translator with held-out validation ridge selection and overfit detection.
+/// Evaluates mean `KL(final || layer)` across validation residuals using `unembed`.
+fn eval_validation_kl<F>(
+    val_x: &[Vec<f32>],
+    val_final_lps: &[Vec<f64>],
+    unembed: &F,
+    layer: Option<&TunedLensLayer>,
+) -> Result<f64, TraceError>
+where
+    F: Fn(&[f32]) -> Vec<f32>,
+{
+    if val_x.is_empty() || val_final_lps.is_empty() {
+        return Ok(0.0);
+    }
+    let n = val_x.len().min(val_final_lps.len());
+    let mut kl_sum = 0.0f64;
+    for (x, final_lp) in val_x.iter().zip(val_final_lps.iter()).take(n) {
+        let logits = match layer {
+            Some(l) => {
+                let translated = l.translate(x)?;
+                unembed(&translated)
+            }
+            None => unembed(x),
+        };
+        let lp = log_softmax(&logits);
+        let kl: f64 = final_lp
+            .iter()
+            .zip(&lp)
+            .map(|(&f, &s)| f.exp() * (f - s))
+            .sum::<f64>()
+            .max(0.0);
+        kl_sum += kl;
+    }
+    Ok(kl_sum / n as f64)
+}
+
+/// Fit one layer translator with held-out validation ridge selection (minimizing holdout KL
+/// when unembedding logits are available, falling back to MSE otherwise) and overfit detection.
+fn fit_layer_with_kl_validation<F>(
+    site: String,
+    layer_index: Option<usize>,
+    train_x: &[Vec<f32>],
+    train_y: &[Vec<f32>],
+    val_x: &[Vec<f32>],
+    val_y: &[Vec<f32>],
+    val_kl_ctx: Option<(&[Vec<f64>], &F)>,
+    rank: usize,
+    base_lambda: f32,
+) -> Result<TunedLensLayer, TraceError>
+where
+    F: Fn(&[f32]) -> Vec<f32>,
+{
+    let val_mse_raw = eval_raw_mse(val_x, val_y);
+    let val_kl_raw = match val_kl_ctx {
+        Some((val_final_lps, unembed)) if !val_x.is_empty() && val_final_lps.len() == val_x.len() => {
+            Some(eval_validation_kl(val_x, val_final_lps, unembed, None)?)
+        }
+        _ => None,
+    };
+    let grid = ridge_candidate_grid(base_lambda);
+
+    let mut best_layer: Option<TunedLensLayer> = None;
+    let mut best_val_mse = f32::INFINITY;
+    let mut best_val_kl: Option<f64> = None;
+    let mut best_lambda = base_lambda;
+
+    for &cand_lambda in &grid {
+        let candidate = fit_layer_translator(site.clone(), layer_index, train_x, train_y, rank, cand_lambda)?;
+        let val_mse = eval_translator_mse(&candidate, val_x, val_y)?;
+        let cand_kl = match (val_kl_raw, val_kl_ctx) {
+            (Some(_), Some((val_final_lps, unembed))) => {
+                Some(eval_validation_kl(val_x, val_final_lps, unembed, Some(&candidate))?)
+            }
+            _ => None,
+        };
+
+        let better = match (cand_kl, best_val_kl) {
+            (Some(ck), Some(bk)) => {
+                ck + 1e-7 < bk
+                    || ((ck - bk).abs() <= 1e-7
+                        && (val_mse + 1e-7 < best_val_mse
+                            || ((val_mse - best_val_mse).abs() <= 1e-7 && cand_lambda > best_lambda)))
+            }
+            (Some(_), None) => true,
+            _ => {
+                val_mse + 1e-7 < best_val_mse
+                    || ((val_mse - best_val_mse).abs() <= 1e-7 && cand_lambda > best_lambda)
+            }
+        };
+
+        if better || best_layer.is_none() {
+            best_val_mse = val_mse;
+            best_val_kl = cand_kl;
+            best_lambda = cand_lambda;
+            best_layer = Some(candidate);
+        }
+    }
+
+    let mut chosen = best_layer.expect("ridge grid is non-empty");
+    chosen.val_mse_raw = Some(val_mse_raw);
+    chosen.val_mse_tuned = Some(best_val_mse);
+    chosen.val_kl_raw = val_kl_raw;
+    chosen.val_kl_tuned = best_val_kl;
+    chosen.selected_ridge_lambda = Some(best_lambda);
+
+    let kl_overfit = match (val_kl_raw, best_val_kl) {
+        (Some(raw_kl), Some(tuned_kl)) => tuned_kl >= raw_kl,
+        _ => false,
+    };
+    let mse_overfit = best_val_mse >= val_mse_raw;
+    chosen.overfit_warning = kl_overfit || mse_overfit;
+    if chosen.overfit_warning {
+        if let (Some(raw_kl), Some(tuned_kl)) = (val_kl_raw, best_val_kl) {
+            chosen.warnings.push(format!(
+                "tuned_lens fit {}: overfit warning — held-out val_kl_tuned ({:.5}) vs val_kl_raw ({:.5}), \
+                 val_mse_tuned ({:.5}) vs val_mse_raw ({:.5}) at best ridge_lambda={:.3e}.",
+                chosen.site, tuned_kl, raw_kl, best_val_mse, val_mse_raw, best_lambda
+            ));
+        } else {
+            chosen.warnings.push(format!(
+                "tuned_lens fit {}: overfit warning — held-out val_mse_tuned ({:.5}) >= val_mse_raw ({:.5}) even at best ridge_lambda={:.3e}.",
+                chosen.site, best_val_mse, val_mse_raw, best_lambda
+            ));
+        }
+    }
+    Ok(chosen)
+}
+
+/// Fit one layer translator with held-out MSE validation ridge selection and overfit detection.
+#[cfg_attr(not(test), allow(dead_code))]
 fn fit_layer_with_validation(
     site: String,
     layer_index: Option<usize>,
@@ -1234,37 +1461,8 @@ fn fit_layer_with_validation(
     rank: usize,
     base_lambda: f32,
 ) -> Result<TunedLensLayer, TraceError> {
-    let val_mse_raw = eval_raw_mse(val_x, val_y);
-    let grid = ridge_candidate_grid(base_lambda);
-
-    let mut best_layer: Option<TunedLensLayer> = None;
-    let mut best_val_mse = f32::INFINITY;
-    let mut best_lambda = base_lambda;
-
-    for &cand_lambda in &grid {
-        let candidate = fit_layer_translator(site.clone(), layer_index, train_x, train_y, rank, cand_lambda)?;
-        let val_mse = eval_translator_mse(&candidate, val_x, val_y)?;
-        let better = val_mse + 1e-7 < best_val_mse
-            || ((val_mse - best_val_mse).abs() <= 1e-7 && cand_lambda > best_lambda);
-        if better || best_layer.is_none() {
-            best_val_mse = val_mse;
-            best_lambda = cand_lambda;
-            best_layer = Some(candidate);
-        }
-    }
-
-    let mut chosen = best_layer.expect("ridge grid is non-empty");
-    chosen.val_mse_raw = Some(val_mse_raw);
-    chosen.val_mse_tuned = Some(best_val_mse);
-    chosen.selected_ridge_lambda = Some(best_lambda);
-    chosen.overfit_warning = best_val_mse >= val_mse_raw;
-    if chosen.overfit_warning {
-        chosen.warnings.push(format!(
-            "tuned_lens fit {}: overfit warning — held-out val_mse_tuned ({:.5}) >= val_mse_raw ({:.5}) even at best ridge_lambda={:.3e}.",
-            chosen.site, best_val_mse, val_mse_raw, best_lambda
-        ));
-    }
-    Ok(chosen)
+    let no_unembed: Option<(&[Vec<f64>], &fn(&[f32]) -> Vec<f32>)> = None;
+    fit_layer_with_kl_validation(site, layer_index, train_x, train_y, val_x, val_y, no_unembed, rank, base_lambda)
 }
 
 /// Fit per-layer Tuned Lens affine translators across mid-generation tokens from `sequences`.
@@ -1291,22 +1489,18 @@ pub fn fit_tuned_lens(
         check_tokens(model, seq, "tuned_lens.fit")?;
     }
 
-    let filter_report = cfg.filter.evaluate(sequences)?;
+    let (unique_sequences, duplicates_removed) = deduplicate_sequences(sequences);
+
+    let filter_report = cfg.filter.evaluate(&unique_sequences)?;
     if filter_report.kept_count == 0 {
         return invalid("tuned_lens.fit: no positions remained after MidGenFilter");
     }
 
-    // Record deterministic SHA-256 hashes of every sequence seen during fit_tuned_lens.
-    let mut seen_hashes = BTreeSet::new();
-    let mut train_sequence_hashes = Vec::with_capacity(sequences.len());
-    for seq in sequences {
-        let h = hash_token_sequence(seq);
-        if seen_hashes.insert(h.clone()) {
-            train_sequence_hashes.push(h);
-        }
-    }
+    // Record deterministic SHA-256 hashes of every unique sequence and its rolling prefixes.
+    let train_sequence_hashes: Vec<String> = unique_sequences.iter().map(|s| hash_token_sequence(s)).collect();
+    let train_prefix_hashes = collect_train_prefix_hashes(&unique_sequences);
 
-    // Determine sequence-level deterministic validation split (20% holdout when >= 2 active seqs).
+    // Determine sequence-level deterministic validation split (20% holdout when >= 2 active unique seqs).
     let active_seq_indices: Vec<usize> = filter_report
         .kept_positions
         .iter()
@@ -1328,10 +1522,17 @@ pub fn fit_tuned_lens(
     }
 
     let sites = lens_sites(model, cfg.include_mid);
+    let mut val_capture_sites = sites.clone();
+    val_capture_sites.push(Site::Logits);
     let last_site = Site::ResidPost(model.cfg.n_layers - 1);
     let plan = cfg.common.quant;
 
-    let total_tokens: usize = sequences.iter().zip(&filter_report.kept_positions).filter(|(_, kept)| !kept.is_empty()).map(|(s, _)| s.len()).sum();
+    let total_tokens: usize = unique_sequences
+        .iter()
+        .zip(&filter_report.kept_positions)
+        .filter(|(_, kept)| !kept.is_empty())
+        .map(|(s, _)| s.len())
+        .sum();
     let total = total_tokens + sites.len();
     let mut done = 0usize;
 
@@ -1339,23 +1540,26 @@ pub fn fit_tuned_lens(
     let mut train_targets_final: Vec<Vec<f32>> = Vec::new();
     let mut val_inputs_by_site: Vec<Vec<Vec<f32>>> = vec![Vec::new(); sites.len()];
     let mut val_targets_final: Vec<Vec<f32>> = Vec::new();
+    let mut val_final_lps: Vec<Vec<f64>> = Vec::new();
 
-    for (seq_idx, (seq, kept)) in sequences.iter().zip(&filter_report.kept_positions).enumerate() {
+    for (seq_idx, (seq, kept)) in unique_sequences.iter().zip(&filter_report.kept_positions).enumerate() {
         if kept.is_empty() {
             continue;
         }
+        let is_val = val_seq_set.contains(&seq_idx);
+        let capture_sites = if is_val { val_capture_sites.clone() } else { sites.clone() };
         let base_done = done;
-        let traces = capture_run(model, plan, cfg.common.top_k, seq, sites.clone(), cancel, |step| {
+        let traces = capture_run(model, plan, cfg.common.top_k, seq, capture_sites, cancel, |step| {
             progress(Progress { done: base_done + step, total, label: "capture".into() });
         })?;
         done += seq.len();
 
-        let is_val = val_seq_set.contains(&seq_idx);
         for &p in kept {
             let trace = &traces[p];
             let y = need(trace, last_site)?.to_vec();
             if is_val {
                 val_targets_final.push(y);
+                val_final_lps.push(log_softmax(need(trace, Site::Logits)?));
                 for (si, &site) in sites.iter().enumerate() {
                     val_inputs_by_site[si].push(need(trace, site)?.to_vec());
                 }
@@ -1370,9 +1574,16 @@ pub fn fit_tuned_lens(
 
     let has_val = !val_targets_final.is_empty();
     let mut model_warnings = Vec::new();
+    if duplicates_removed > 0 {
+        model_warnings.push(format!(
+            "Removed {duplicates_removed} duplicate training sequence(s) before train/validation split \
+             ({} unique sequence(s) retained) to prevent holdout leakage.",
+            unique_sequences.len()
+        ));
+    }
     if !has_val {
         model_warnings.push(
-            "Only 1 active training sequence provided: cannot hold out a sequence-level validation split to check generalization."
+            "Only 1 active unique training sequence provided: cannot hold out a sequence-level validation split to check generalization."
                 .to_string(),
         );
     }
@@ -1383,6 +1594,7 @@ pub fn fit_tuned_lens(
     let mut val_layer_count = 0usize;
     let mut any_layer_overfit = false;
     let mut effective_max_rank = 0usize;
+    let unembed_fn = |vec: &[f32]| model.unembed(plan, vec);
 
     for (si, &site) in sites.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -1396,16 +1608,19 @@ pub fn fit_tuned_lens(
             if has_val {
                 id.val_mse_raw = Some(0.0);
                 id.val_mse_tuned = Some(0.0);
+                id.val_kl_raw = Some(0.0);
+                id.val_kl_tuned = Some(0.0);
             }
             id
         } else if has_val {
-            let l = fit_layer_with_validation(
+            let l = fit_layer_with_kl_validation(
                 sname.clone(),
                 lidx,
                 &train_inputs_by_site[si],
                 &train_targets_final,
                 &val_inputs_by_site[si],
                 &val_targets_final,
+                Some((&val_final_lps, &unembed_fn)),
                 cfg.rank,
                 cfg.ridge_lambda,
             )?;
@@ -1455,7 +1670,7 @@ pub fn fit_tuned_lens(
     };
     if overfit_warning {
         let summary_warn = format!(
-            "TunedLensModel overfit warning: held-out validation MSE did not improve over raw residuals \
+            "TunedLensModel overfit warning: held-out validation KL or MSE did not improve over raw residuals \
              (val_mse_raw={:?}, val_mse_tuned={:?}). Gather more diverse training sequences or lower rank.",
             val_mse_raw, val_mse_tuned
         );
@@ -1478,6 +1693,7 @@ pub fn fit_tuned_lens(
         val_mse_tuned,
         overfit_warning,
         train_sequence_hashes,
+        train_prefix_hashes,
         warnings: model_warnings,
     })
 }
@@ -1732,19 +1948,22 @@ pub fn run_tuned_lens(
         });
     }
 
-    let eval_hash = hash_token_sequence(&spec.tokens);
-    let train_eval_overlap = tuned_lens.train_sequence_hashes.iter().any(|h| h == &eval_hash);
+    let overlap_reason = detect_train_eval_overlap(
+        &spec.tokens,
+        &tuned_lens.train_sequence_hashes,
+        &tuned_lens.train_prefix_hashes,
+    );
+    let train_eval_overlap = overlap_reason.is_some();
     let mut warnings = Vec::new();
-    if train_eval_overlap {
-        warnings.push(
-            "Train/eval overlap detected: evaluation token sequence matches a sequence in \
-             tuned_lens.train_sequence_hashes; tuned-lens KL gains may reflect memorization rather than generalization."
-                .to_string(),
-        );
+    if let Some(reason) = overlap_reason {
+        warnings.push(format!(
+            "Train/eval overlap detected ({reason}): evaluation token sequence overlaps a training sequence \
+             in tuned_lens; tuned-lens KL gains may reflect memorization rather than generalization."
+        ));
     }
     if tuned_lens.overfit_warning {
         warnings.push(
-            "Translator was flagged with overfit_warning during validation (val_mse_tuned >= val_mse_raw); \
+            "Translator was flagged with overfit_warning during validation (val_kl_tuned >= val_kl_raw or val_mse_tuned >= val_mse_raw); \
              treat tuned-lens outputs with caution."
                 .to_string(),
         );
@@ -2562,6 +2781,7 @@ mod tests {
             val_mse_tuned: None,
             overfit_warning: false,
             train_sequence_hashes: vec![hash_token_sequence(&[0, 1, 2, 3, 4, 5, 6])],
+            train_prefix_hashes: collect_train_prefix_hashes(&[vec![0, 1, 2, 3, 4, 5, 6]]),
             warnings: Vec::new(),
         };
         let json = artifact.to_json().expect("serialize");
@@ -2848,5 +3068,249 @@ mod tests {
         assert!(proj_report.null_suppression_gap_p95.is_finite());
         // Confirm LM head (`logits`) was never captured.
         assert!(!proj_report.header.sites.iter().any(|s| s == "logits"));
+    }
+
+    #[test]
+    fn duplicate_sequences_deduplicated_before_holdout_split() {
+        let seq_a = vec![0, 1, 2, 3, 4, 5, 6, 7];
+        let copies = vec![seq_a.clone(); 5];
+        let (unique, removed) = deduplicate_sequences(&copies);
+        assert_eq!(unique.len(), 1);
+        assert_eq!(removed, 4);
+
+        // End-to-end check on tiny fixture if present: 5 copies of 1 sequence must NEVER
+        // leak into a validation holdout split and must emit a duplicate-removal warning.
+        let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny");
+        let Some(first_model_dir) = std::fs::read_dir(&fixture_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.join("config.json").is_file())
+        else {
+            return;
+        };
+
+        let model = Arc::new(Model::load(&first_model_dir).expect("load tiny fixture"));
+        let vocab = model.cfg.vocab_size as u32;
+        let single_seq: Vec<u32> = (0..12).map(|i| ((i * 7 + 1) as u32) % vocab).collect();
+        let five_copies = vec![single_seq.clone(); 5];
+        let cancel = AtomicBool::new(false);
+        let cfg = TunedLensFitConfig {
+            rank: 4.min(model.cfg.dim),
+            ridge_lambda: 1e-2,
+            ..TunedLensFitConfig::default()
+        };
+        let tuned = fit_tuned_lens(&model, &five_copies, &cfg, &cancel, &mut |_| {}).expect("fit deduped");
+        assert_eq!(tuned.train_sequence_hashes.len(), 1);
+        assert!(
+            tuned.val_mse_raw.is_none() && tuned.val_mse_tuned.is_none(),
+            "5 copies of 1 sequence must NOT produce a leaked holdout validation split"
+        );
+        assert!(
+            tuned.warnings.iter().any(|w| w.contains("Removed 4 duplicate")),
+            "expected duplicate removal warning, got {:?}",
+            tuned.warnings
+        );
+        assert!(
+            tuned.layers.iter().all(|l| l.val_kl_raw.is_none() && l.val_kl_tuned.is_none()),
+            "no holdout KL should exist when only 1 unique sequence remains"
+        );
+    }
+
+    #[test]
+    fn kl_validation_selects_lambda_and_flags_kl_overfit() {
+        // Construct a scenario where raw h already produces identical logits to y along the
+        // unembedding subspace (zero KL!), while y has large orthogonal noise that a low-lambda
+        // translator chases and spills into the unembedding directions on held-out tokens,
+        // increasing KL even when residual MSE might look tempting or close.
+        let dim = 8usize;
+        let vocab = 6usize;
+        let mut rng = DeterministicRng::new(0x517C_C1B7_2722_0A95);
+
+        // Unembedding W only reads coordinates 0..2 with high gain (logits insensitive to coords 2..8).
+        let unembed = move |v: &[f32]| -> Vec<f32> {
+            let mut logits = vec![0.0f32; vocab];
+            for t in 0..vocab {
+                let angle = (t as f32) * std::f32::consts::TAU / (vocab as f32);
+                logits[t] = 4.0 * (angle.cos() * v[0] + angle.sin() * v[1]);
+            }
+            logits
+        };
+
+        let mut make_pair = || {
+            let mut x = vec![0.0f32; dim];
+            for v in &mut x {
+                *v = rng.next_normal() as f32;
+            }
+            // Coordinates 0..2 are ALREADY aligned (y[0..2] == x[0..2]), so raw KL == 0.0!
+            // Coordinates 2..8 carry uncorrelated noise so any non-zero cross-coupling leaks
+            // error into coords 0..2 and increases holdout KL above 0.0.
+            let mut y = x.clone();
+            y[0] += (rng.next_normal() * 0.05) as f32;
+            y[1] += (rng.next_normal() * 0.05) as f32;
+            for v in y.iter_mut().skip(2) {
+                *v = (rng.next_normal() * 2.0) as f32;
+            }
+            (x, y)
+        };
+
+        let mut train_x = Vec::with_capacity(48);
+        let mut train_y = Vec::with_capacity(48);
+        for _ in 0..48 {
+            let (x, y) = make_pair();
+            train_x.push(x);
+            train_y.push(y);
+        }
+        let mut val_x = Vec::with_capacity(24);
+        let mut val_y = Vec::with_capacity(24);
+        let mut val_final_lps = Vec::with_capacity(24);
+        for _ in 0..24 {
+            let (x, y) = make_pair();
+            val_final_lps.push(log_softmax(&unembed(&y)));
+            val_x.push(x);
+            val_y.push(y);
+        }
+
+        let layer = fit_layer_with_kl_validation(
+            "resid_post.0".into(),
+            Some(0),
+            &train_x,
+            &train_y,
+            &val_x,
+            &val_y,
+            Some((&val_final_lps, &unembed)),
+            6,
+            1e-2,
+        )
+        .expect("kl validation fit");
+
+        let kl_raw = layer.val_kl_raw.expect("val_kl_raw must be populated");
+        let kl_tuned = layer.val_kl_tuned.expect("val_kl_tuned must be populated");
+        assert!(kl_raw.is_finite() && kl_tuned.is_finite());
+        assert!(
+            kl_tuned >= kl_raw,
+            "expected tuned KL ({kl_tuned}) >= raw KL ({kl_raw}) on already-aligned logit subspace"
+        );
+        assert!(
+            layer.overfit_warning,
+            "val_kl_tuned >= val_kl_raw must set overfit_warning = true"
+        );
+        assert!(
+            layer.warnings.iter().any(|w| w.contains("val_kl_tuned")),
+            "expected KL overfit warning message, got {:?}",
+            layer.warnings
+        );
+        // High ridge lambda should be preferred to minimize KL distortion.
+        assert!(
+            layer.selected_ridge_lambda.unwrap_or(0.0) >= 1.0,
+            "expected KL validation to favor stronger ridge regularization, got {:?}",
+            layer.selected_ridge_lambda
+        );
+    }
+
+    #[test]
+    fn shared_prefix_overlap_catches_n_minus_1_and_four_token_prefix() {
+        let eval_seq = vec![10u32, 20, 30, 40, 50, 60];
+        let train_n_minus_1 = vec![eval_seq[..eval_seq.len() - 1].to_vec()];
+        let seq_hashes: Vec<String> = train_n_minus_1.iter().map(|s| hash_token_sequence(s)).collect();
+        let prefix_hashes = collect_train_prefix_hashes(&train_n_minus_1);
+
+        // `train = eval[..n-1]` must be caught both with prefix hashes AND via legacy seq hashes alone.
+        assert!(
+            detect_train_eval_overlap(&eval_seq, &seq_hashes, &prefix_hashes).is_some(),
+            "train = eval[..n-1] must flag overlap"
+        );
+        assert!(
+            detect_train_eval_overlap(&eval_seq, &seq_hashes, &[]).is_some(),
+            "legacy artifact without prefix hashes must still catch train = eval[..n-1]"
+        );
+
+        // Eval sharing first 4 tokens with a different suffix must flag overlap.
+        let same_prefix_diff_tail = vec![10u32, 20, 30, 40, 99, 100];
+        assert!(
+            detect_train_eval_overlap(&same_prefix_diff_tail, &seq_hashes, &prefix_hashes).is_some(),
+            "shared 4-token prefix must flag overlap"
+        );
+
+        // Short eval (`len = 3`) sharing all 3 tokens with training sequence must flag overlap.
+        let short_eval = vec![10u32, 20, 30];
+        assert!(
+            detect_train_eval_overlap(&short_eval, &seq_hashes, &prefix_hashes).is_some(),
+            "short eval matching 3-token prefix must flag overlap"
+        );
+
+        // Short `train = eval[..n-1]` where `n = 4` (`train.len() == 3`) must flag overlap.
+        let short_train = vec![vec![10u32, 20, 30]];
+        let short_seq_hashes: Vec<String> = short_train.iter().map(|s| hash_token_sequence(s)).collect();
+        let short_prefix_hashes = collect_train_prefix_hashes(&short_train);
+        assert!(
+            detect_train_eval_overlap(&[10, 20, 30, 40], &short_seq_hashes, &short_prefix_hashes).is_some(),
+            "train = eval[..3] must flag overlap with 4-token eval"
+        );
+
+        // Long eval sharing only 2 tokens (`< 4`) must NOT false-positive.
+        let unrelated_after_two = vec![10u32, 20, 77, 88, 99, 111];
+        assert!(
+            detect_train_eval_overlap(&unrelated_after_two, &seq_hashes, &prefix_hashes).is_none(),
+            "sharing fewer than 4 tokens on a 6-token eval must not false-positive"
+        );
+
+        // Also verify end-to-end `run_tuned_lens` on tiny fixture flags `eval = train + 1 token`
+        // (i.e. `train = eval[..n-1]`).
+        let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny");
+        let Some(first_model_dir) = std::fs::read_dir(&fixture_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.join("config.json").is_file())
+        else {
+            return;
+        };
+
+        let model = Arc::new(Model::load(&first_model_dir).expect("load tiny fixture"));
+        let vocab = model.cfg.vocab_size as u32;
+        let train_seqs: Vec<Vec<u32>> = (0..3)
+            .map(|s| (0..10).map(|i| ((s * 17 + i * 5 + 2) as u32) % vocab).collect())
+            .collect();
+        let cancel = AtomicBool::new(false);
+        let cfg = TunedLensFitConfig {
+            rank: 4.min(model.cfg.dim),
+            ridge_lambda: 1e-2,
+            ..TunedLensFitConfig::default()
+        };
+        let tuned = fit_tuned_lens(&model, &train_seqs, &cfg, &cancel, &mut |_| {}).expect("fit");
+        // Verify validation KL was computed on non-final layers.
+        assert!(
+            tuned.layers.first().and_then(|l| l.val_kl_raw).is_some(),
+            "expected val_kl_raw populated on non-final layer"
+        );
+        assert!(
+            tuned.layers.first().and_then(|l| l.val_kl_tuned).is_some(),
+            "expected val_kl_tuned populated on non-final layer"
+        );
+
+        let mut eval_plus_one = train_seqs[0].clone();
+        eval_plus_one.push((eval_plus_one[0] + 1) % vocab);
+        let spec = LensSpec {
+            tokens: eval_plus_one,
+            common: Common::default(),
+            k: 5,
+            positions: Some(vec![2, 5]),
+            include_mid: false,
+        };
+        let report = run_tuned_lens(&model, &tuned, &spec, &cancel, &mut |_| {}).expect("run");
+        assert!(
+            report.train_eval_overlap,
+            "eval with train = eval[..n-1] must set train_eval_overlap = true"
+        );
+        assert!(
+            report.warnings.iter().any(|w| w.contains("shared prefix")),
+            "expected shared-prefix warning, got {:?}",
+            report.warnings
+        );
     }
 }

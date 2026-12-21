@@ -15,11 +15,12 @@ use crate::steer::controls::{
     DEFAULT_PERMUTATIONS, DEFAULT_SEED, MAX_DENOISE_COMPONENTS, MAX_PERMUTATIONS,
 };
 use crate::steer::guard::{
-    compute_rel_norm, verify_chain, EngageRequest, InteroceptionWindow, SteeringGuard,
-    TelemetrySample,
+    compute_rel_norm, verify_chain, EngageRequest, InteroceptionWindow, ReliefConfig, ReliefValve,
+    SteeringGuard, TelemetrySample,
 };
 use crate::steer::xray::{
-    scan_gguf_xray, scan_model_xray, scan_safetensors_xray, ConceptAxis, XraySpec,
+    scan_gguf_xray_with_cancel, scan_model_xray_with_cancel, scan_safetensors_xray_with_cancel,
+    ConceptAxis, XraySpec,
 };
 use crate::trace::hybrid::{demo_hybrid_40l, HybridArchitectureMap, HybridSite, HYBRID_GRAMMAR};
 use crate::trace::lens::LensSpec;
@@ -60,12 +61,26 @@ fn gguf_value_to_json(v: &GgufValue) -> Value {
 }
 
 const MAX_NULL_AXES: usize = 64;
+const MAX_XRAY_AXES: usize = 256;
+const MAX_XRAY_TOP_K: usize = 4096;
 const MAX_INTEROCEPTION_PRINCIPALS: usize = 1024;
 
 fn principal_window_key() -> String {
     crate::auth::current_principal()
         .map(|p| p.id)
         .unwrap_or_else(|| "local".to_string())
+}
+
+/// Returns `true` when the active caller is local or holds `Role::Operator` / `Role::Admin`
+/// and may mutate the shared global `steer_guard` relief state.
+fn caller_can_mutate_global_guard() -> bool {
+    match crate::auth::current_principal() {
+        Some(p) => {
+            (p.auth_method == "local" && p.id == "local")
+                || p.role.can_satisfy(crate::auth::Role::Operator)
+        }
+        None => true,
+    }
 }
 
 /// Requires `Role::Admin` for privileged `steer_guard` control actions and derives the
@@ -99,7 +114,7 @@ fn require_admin_identity(action: &str, supplied_admin_id: Option<&str>) -> Resu
     }
 }
 
-fn guard_status_json(guard: &SteeringGuard, now: DateTime<Utc>) -> Value {
+fn guard_status_json(ctx: &Ctx, guard: &SteeringGuard, now: DateTime<Utc>) -> Value {
     let active_lease = guard.active_lease_at(now).cloned();
     let mask = guard.active_layer_mask_at(now).to_vec();
     let effective_alpha = guard.effective_alpha_at(now);
@@ -116,6 +131,8 @@ fn guard_status_json(guard: &SteeringGuard, now: DateTime<Utc>) -> Value {
         "policy": guard.policy(),
         "audit_attached": guard.is_audit_attached(),
         "audit_errors": guard.audit_errors(),
+        "audit_init_error": ctx.audit_init_error,
+        "last_audit_warning": guard.last_audit_warning(),
     })
 }
 
@@ -172,7 +189,8 @@ pub fn static_xray_schema() -> Value {
             "axes": {
                 "type": "array",
                 "minItems": 1,
-                "description": "Concept axes to project weights onto; each provides either explicit residual `direction` or unembedding `positive_tokens`/`negative_tokens`.",
+                "maxItems": 256,
+                "description": "Concept axes to project weights onto (1..=256); each provides either explicit residual `direction` or unembedding `positive_tokens`/`negative_tokens`.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -186,9 +204,9 @@ pub fn static_xray_schema() -> Value {
                 }
             },
             "threshold": {"type": "number", "minimum": 0.0, "default": 0.15, "description": "Absolute cosine similarity threshold for hit counts and layer histograms."},
-            "top_k": {"type": "integer", "minimum": 0, "default": 32, "description": "Maximum top hits kept per unit class (shared, routers, routed)."},
+            "top_k": {"type": "integer", "minimum": 0, "maximum": 4096, "default": 32, "description": "Maximum top hits kept per unit class (shared, routers, routed; 0..=4096)."},
             "seed": {"type": "integer", "minimum": 0, "default": 20261220, "description": "Deterministic PRNG seed for the matched orthogonal random null axis."},
-            "n_null_axes": {"type": "integer", "minimum": 1, "maximum": 64, "default": 8, "description": "Number of calibrated empirical null axes evaluated per concept axis signature (1..=64)."},
+            "n_null_axes": {"type": "integer", "minimum": 1, "maximum": 64, "default": 32, "description": "Number of calibrated empirical null axes evaluated per concept axis signature (1..=64, default 32)."},
             "include_routed_experts": {"type": "boolean", "default": false, "description": "Also stream routed MoE expert FFN down-projections."},
             "layers": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Optional layer indices to scan (all layers when omitted)."}
         },
@@ -203,7 +221,19 @@ pub fn static_xray(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
     if a.axes.is_empty() {
         return Err(bad("static_xray: `axes` must contain at least one concept axis"));
     }
-    let n_null_axes = a.n_null_axes.unwrap_or(8);
+    if a.axes.len() > MAX_XRAY_AXES {
+        return Err(bad(format!(
+            "static_xray: `axes` count ({}) exceeds maximum {MAX_XRAY_AXES}",
+            a.axes.len()
+        )));
+    }
+    let top_k = a.top_k.unwrap_or(32);
+    if top_k > MAX_XRAY_TOP_K {
+        return Err(bad(format!(
+            "static_xray: `top_k` ({top_k}) exceeds maximum {MAX_XRAY_TOP_K}"
+        )));
+    }
+    let n_null_axes = a.n_null_axes.unwrap_or(32);
     if n_null_axes == 0 || n_null_axes > MAX_NULL_AXES {
         return Err(bad(format!(
             "static_xray: `n_null_axes` ({n_null_axes}) must be in 1..={MAX_NULL_AXES}"
@@ -222,7 +252,7 @@ pub fn static_xray(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
     let spec = XraySpec {
         axes,
         threshold: a.threshold.unwrap_or(0.15),
-        top_k: a.top_k.unwrap_or(32),
+        top_k,
         seed: a.seed.unwrap_or(20261220),
         n_null_axes,
         include_routed_experts: a.include_routed_experts.unwrap_or(false),
@@ -236,7 +266,13 @@ pub fn static_xray(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
         (Some(model_ref), None) => {
             let (entry, m) = ctx.model(&model_ref)?;
             ctl.check()?;
-            let report = scan_model_xray(&m, &spec).map_err(|e| bad(format!("{e:#}")))?;
+            let report = scan_model_xray_with_cancel(&m, &spec, &ctl.cancel).map_err(|e| {
+                if ctl.cancelled() {
+                    anyhow::Error::new(Cancelled)
+                } else {
+                    bad(format!("{e:#}"))
+                }
+            })?;
             ctl.check()?;
             Ok(ctx.finish(
                 "static_xray",
@@ -257,11 +293,17 @@ pub fn static_xray(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
                 .unwrap_or(false);
             ctl.check()?;
             let report = if is_gguf {
-                scan_gguf_xray(&p, &spec)
+                scan_gguf_xray_with_cancel(&p, &spec, &ctl.cancel)
             } else {
-                scan_safetensors_xray(&p, &spec)
+                scan_safetensors_xray_with_cancel(&p, &spec, &ctl.cancel)
             }
-            .map_err(|e| bad(format!("{e:#}")))?;
+            .map_err(|e| {
+                if ctl.cancelled() {
+                    anyhow::Error::new(Cancelled)
+                } else {
+                    bad(format!("{e:#}"))
+                }
+            })?;
             ctl.check()?;
             Ok(ctx.finish(
                 "static_xray",
@@ -495,27 +537,61 @@ pub fn tuned_lens(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
                 .layers
                 .iter()
                 .map(|l| {
-                    json!({
+                    let mut obj = json!({
                         "site": l.site,
                         "layer_index": l.layer_index,
                         "rank": l.rank,
                         "train_mse_raw": l.train_mse_raw,
                         "train_mse_tuned": l.train_mse_tuned,
+                        "val_mse_raw": l.val_mse_raw,
+                        "val_mse_tuned": l.val_mse_tuned,
+                        "selected_ridge_lambda": l.selected_ridge_lambda,
+                        "overfit_warning": l.overfit_warning,
+                        "warnings": l.warnings,
                         "n_samples": l.n_samples,
-                    })
+                    });
+                    if let Ok(Value::Object(raw_map)) = serde_json::to_value(l) {
+                        for extra_key in ["val_kl_raw", "val_kl_tuned"] {
+                            if let Some(v) = raw_map.get(extra_key) {
+                                obj[extra_key] = v.clone();
+                            }
+                        }
+                    }
+                    obj
                 })
                 .collect();
-            Ok(ctx.finish(
-                "tuned_lens",
-                json!({
-                    "mode": "fit_and_eval",
-                    "model": entry.id,
-                    "filter_report": tl_model.filter_report,
-                    "translator_layers": translator_layers,
-                    "report": report,
-                }),
-                &[&entry],
-            ))
+            let selected_ridge_lambda: BTreeMap<String, f32> = tl_model
+                .layers
+                .iter()
+                .filter_map(|l| l.selected_ridge_lambda.map(|lam| (l.site.clone(), lam)))
+                .collect();
+            let mut combined_warnings = tl_model.warnings.clone();
+            for w in &report.warnings {
+                if !combined_warnings.contains(w) {
+                    combined_warnings.push(w.clone());
+                }
+            }
+            let mut payload = json!({
+                "mode": "fit_and_eval",
+                "model": entry.id,
+                "filter_report": tl_model.filter_report,
+                "val_mse_raw": tl_model.val_mse_raw,
+                "val_mse_tuned": tl_model.val_mse_tuned,
+                "selected_ridge_lambda": selected_ridge_lambda,
+                "overfit_warning": tl_model.overfit_warning,
+                "train_eval_overlap": report.train_eval_overlap,
+                "warnings": combined_warnings,
+                "translator_layers": translator_layers,
+                "report": report,
+            });
+            if let Ok(Value::Object(model_map)) = serde_json::to_value(&tl_model) {
+                for extra_key in ["val_kl_raw", "val_kl_tuned"] {
+                    if let Some(v) = model_map.get(extra_key) {
+                        payload[extra_key] = v.clone();
+                    }
+                }
+            }
+            Ok(ctx.finish("tuned_lens", payload, &[&entry]))
         }
         "depth_projection" => {
             let concepts = a.concepts.ok_or_else(|| {
@@ -925,7 +1001,7 @@ pub fn steer_guard(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
         "status" => {
             let mut guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
             let _ = guard.check_expiry(now);
-            let status = guard_status_json(&guard, now);
+            let status = guard_status_json(ctx, &guard, now);
             Ok(ctx.finish("steer_guard", json!({"action": "status", "status": status}), &[]))
         }
         "engage" => {
@@ -963,7 +1039,7 @@ pub fn steer_guard(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             };
             let mut guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
             let lease = guard.engage_at(req, now).map_err(|e| bad(format!("{e:#}")))?;
-            let status = guard_status_json(&guard, now);
+            let status = guard_status_json(ctx, &guard, now);
             Ok(ctx.finish(
                 "steer_guard",
                 json!({
@@ -978,7 +1054,7 @@ pub fn steer_guard(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             let reason = a.reason.unwrap_or_else(|| "manual_step_down".to_string());
             let mut guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
             let new_alpha = guard.step_down(&reason, now).map_err(|e| bad(format!("{e:#}")))?;
-            let status = guard_status_json(&guard, now);
+            let status = guard_status_json(ctx, &guard, now);
             Ok(ctx.finish(
                 "steer_guard",
                 json!({
@@ -993,8 +1069,13 @@ pub fn steer_guard(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             let reason = a.reason.unwrap_or_else(|| "manual_disarm".to_string());
             let mut guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
             guard.disarm_at(&reason, now).map_err(|e| bad(format!("{e:#}")))?;
-            let status = guard_status_json(&guard, now);
-            Ok(ctx.finish("steer_guard", json!({"action": "disarm", "status": status}), &[]))
+            let audit_warning = guard.last_audit_warning().map(str::to_string);
+            let status = guard_status_json(ctx, &guard, now);
+            let mut payload = json!({"action": "disarm", "status": status});
+            if let Some(w) = audit_warning {
+                payload["audit_warning"] = json!(w);
+            }
+            Ok(ctx.finish("steer_guard", payload, &[]))
         }
         "observe_token" => {
             let token_id = a
@@ -1010,58 +1091,100 @@ pub fn steer_guard(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             let residual_norm = a.residual_norm.unwrap_or(1.0);
             let projections = a.projections.unwrap_or_default();
 
-            let (relief_event, status, token_index) = {
-                let mut guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
-                let mut valve = ctx.relief_valve.lock().unwrap_or_else(|p| p.into_inner());
-                let ev = guard
-                    .observe_token(&mut valve, token_id, turbulence, suppression_gap, now)
-                    .map_err(|e| bad(format!("{e:#}")))?;
-                let st = guard_status_json(&guard, now);
-                (ev, st, valve.tokens_seen())
-            };
-
+            let can_mutate_global = caller_can_mutate_global_guard();
             let principal_key = principal_window_key();
-            let window_tokens = {
-                let mut map = ctx.interoception.lock().unwrap_or_else(|p| p.into_inner());
-                if !map.contains_key(&principal_key) && map.len() >= MAX_INTEROCEPTION_PRINCIPALS {
-                    if let Some(evict_key) = map.keys().next().cloned() {
-                        map.remove(&evict_key);
+
+            let (relief_event, status, token_index, window_tokens) = if can_mutate_global {
+                let (ev, st, tok_idx) = {
+                    let mut guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut valve = ctx.relief_valve.lock().unwrap_or_else(|p| p.into_inner());
+                    let ev = guard
+                        .observe_token(&mut valve, token_id, turbulence, suppression_gap, now)
+                        .map_err(|e| bad(format!("{e:#}")))?;
+                    let st = guard_status_json(ctx, &guard, now);
+                    (ev, st, valve.tokens_seen())
+                };
+                let win_len = {
+                    let mut map = ctx.interoception.lock().unwrap_or_else(|p| p.into_inner());
+                    if !map.contains_key(&principal_key) && map.len() >= MAX_INTEROCEPTION_PRINCIPALS
+                    {
+                        if let Some(evict_key) = map.keys().next().cloned() {
+                            map.remove(&evict_key);
+                        }
                     }
-                }
-                let win = map
-                    .entry(principal_key)
-                    .or_insert_with(InteroceptionWindow::default);
-                win.push(TelemetrySample {
-                    token_index,
-                    token_id,
-                    ts_utc: now,
-                    turbulence,
-                    suppression_gap,
-                    entropy_bits,
-                    residual_norm,
-                    projections,
-                });
-                win.len()
+                    let win = map
+                        .entry(principal_key)
+                        .or_insert_with(InteroceptionWindow::default);
+                    win.push(TelemetrySample {
+                        token_index: tok_idx,
+                        token_id,
+                        ts_utc: now,
+                        turbulence,
+                        suppression_gap,
+                        entropy_bits,
+                        residual_norm,
+                        projections,
+                    });
+                    win.len()
+                };
+                (ev, st, tok_idx, win_len)
+            } else {
+                // Non-Operator/Admin callers record into their own per-principal interoception
+                // window only; they cannot trip or mutate the shared global Tier-4 steer_guard.
+                let (tok_idx, win_len) = {
+                    let mut map = ctx.interoception.lock().unwrap_or_else(|p| p.into_inner());
+                    if !map.contains_key(&principal_key) && map.len() >= MAX_INTEROCEPTION_PRINCIPALS
+                    {
+                        if let Some(evict_key) = map.keys().next().cloned() {
+                            map.remove(&evict_key);
+                        }
+                    }
+                    let win = map
+                        .entry(principal_key)
+                        .or_insert_with(InteroceptionWindow::default);
+                    let tok_idx = (win.len() as u64) + 1;
+                    win.push(TelemetrySample {
+                        token_index: tok_idx,
+                        token_id,
+                        ts_utc: now,
+                        turbulence,
+                        suppression_gap,
+                        entropy_bits,
+                        residual_norm,
+                        projections,
+                    });
+                    (tok_idx, win.len())
+                };
+                let advisory_ev = ReliefValve::new(ReliefConfig::default())
+                    .observe_at(token_id, turbulence, suppression_gap, now);
+                let st = {
+                    let guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
+                    guard_status_json(ctx, &guard, now)
+                };
+                (advisory_ev, st, tok_idx, win_len)
             };
 
-            Ok(ctx.finish(
-                "steer_guard",
-                json!({
-                    "action": "observe_token",
-                    "token_index": token_index,
-                    "relief_event": relief_event,
-                    "interoception_window_tokens": window_tokens,
-                    "status": status,
-                }),
-                &[],
-            ))
+            let mut payload = json!({
+                "action": "observe_token",
+                "token_index": token_index,
+                "relief_event": relief_event,
+                "global_guard_applied": can_mutate_global,
+                "interoception_window_tokens": window_tokens,
+                "status": status,
+            });
+            if !can_mutate_global {
+                payload["note"] = json!(
+                    "telemetry recorded in caller's per-principal interoception window only; Operator or Admin role required to mutate global steer_guard state"
+                );
+            }
+            Ok(ctx.finish("steer_guard", payload, &[]))
         }
         "end_turn" => {
             let mut guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
             let mut valve = ctx.relief_valve.lock().unwrap_or_else(|p| p.into_inner());
             guard.end_turn(now).map_err(|e| bad(format!("{e:#}")))?;
             valve.reset_turn();
-            let status = guard_status_json(&guard, now);
+            let status = guard_status_json(ctx, &guard, now);
             Ok(ctx.finish("steer_guard", json!({"action": "end_turn", "status": status}), &[]))
         }
         "admin_reset_tier4" => {
@@ -1073,7 +1196,7 @@ pub fn steer_guard(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             guard
                 .admin_reset_tier4_latch(&admin_id, &reason, now)
                 .map_err(|e| bad(format!("{e:#}")))?;
-            let status = guard_status_json(&guard, now);
+            let status = guard_status_json(ctx, &guard, now);
             Ok(ctx.finish(
                 "steer_guard",
                 json!({
@@ -1094,20 +1217,20 @@ pub fn steer_guard(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "admin_toggle".to_string());
             let mut guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
-            guard
+            let audit_warning = guard
                 .set_mutation_enabled_audited(enabled, &admin_id, &reason, now)
                 .map_err(|e| bad(format!("{e:#}")))?;
-            let status = guard_status_json(&guard, now);
-            Ok(ctx.finish(
-                "steer_guard",
-                json!({
-                    "action": "set_mutation_enabled",
-                    "admin_id": admin_id,
-                    "enabled": enabled,
-                    "status": status,
-                }),
-                &[],
-            ))
+            let status = guard_status_json(ctx, &guard, now);
+            let mut payload = json!({
+                "action": "set_mutation_enabled",
+                "admin_id": admin_id,
+                "enabled": enabled,
+                "status": status,
+            });
+            if let Some(w) = audit_warning {
+                payload["audit_warning"] = json!(w);
+            }
+            Ok(ctx.finish("steer_guard", payload, &[]))
         }
         "verify_audit" => {
             let path_str = a
@@ -1196,7 +1319,7 @@ pub fn interocept(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
 
     let guard_status = {
         let guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
-        guard_status_json(&guard, now)
+        guard_status_json(ctx, &guard, now)
     };
 
     Ok(ctx.finish(
@@ -1832,6 +1955,12 @@ pub fn prefix_splice_eval(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
     if a.arms.is_empty() {
         return Err(bad("prefix_splice_eval: `arms` must contain at least one trial arm"));
     }
+    if a.arms
+        .iter()
+        .any(|arm| arm.edits.as_ref().is_some_and(|e| !e.is_empty()))
+    {
+        ctx.enforce_steer_guard()?;
+    }
     let prefix_tokens = match (a.prefix_text, a.prefix_tokens) {
         (Some(_), Some(_)) => {
             return Err(bad("prefix_splice_eval: give `prefix_text` or `prefix_tokens`, not both"));
@@ -1878,9 +2007,8 @@ pub fn prefix_splice_eval(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
             }
             ta = ta.with_max_gen_tokens(mg);
         }
-        if let Some(temp) = arm.temperature {
-            ta = ta.with_sampling(temp, arm.top_p.unwrap_or(1.0));
-        }
+        ta.temperature = arm.temperature;
+        ta.top_p = arm.top_p;
         if let Some(raw_edits) = arm.edits {
             let mut validated = Vec::with_capacity(raw_edits.len());
             for raw_edit in raw_edits {
@@ -2689,8 +2817,132 @@ mod tests {
         );
 
         let xr_schema = static_xray_schema();
+        assert_eq!(xr_schema["properties"]["axes"]["maxItems"], 256);
+        assert_eq!(xr_schema["properties"]["top_k"]["maximum"], 4096);
         assert_eq!(xr_schema["properties"]["n_null_axes"]["minimum"], 1);
         assert_eq!(xr_schema["properties"]["n_null_axes"]["maximum"], 64);
+
+        // Verify handler enforces static_xray axes and top_k caps.
+        let ctx_caps = tiny_ctx();
+        let admin_caps = Caller::cli();
+        let too_many_axes: Vec<Value> = (0..257)
+            .map(|i| json!({"name": format!("ax_{i}"), "positive_tokens": [1], "negative_tokens": [2]}))
+            .collect();
+        assert!(call_op(
+            &ctx_caps,
+            &admin_caps,
+            "static_xray",
+            json!({"model": "tiny-dense", "axes": too_many_axes}),
+        )
+        .is_err());
+        assert!(call_op(
+            &ctx_caps,
+            &admin_caps,
+            "static_xray",
+            json!({
+                "model": "tiny-dense",
+                "axes": [{"name": "a", "positive_tokens": [1], "negative_tokens": [2]}],
+                "top_k": 4097
+            }),
+        )
+        .is_err());
+
+        // Verify tuned_lens fit_and_eval exposes full validation & overfit diagnostics.
+        let fit_diag = call_op(
+            &ctx_caps,
+            &admin_caps,
+            "tuned_lens",
+            json!({
+                "model": "tiny-dense",
+                "mode": "fit_and_eval",
+                "tokens": [1, 2, 3, 4, 5, 6, 7, 8],
+                "train_tokens": [
+                    [1, 2, 3, 4, 5, 6, 7, 8],
+                    [1, 9, 10, 11, 12, 13, 14, 15]
+                ],
+                "rank": 4,
+                "k": 3
+            }),
+        )
+        .expect("tuned_lens fit_and_eval diagnostics");
+        assert!(fit_diag.get("val_mse_raw").is_some());
+        assert!(fit_diag.get("val_mse_tuned").is_some());
+        assert!(fit_diag.get("selected_ridge_lambda").is_some());
+        assert!(fit_diag.get("overfit_warning").is_some());
+        assert_eq!(fit_diag["train_eval_overlap"], true);
+        assert!(fit_diag["warnings"].is_array());
+        let first_layer = &fit_diag["translator_layers"][0];
+        assert!(first_layer.get("val_mse_raw").is_some());
+        assert!(first_layer.get("val_mse_tuned").is_some());
+        assert!(first_layer.get("selected_ridge_lambda").is_some());
+        assert!(first_layer.get("overfit_warning").is_some());
+        assert!(first_layer.get("warnings").is_some());
+
+        // Verify prefix_splice_eval passes top_p through even when temperature is omitted.
+        let splice_top_p = call_op(
+            &ctx_caps,
+            &admin_caps,
+            "prefix_splice_eval",
+            json!({
+                "model": "tiny-dense",
+                "prefix_tokens": [1, 2, 3],
+                "arms": [{
+                    "id": "nucleus_only",
+                    "suffix_tokens": [4],
+                    "max_gen_tokens": 3,
+                    "seed": 7,
+                    "top_p": 0.8
+                }]
+            }),
+        )
+        .expect("prefix_splice_eval top_p without temperature");
+        assert_eq!(splice_top_p["report"]["arms"][0]["generated_tokens"].as_array().unwrap().len(), 3);
+
+        // Verify non-Operator Researcher cannot trip global Tier-4 latch via observe_token.
+        let researcher = Caller::cli().with_principal(Principal {
+            id: "user:researcher_obs".into(),
+            name: "res".into(),
+            role: Role::Researcher,
+            auth_method: "session".into(),
+            ..Principal::local_admin()
+        });
+        let operator = Caller::cli().with_principal(Principal {
+            id: "user:operator_obs".into(),
+            name: "op".into(),
+            role: Role::Operator,
+            auth_method: "session".into(),
+            ..Principal::local_admin()
+        });
+        let res_obs = call_op(
+            &ctx_caps,
+            &researcher,
+            "steer_guard",
+            json!({
+                "action": "observe_token",
+                "token_id": 42,
+                "turbulence": 99.0,
+                "suppression_gap": 0.99
+            }),
+        )
+        .expect("researcher observe_token");
+        assert_eq!(res_obs["global_guard_applied"], false);
+        assert_eq!(res_obs["status"]["session_latched_tier4"], false);
+        assert_eq!(res_obs["interoception_window_tokens"], 1);
+
+        let op_obs = call_op(
+            &ctx_caps,
+            &operator,
+            "steer_guard",
+            json!({
+                "action": "observe_token",
+                "token_id": 42,
+                "turbulence": 99.0,
+                "suppression_gap": 0.99
+            }),
+        )
+        .expect("operator observe_token");
+        assert_eq!(op_obs["global_guard_applied"], true);
+        assert_eq!(op_obs["status"]["session_latched_tier4"], true);
 
         // Verify tuned_lens reserves capture bytes against the memory governor.
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

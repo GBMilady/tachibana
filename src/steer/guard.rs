@@ -35,14 +35,18 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Genesis `prev_sha256` anchor for the first entry of a hash-chained audit log.
 pub const AUDIT_GENESIS_SHA256: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// Maximum permitted byte length of a single JSONL line during chain verification (1 MiB).
+pub const MAX_AUDIT_LINE_BYTES: usize = 1024 * 1024;
 
 /// Default minimum sample window before interoception readings are treated as stable.
 pub const DEFAULT_MIN_WINDOW_TOKENS: usize = 8;
@@ -225,6 +229,7 @@ pub struct SteeringGuard {
     active_lease: Option<SteeringLease>,
     audit_log: Option<HashChainAuditLog>,
     audit_errors: u64,
+    last_audit_warning: Option<String>,
 }
 
 impl SteeringGuard {
@@ -240,6 +245,7 @@ impl SteeringGuard {
             active_lease: None,
             audit_log: None,
             audit_errors: 0,
+            last_audit_warning: None,
         }
     }
 
@@ -280,34 +286,49 @@ impl SteeringGuard {
         );
     }
 
-    /// Enables or disables steering mutations (kill-switch) with fail-closed hash-chain
-    /// audit logging and monotonic epoch advancement.
+    /// Enables or disables steering mutations (kill-switch) with hash-chain audit logging
+    /// and monotonic epoch advancement.
+    ///
+    /// - **Disabling (`enabled == false`)** is an emergency kill-switch and MUST always flip
+    ///   `steering_mutation_enabled` to `false` even if no audit log is attached or disk write
+    ///   fails (recording `audit_errors` and returning `Ok(Some(warning))`).
+    /// - **Enabling (`enabled == true`)** stays strictly fail-closed when
+    ///   `policy.fail_closed_audit == true` and audit persistence fails.
     pub fn set_mutation_enabled_audited(
         &mut self,
         enabled: bool,
         admin_id: &str,
         reason: &str,
         now: DateTime<Utc>,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         if admin_id.trim().is_empty() {
             bail!("admin_id must be non-empty to change steering_mutation_enabled");
         }
         let prev = self.steering_mutation_enabled;
         let next_epoch = self.steering_epoch.saturating_add(1);
-        self.record_audit_fail_closed(
-            "set_mutation_enabled",
-            next_epoch,
-            serde_json::json!({
-                "admin_id": admin_id,
-                "previous_enabled": prev,
-                "enabled": enabled,
-                "reason": reason,
-            }),
-            now,
-        )?;
-        self.steering_mutation_enabled = enabled;
+        let payload = serde_json::json!({
+            "admin_id": admin_id,
+            "previous_enabled": prev,
+            "enabled": enabled,
+            "reason": reason,
+        });
+        if !enabled {
+            // Emergency kill-switch: ALWAYS flip steering mutation OFF first.
+            self.steering_mutation_enabled = false;
+            self.steering_epoch = next_epoch;
+            let warning = self.record_audit_best_effort(
+                "set_mutation_enabled",
+                next_epoch,
+                payload,
+                now,
+            );
+            return Ok(warning);
+        }
+        self.record_audit_fail_closed("set_mutation_enabled", next_epoch, payload, now)?;
+        self.steering_mutation_enabled = true;
         self.steering_epoch = next_epoch;
-        Ok(())
+        self.last_audit_warning = None;
+        Ok(None)
     }
 
     /// Returns the monotonic steering epoch counter.
@@ -325,9 +346,20 @@ impl SteeringGuard {
         self.active_lease.as_ref().filter(|l| !l.is_expired(now))
     }
 
-    /// Returns the number of non-fatal audit errors observed when `fail_closed_audit == false`.
+    /// Returns the number of audit errors observed across fail-closed or best-effort writes.
     pub fn audit_errors(&self) -> u64 {
         self.audit_errors
+    }
+
+    /// Returns the most recent best-effort audit warning (e.g. when an emergency disarm or
+    /// kill-switch succeeded while audit persistence was unavailable).
+    pub fn last_audit_warning(&self) -> Option<&str> {
+        self.last_audit_warning.as_deref()
+    }
+
+    /// Records a best-effort operational audit entry at the current steering epoch.
+    pub fn record_op_audit(&mut self, action: &str, payload: serde_json::Value) -> Option<String> {
+        self.record_audit_best_effort(action, self.steering_epoch, payload, Utc::now())
     }
 
     /// Returns the attached audit log, if any.
@@ -811,18 +843,24 @@ impl SteeringGuard {
                 let fail_closed = self.policy.fail_closed_audit || log.fail_closed;
                 if let Err(err) = log.append_at(action, epoch, payload, now) {
                     self.audit_errors += 1;
+                    self.last_audit_warning =
+                        Some(format!("audit write failed for {action:?}: {err:#}"));
                     if fail_closed {
                         return Err(err).context("fail-closed audit write aborted operation");
                     }
+                } else {
+                    self.last_audit_warning = None;
                 }
                 Ok(())
             }
             None => {
                 if self.policy.fail_closed_audit {
                     self.audit_errors += 1;
-                    bail!(
+                    let msg = format!(
                         "fail-closed audit required for {action:?}, but no HashChainAuditLog is attached to SteeringGuard"
                     );
+                    self.last_audit_warning = Some(msg.clone());
+                    bail!("{msg}");
                 }
                 Ok(())
             }
@@ -835,12 +873,30 @@ impl SteeringGuard {
         epoch: u64,
         payload: serde_json::Value,
         now: DateTime<Utc>,
-    ) {
-        if let Some(log) = self.audit_log.as_mut() {
-            if log.append_at(action, epoch, payload, now).is_err() {
-                self.audit_errors += 1;
+    ) -> Option<String> {
+        let warning = match self.audit_log.as_mut() {
+            Some(log) => match log.append_at(action, epoch, payload, now) {
+                Ok(_) => None,
+                Err(err) => {
+                    self.audit_errors += 1;
+                    Some(format!(
+                        "audit write failed for {action:?} (safety state still applied): {err:#}"
+                    ))
+                }
+            },
+            None => {
+                if self.policy.fail_closed_audit {
+                    self.audit_errors += 1;
+                    Some(format!(
+                        "no HashChainAuditLog attached for {action:?} (safety state still applied)"
+                    ))
+                } else {
+                    None
+                }
             }
-        }
+        };
+        self.last_audit_warning = warning.clone();
+        warning
     }
 }
 
@@ -1646,6 +1702,107 @@ fn write_canonical_json(out: &mut String, value: &serde_json::Value) {
     }
 }
 
+#[cfg(unix)]
+mod sys_flock {
+    use std::ffi::c_int;
+    use std::fs::File;
+    use std::io;
+    use std::os::unix::io::AsRawFd;
+
+    pub const LOCK_EX: c_int = 2;
+    pub const LOCK_UN: c_int = 8;
+
+    extern "C" {
+        fn flock(fd: c_int, operation: c_int) -> c_int;
+    }
+
+    /// Acquires a blocking exclusive advisory `flock(LOCK_EX)` on `file`, retrying on `EINTR`.
+    pub fn lock_exclusive(file: &File) -> io::Result<()> {
+        loop {
+            // SAFETY: `file.as_raw_fd()` is a valid open file descriptor for the duration of this call.
+            let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
+            if rc == 0 {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+    }
+
+    /// Releases an advisory `flock(LOCK_UN)` on `file`, retrying on `EINTR`.
+    pub fn unlock(file: &File) -> io::Result<()> {
+        loop {
+            // SAFETY: `file.as_raw_fd()` is a valid open file descriptor for the duration of this call.
+            let rc = unsafe { flock(file.as_raw_fd(), LOCK_UN) };
+            if rc == 0 {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+    }
+}
+
+struct FlockGuard(File);
+
+impl FlockGuard {
+    fn lock(file: File) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        sys_flock::lock_exclusive(&file)?;
+        Ok(Self(file))
+    }
+
+    fn file(&self) -> &File {
+        &self.0
+    }
+
+    fn file_mut(&mut self) -> &mut File {
+        &mut self.0
+    }
+}
+
+impl Drop for FlockGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let _ = sys_flock::unlock(&self.0);
+        }
+    }
+}
+
+fn canonical_audit_key(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    if let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) {
+        if !parent.as_os_str().is_empty() {
+            if let Ok(canon_parent) = fs::canonicalize(parent) {
+                return canon_parent.join(file_name);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Process-local mutex table keyed by canonical audit log path so multiple `Ctx` /
+/// `HashChainAuditLog` instances in the same process serialize strictly alongside OS `flock`.
+fn audit_path_mutex(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = canonical_audit_key(path);
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
 /// Append-only, SHA-256 hash-chained, `fsync`-ed JSONL audit log.
 #[derive(Debug, Clone)]
 pub struct HashChainAuditLog {
@@ -1659,9 +1816,11 @@ impl HashChainAuditLog {
     /// Opens or creates a hash-chained audit log at `path`.
     ///
     /// If `path` already exists and is non-empty, its entire existing chain is verified
-    /// before resuming from the verified tail hash and sequence number.
+    /// under the per-path lock before resuming from the verified tail hash and sequence number.
     pub fn open(path: impl Into<PathBuf>, fail_closed: bool) -> Result<Self> {
         let path = path.into();
+        let path_lock = audit_path_mutex(&path);
+        let _local_guard = path_lock.lock().unwrap_or_else(|p| p.into_inner());
         if path.exists() {
             let meta = fs::metadata(&path)
                 .with_context(|| format!("inspecting existing audit log {}", path.display()))?;
@@ -1669,7 +1828,11 @@ impl HashChainAuditLog {
                 bail!("audit log path is a directory: {}", path.display());
             }
             if meta.len() > 0 {
-                let (count, last_sha) = verify_chain_tail(&path)?;
+                let file = File::open(&path)
+                    .with_context(|| format!("opening audit log {}", path.display()))?;
+                let locked = FlockGuard::lock(file)
+                    .with_context(|| format!("locking audit log {}", path.display()))?;
+                let (count, last_sha) = verify_chain_reader(locked.file(), &path)?;
                 return Ok(Self {
                     path,
                     fail_closed,
@@ -1717,7 +1880,11 @@ impl HashChainAuditLog {
         self.append_at(action, epoch, payload, Utc::now())
     }
 
-    /// Appends a hash-chained record at an explicit timestamp `now`, flushing and `fsync`-ing.
+    /// Appends a hash-chained record at an explicit timestamp `now`, serialized across both
+    /// in-process handles (per-path `Mutex`) and separate OS processes (`flock(LOCK_EX)`).
+    ///
+    /// Under the exclusive lock, re-reads and verifies the live file tail before computing the
+    /// next sequence number and SHA-256 link, then writes, flushes, and calls `sync_all()`.
     pub fn append_at(
         &mut self,
         action: &str,
@@ -1725,9 +1892,45 @@ impl HashChainAuditLog {
         payload: serde_json::Value,
         now: DateTime<Utc>,
     ) -> Result<AuditEntry> {
-        let seq = self.next_seq;
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).with_context(|| {
+                    format!("creating audit log parent dir {}", parent.display())
+                })?;
+            }
+        }
+
+        let path_lock = audit_path_mutex(&self.path);
+        let _local_guard = path_lock.lock().unwrap_or_else(|p| p.into_inner());
+
+        let file = OpenOptions::new()
+            .read(true)
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .with_context(|| format!("opening audit log {}", self.path.display()))?;
+        let mut locked = FlockGuard::lock(file)
+            .with_context(|| format!("locking audit log {}", self.path.display()))?;
+
+        // Re-read and verify current file tail under the exclusive lock so multiple handles
+        // or processes sharing the same audit log can never fork or corrupt the hash chain.
+        let file_len = locked
+            .file()
+            .metadata()
+            .with_context(|| format!("inspecting audit log {}", self.path.display()))?
+            .len();
+        let (seq, prev_sha256) = if file_len > 0 {
+            locked
+                .file_mut()
+                .seek(SeekFrom::Start(0))
+                .with_context(|| format!("seeking audit log {}", self.path.display()))?;
+            let (count, last_sha) = verify_chain_reader(locked.file(), &self.path)?;
+            ((count as u64) + 1, last_sha)
+        } else {
+            (1, AUDIT_GENESIS_SHA256.to_string())
+        };
+
         let ts_utc = now.to_rfc3339();
-        let prev_sha256 = self.last_sha256.clone();
         let entry_sha256 =
             AuditEntry::compute_sha256(seq, &ts_utc, &prev_sha256, action, epoch, &payload);
 
@@ -1744,24 +1947,21 @@ impl HashChainAuditLog {
         let mut line = serde_json::to_string(&entry).context("serializing audit entry")?;
         line.push('\n');
 
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).with_context(|| {
-                    format!("creating audit log parent dir {}", parent.display())
-                })?;
-            }
-        }
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .with_context(|| format!("opening audit log {}", self.path.display()))?;
-        file.write_all(line.as_bytes())
+        locked
+            .file_mut()
+            .seek(SeekFrom::End(0))
+            .with_context(|| format!("seeking end of audit log {}", self.path.display()))?;
+        locked
+            .file_mut()
+            .write_all(line.as_bytes())
             .with_context(|| format!("writing audit entry to {}", self.path.display()))?;
-        file.flush()
+        locked
+            .file_mut()
+            .flush()
             .with_context(|| format!("flushing audit entry to {}", self.path.display()))?;
-        file.sync_all()
+        locked
+            .file()
+            .sync_all()
             .with_context(|| format!("fsyncing audit log {}", self.path.display()))?;
 
         // Advance in-memory chain cursor only after write + fsync succeeded.
@@ -1778,8 +1978,9 @@ impl HashChainAuditLog {
 
 /// Verifies every entry in a hash-chained JSONL audit log at `path`.
 ///
-/// Detects modified fields, corrupted JSON, truncated records, deleted lines, and
-/// reordered entries. Returns the number of verified entries on success.
+/// Detects modified fields, corrupted JSON, truncated records, deleted lines, oversized lines
+/// (> [`MAX_AUDIT_LINE_BYTES`]), and reordered entries. Returns the number of verified entries
+/// on success.
 pub fn verify_chain(path: &Path) -> Result<usize> {
     let (count, _) = verify_chain_tail(path)?;
     Ok(count)
@@ -1788,20 +1989,40 @@ pub fn verify_chain(path: &Path) -> Result<usize> {
 fn verify_chain_tail(path: &Path) -> Result<(usize, String)> {
     let file =
         File::open(path).with_context(|| format!("opening audit log {}", path.display()))?;
-    let reader = BufReader::new(file);
+    verify_chain_reader(file, path)
+}
+
+fn verify_chain_reader<R: Read>(reader: R, path: &Path) -> Result<(usize, String)> {
+    let mut reader = BufReader::new(reader);
 
     let mut expected_prev = AUDIT_GENESIS_SHA256.to_string();
     let mut expected_seq: u64 = 1;
     let mut count: usize = 0;
+    let mut line_no: usize = 0;
+    let mut buf = String::new();
 
-    for (idx, line_res) in reader.lines().enumerate() {
-        let line_no = idx + 1;
-        let line =
-            line_res.with_context(|| format!("reading line {line_no} of {}", path.display()))?;
+    loop {
+        buf.clear();
+        line_no += 1;
+        let n = reader
+            .by_ref()
+            .take((MAX_AUDIT_LINE_BYTES as u64) + 1)
+            .read_line(&mut buf)
+            .with_context(|| format!("reading line {line_no} of {}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        if n > MAX_AUDIT_LINE_BYTES {
+            bail!(
+                "audit log line {line_no} of {} exceeds maximum permitted size ({MAX_AUDIT_LINE_BYTES} bytes)",
+                path.display()
+            );
+        }
+        let line = buf.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
             bail!("unexpected empty line at line {line_no} of {}", path.display());
         }
-        let entry: AuditEntry = serde_json::from_str(&line)
+        let entry: AuditEntry = serde_json::from_str(line)
             .with_context(|| format!("invalid JSON on line {line_no} of {}", path.display()))?;
 
         if entry.seq != expected_seq {
@@ -2056,12 +2277,13 @@ mod tests {
     }
 
     #[test]
-    fn guard_fail_closed_audit_refuses_when_no_log_attached() {
+    fn guard_fail_closed_audit_refuses_enabling_when_no_log_attached_but_kill_switch_always_works() {
         let mut guard = SteeringGuard::new(GuardPolicy::default());
         assert!(guard.policy().fail_closed_audit);
         assert!(!guard.is_audit_attached());
         let t0 = base_time();
 
+        // Engaging steering stays strictly fail-closed when no audit log is attached.
         let err = guard.engage_at(valid_request(), t0).unwrap_err();
         assert!(err.to_string().contains("fail-closed audit"));
         assert_eq!(guard.steering_epoch(), 0);
@@ -2069,21 +2291,125 @@ mod tests {
         assert!(guard.active_lease().is_none());
         assert_eq!(guard.audit_errors(), 1);
 
-        // Audited mutation kill-switch also fails closed when no audit log is attached.
-        let err_mut = guard
+        // Emergency kill-switch (disabling steering) MUST ALWAYS succeed even with NO audit log!
+        let warn = guard
             .set_mutation_enabled_audited(false, "user:admin", "incident", t0)
-            .unwrap_err();
-        assert!(err_mut.to_string().contains("fail-closed audit"));
-        assert!(guard.steering_mutation_enabled);
-        assert_eq!(guard.steering_epoch(), 0);
+            .expect("disabling steering must never fail closed");
+        assert!(!guard.steering_mutation_enabled);
+        assert_eq!(guard.steering_epoch(), 1);
+        assert!(warn.is_some(), "expected audit warning when disabling without log");
+        assert!(guard.last_audit_warning().is_some());
+        assert_eq!(guard.audit_errors(), 2);
 
-        // Tier-4 admin reset also fails closed when no audit log is attached.
-        guard.latch_tier4("emergency", t0).unwrap();
+        // Re-enabling steering stays strictly fail-closed without an audit log!
+        let err_reenable = guard
+            .set_mutation_enabled_audited(true, "user:admin", "resume", t0)
+            .unwrap_err();
+        assert!(err_reenable.to_string().contains("fail-closed audit"));
+        assert!(!guard.steering_mutation_enabled);
+        assert_eq!(guard.steering_epoch(), 1);
+
+        // Emergency disarm, pause_hold, and Tier-4 latch all succeed without an audit log.
+        guard.disarm_at("emergency_disarm", t0).unwrap();
+        guard.pause_hold("emergency_pause", t0).unwrap();
+        guard.latch_tier4("emergency_latch", t0).unwrap();
+        assert!(guard.session_latched_tier4);
+
+        // Tier-4 admin reset (turning steering back ON) stays strictly fail-closed.
         let err_reset = guard
             .admin_reset_tier4_latch("user:admin", "reviewed", t0)
             .unwrap_err();
         assert!(err_reset.to_string().contains("fail-closed audit"));
         assert!(guard.session_latched_tier4);
+    }
+
+    #[test]
+    fn guard_emergency_kill_switch_succeeds_even_on_disk_write_failure() {
+        let dir_path = std::env::temp_dir().join(format!(
+            "tachibana_guard_kill_err_{}_{}",
+            std::process::id(),
+            TEST_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir_path).unwrap();
+
+        let bad_log = HashChainAuditLog::deferred(&dir_path, true);
+        let mut guard = SteeringGuard::new(GuardPolicy::default()).with_audit_log(bad_log);
+        let t0 = base_time();
+
+        let warn = guard
+            .set_mutation_enabled_audited(false, "user:admin", "disk full incident", t0)
+            .expect("kill-switch OFF must succeed even when audit write fails");
+        assert!(!guard.steering_mutation_enabled);
+        assert!(warn.is_some());
+        assert_eq!(guard.audit_errors(), 1);
+
+        // Turning back ON still fails closed on disk write failure.
+        assert!(guard
+            .set_mutation_enabled_audited(true, "user:admin", "resume", t0)
+            .is_err());
+        assert!(!guard.steering_mutation_enabled);
+
+        let _ = fs::remove_dir_all(&dir_path);
+    }
+
+    #[test]
+    fn hash_chain_audit_log_two_independent_handles_alternate_without_fork() {
+        let path = temp_path("audit_two_handles");
+        let _ = fs::remove_file(&path);
+        let t0 = base_time();
+
+        let mut h1 = HashChainAuditLog::open(&path, true).unwrap();
+        let mut h2 = HashChainAuditLog::open(&path, true).unwrap();
+
+        for i in 0..8u64 {
+            let ts = t0 + Duration::seconds(i as i64);
+            let e_a = h1
+                .append_at("handle_1_event", i * 2 + 1, serde_json::json!({"handle": 1, "i": i}), ts)
+                .unwrap();
+            let e_b = h2
+                .append_at("handle_2_event", i * 2 + 2, serde_json::json!({"handle": 2, "i": i}), ts)
+                .unwrap();
+            assert_eq!(e_a.seq, i * 2 + 1);
+            assert_eq!(e_b.seq, i * 2 + 2);
+            assert_eq!(e_b.prev_sha256, e_a.entry_sha256);
+        }
+
+        // Also hammer the same file concurrently from two threads with separate handles.
+        let p1 = path.clone();
+        let p2 = path.clone();
+        let t1 = std::thread::spawn(move || {
+            let mut log = HashChainAuditLog::open(&p1, true).unwrap();
+            for j in 0..10u64 {
+                log.append("thread_1", j, serde_json::json!({"t": 1, "j": j}))
+                    .unwrap();
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            let mut log = HashChainAuditLog::open(&p2, true).unwrap();
+            for j in 0..10u64 {
+                log.append("thread_2", j, serde_json::json!({"t": 2, "j": j}))
+                    .unwrap();
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        assert_eq!(verify_chain(&path).unwrap(), 36);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn verify_chain_rejects_oversized_line_without_oom() {
+        let path = temp_path("audit_oversized_line");
+        let _ = fs::remove_file(&path);
+        let huge = "a".repeat(MAX_AUDIT_LINE_BYTES + 64);
+        fs::write(&path, format!("{huge}\n")).unwrap();
+        let err = verify_chain(&path).unwrap_err();
+        assert!(
+            err.to_string().contains("exceeds maximum permitted size"),
+            "unexpected error: {err:#}"
+        );
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

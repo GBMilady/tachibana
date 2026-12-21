@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -973,7 +973,7 @@ impl LlamaHyperoptProvider {
             .send()
             .with_context(|| format!("GET {url}"))?;
         let http_status = resp.status().as_u16();
-        let body_text = resp.text().unwrap_or_default();
+        let body_text = read_bounded_text(resp, MAX_STREAM_RESPONSE_BYTES, &url)?;
         let raw: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
 
         let state_str = raw
@@ -1034,10 +1034,10 @@ impl LlamaHyperoptProvider {
             .with_context(|| format!("GET {url}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().unwrap_or_default();
+            let err_text = read_bounded_error_text(resp, MAX_STREAM_RESPONSE_BYTES);
             bail!("GET {url} failed with HTTP {status}: {err_text}");
         }
-        let body: Value = resp.json().with_context(|| format!("parsing JSON from {url}"))?;
+        let body: Value = read_bounded_json(resp, MAX_STREAM_RESPONSE_BYTES, &url)?;
         let items: Vec<&Value> = body
             .get("data")
             .or_else(|| body.get("models"))
@@ -1082,10 +1082,11 @@ impl LlamaHyperoptProvider {
         let resp = req.send().with_context(|| format!("GET {url}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().unwrap_or_default();
+            let err_text = read_bounded_error_text(resp, MAX_STREAM_RESPONSE_BYTES);
             bail!("GET {url} failed with HTTP {status}: {err_text}");
         }
-        let raw: Value = resp.json().with_context(|| format!("parsing telemetry JSON from {url}"))?;
+        let raw: Value = read_bounded_json(resp, MAX_STREAM_RESPONSE_BYTES, &url)
+            .with_context(|| format!("parsing telemetry JSON from {url}"))?;
         Ok(LiveTelemetrySnapshot::from_json(raw))
     }
 
@@ -1099,11 +1100,10 @@ impl LlamaHyperoptProvider {
         let resp = req.send().with_context(|| format!("GET {url}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().unwrap_or_default();
+            let err_text = read_bounded_error_text(resp, MAX_STREAM_RESPONSE_BYTES);
             bail!("GET {url} failed with HTTP {status}: {err_text}");
         }
-        let state: RemoteSteeringState = resp
-            .json()
+        let state: RemoteSteeringState = read_bounded_json(resp, MAX_STREAM_RESPONSE_BYTES, &url)
             .with_context(|| format!("parsing steering state JSON from {url}"))?;
         Ok(state)
     }
@@ -1122,7 +1122,7 @@ impl LlamaHyperoptProvider {
         let resp = req.send().with_context(|| format!("POST {url}"))?;
         let status = resp.status();
         if status.as_u16() == 409 {
-            let body_text = resp.text().unwrap_or_default();
+            let body_text = read_bounded_error_text(resp, MAX_STREAM_RESPONSE_BYTES);
             let parsed: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
             let current_state = parsed
                 .get("current_state")
@@ -1162,11 +1162,10 @@ impl LlamaHyperoptProvider {
             }));
         }
         if !status.is_success() {
-            let err_text = resp.text().unwrap_or_default();
+            let err_text = read_bounded_error_text(resp, MAX_STREAM_RESPONSE_BYTES);
             bail!("POST {url} failed with HTTP {status}: {err_text}");
         }
-        let state: RemoteSteeringState = resp
-            .json()
+        let state: RemoteSteeringState = read_bounded_json(resp, MAX_STREAM_RESPONSE_BYTES, &url)
             .with_context(|| format!("parsing steering update JSON from {url}"))?;
         Ok(state)
     }
@@ -1181,7 +1180,7 @@ impl LlamaHyperoptProvider {
         let resp = req.send().with_context(|| format!("POST {url}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().unwrap_or_default();
+            let err_text = read_bounded_error_text(resp, MAX_STREAM_RESPONSE_BYTES);
             bail!("POST {url} failed with HTTP {status}: {err_text}");
         }
         parse_optional_json_body(resp, &url)
@@ -1207,7 +1206,7 @@ impl LlamaHyperoptProvider {
             .with_context(|| format!("POST {url}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().unwrap_or_default();
+            let err_text = read_bounded_error_text(resp, MAX_STREAM_RESPONSE_BYTES);
             bail!("POST {url} failed with HTTP {status}: {err_text}");
         }
         parse_optional_json_body(resp, &url)
@@ -1286,7 +1285,7 @@ impl LlamaHyperoptProvider {
 
             if !resp.status().is_success() {
                 let status = resp.status();
-                let err_text = resp.text().await.unwrap_or_default();
+                let err_text = read_bounded_async_error_text(resp, MAX_STREAM_RESPONSE_BYTES).await;
                 bail!("GET {url} failed with HTTP {status}: {err_text}");
             }
 
@@ -1376,15 +1375,7 @@ impl LlamaHyperoptProvider {
             Ok(summary)
         };
 
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.block_on(fut)
-        } else {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .context("building tokio runtime for shadow SSE stream")?;
-            rt.block_on(fut)
-        }
+        block_on_stream(fut)
     }
 
     /// Loads a typed [`LlamaHyperoptModel`] handle directly.
@@ -1400,6 +1391,7 @@ impl LlamaHyperoptProvider {
             descriptor,
             cfg: self.cfg.clone(),
             client: self.client.clone(),
+            stream_client: self.stream_client.clone(),
             last_speculative: RwLock::new(None),
         }))
     }
@@ -1509,6 +1501,7 @@ pub struct LlamaHyperoptModel {
     descriptor: ModelDescriptor,
     cfg: LlamaHyperoptConfig,
     client: reqwest::blocking::Client,
+    stream_client: reqwest::Client,
     last_speculative: RwLock<Option<SpeculativeStats>>,
 }
 
@@ -1603,14 +1596,18 @@ impl LlamaHyperoptModel {
             draft_accept_rate,
         })
     }
-}
 
-impl ProviderModel for LlamaHyperoptModel {
-    fn descriptor(&self) -> &ModelDescriptor {
-        &self.descriptor
-    }
-
-    fn generate(&self, req: &GenerateRequest, mut on_chunk: Option<&mut dyn FnMut(GenerateChunk)>) -> Result<GenerateResponse> {
+    /// Generate a completion with optional streaming and cooperative cancellation.
+    ///
+    /// Streaming requests run over the bounded async SSE client with per-read / idle timeout
+    /// `stream_read_timeout_ms` (default 15 s, capped by `stream_max_idle_ms`) and honor `cancel`
+    /// promptly so a stalled upstream stream can never hang for 300 s.
+    pub fn generate_cancelable(
+        &self,
+        req: &GenerateRequest,
+        cancel: Option<&AtomicBool>,
+        mut on_chunk: Option<&mut dyn FnMut(GenerateChunk)>,
+    ) -> Result<GenerateResponse> {
         let t0 = Instant::now();
         let streaming = on_chunk.is_some();
         let use_chat = !req.messages.is_empty() || req.prompt.is_none();
@@ -1688,6 +1685,319 @@ impl ProviderModel for LlamaHyperoptModel {
             }
         }
 
+        if streaming {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Ok(GenerateResponse {
+                    text: String::new(),
+                    reasoning: None,
+                    finish_reason: "cancelled".to_string(),
+                    prompt_tokens: None,
+                    completion_tokens: Some(0),
+                    logprobs: Vec::new(),
+                    timings: None,
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                });
+            }
+
+            let read_timeout = Duration::from_millis(self.cfg.stream_read_timeout_ms.max(1));
+            let max_idle = Duration::from_millis(self.cfg.stream_max_idle_ms.max(1));
+            let stall_timeout = read_timeout.min(max_idle);
+            let poll_step = stall_timeout.min(Duration::from_millis(50));
+
+            let mut req_builder = self
+                .stream_client
+                .post(&url)
+                .header(reqwest::header::ACCEPT, "text/event-stream")
+                .header(reqwest::header::CACHE_CONTROL, "no-cache")
+                .json(&payload);
+            if let Some(ref k) = self.cfg.api_key {
+                req_builder = req_builder.bearer_auth(k);
+            }
+
+            let url_ref = &url;
+            let fut = async move {
+                let mut text = String::new();
+                let mut reasoning = String::new();
+                let mut explicit_finish: Option<String> = None;
+                let mut saw_done = false;
+                let mut cancelled = false;
+                let mut logprobs = Vec::new();
+                let mut chunk_tokens = 0usize;
+                let mut prompt_tokens = None;
+                let mut completion_tokens = None;
+                let mut timings = None;
+                let mut spec_stats: Option<SpeculativeStats> = None;
+                let mut stream_bytes: usize = 0;
+
+                let mut last_activity = Instant::now();
+                let send_fut = req_builder.send();
+                tokio::pin!(send_fut);
+                let resp = loop {
+                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        cancelled = true;
+                        break None;
+                    }
+                    match tokio::time::timeout(poll_step, &mut send_fut).await {
+                        Ok(Ok(r)) => break Some(r),
+                        Ok(Err(err)) if is_reqwest_timeout_or_wouldblock(&err) => {
+                            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                                cancelled = true;
+                                break None;
+                            }
+                            bail!(
+                                "SSE streaming request to {url_ref} timed out after {} ms without response",
+                                stall_timeout.as_millis()
+                            );
+                        }
+                        Ok(Err(err)) => return Err(err).with_context(|| format!("POST {url_ref}")),
+                        Err(_elapsed) => {
+                            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                                cancelled = true;
+                                break None;
+                            }
+                            if last_activity.elapsed() >= stall_timeout {
+                                bail!(
+                                    "SSE streaming request to {url_ref} timed out after {} ms waiting for response headers",
+                                    stall_timeout.as_millis()
+                                );
+                            }
+                        }
+                    }
+                };
+
+                if let Some(mut resp) = resp {
+                    if !resp.status().is_success() {
+                        let status = resp.status();
+                        let err_text = read_bounded_async_error_text(resp, MAX_STREAM_RESPONSE_BYTES).await;
+                        bail!("POST {url_ref} failed with HTTP {status}: {err_text}");
+                    }
+
+                    let mut pending = Vec::<u8>::new();
+                    last_activity = Instant::now();
+
+                    let mut process_line = |line: &str| -> Result<bool> {
+                        stream_bytes = stream_bytes.saturating_add(line.len());
+                        if stream_bytes > MAX_STREAM_RESPONSE_BYTES {
+                            bail!(
+                                "SSE streaming response from {url_ref} exceeded {MAX_STREAM_RESPONSE_BYTES} byte limit"
+                            );
+                        }
+                        let trimmed = line.trim();
+                        let Some(data) = trimmed.strip_prefix("data:") else {
+                            return Ok(true);
+                        };
+                        let data = data.trim();
+                        if data == "[DONE]" {
+                            saw_done = true;
+                            if let Some(cb) = on_chunk.as_deref_mut() {
+                                cb(GenerateChunk {
+                                    text: String::new(),
+                                    reasoning: None,
+                                    logprob: None,
+                                    finished: true,
+                                    finish_reason: Some(
+                                        explicit_finish.clone().unwrap_or_else(|| "stop".to_string()),
+                                    ),
+                                });
+                            }
+                            return Ok(false);
+                        }
+                        let Ok(ev) = serde_json::from_str::<Value>(data) else {
+                            return Ok(true);
+                        };
+                        if let Some(err_val) = ev.get("error").filter(|e| !e.is_null()) {
+                            let msg = err_val
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .map(String::from)
+                                .unwrap_or_else(|| err_val.to_string());
+                            bail!("SSE error from {url_ref}: {msg}");
+                        }
+                        if let Some(pt) = ev.pointer("/usage/prompt_tokens").and_then(Value::as_u64) {
+                            prompt_tokens = Some(pt as usize);
+                        }
+                        if let Some(ct) = ev.pointer("/usage/completion_tokens").and_then(Value::as_u64) {
+                            completion_tokens = Some(ct as usize);
+                        }
+                        if let Some(t) = Self::parse_timings(&ev) {
+                            timings = Some(t);
+                        }
+                        if let Some(s) = extract_speculative_stats(&ev) {
+                            spec_stats = Some(s);
+                        }
+                        let Some(choice) = ev.pointer("/choices/0") else {
+                            return Ok(true);
+                        };
+                        let delta_text = choice
+                            .pointer("/delta/content")
+                            .or_else(|| choice.get("text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let delta_reasoning = choice
+                            .pointer("/delta/reasoning_content")
+                            .or_else(|| choice.pointer("/delta/reasoning"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let fr = choice.get("finish_reason").and_then(Value::as_str).map(String::from);
+                        if let Some(r) = &fr {
+                            explicit_finish = Some(r.clone());
+                        }
+                        let mut lps = Self::parse_logprobs(choice);
+                        let first_lp = lps.first().cloned();
+                        logprobs.append(&mut lps);
+                        let next_accumulated = text
+                            .len()
+                            .saturating_add(reasoning.len())
+                            .saturating_add(delta_text.len())
+                            .saturating_add(delta_reasoning.len());
+                        if next_accumulated > MAX_STREAM_RESPONSE_BYTES {
+                            bail!(
+                                "SSE streaming completion body from {url_ref} exceeded {MAX_STREAM_RESPONSE_BYTES} byte limit"
+                            );
+                        }
+                        if !delta_text.is_empty() {
+                            text.push_str(delta_text);
+                        }
+                        if !delta_reasoning.is_empty() {
+                            reasoning.push_str(delta_reasoning);
+                        }
+                        if !delta_text.is_empty() || !delta_reasoning.is_empty() {
+                            chunk_tokens += 1;
+                        }
+                        if !delta_text.is_empty() || !delta_reasoning.is_empty() || fr.is_some() {
+                            if let Some(cb) = on_chunk.as_deref_mut() {
+                                cb(GenerateChunk {
+                                    text: delta_text.to_string(),
+                                    reasoning: (!delta_reasoning.is_empty()).then(|| delta_reasoning.to_string()),
+                                    logprob: first_lp,
+                                    finished: fr.is_some(),
+                                    finish_reason: fr,
+                                });
+                            }
+                        }
+                        Ok(true)
+                    };
+
+                    'stream: loop {
+                        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                            cancelled = true;
+                            break;
+                        }
+                        let chunk_opt = match tokio::time::timeout(poll_step, resp.chunk()).await {
+                            Ok(Ok(opt)) => opt,
+                            Ok(Err(err)) if is_reqwest_timeout_or_wouldblock(&err) => {
+                                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                                    cancelled = true;
+                                    break;
+                                }
+                                bail!(
+                                    "SSE streaming response from {url_ref} timed out after {} ms without data",
+                                    stall_timeout.as_millis()
+                                );
+                            }
+                            Ok(Err(err)) => {
+                                return Err(err).with_context(|| format!("reading SSE chunk from {url_ref}"));
+                            }
+                            Err(_elapsed) => {
+                                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                                    cancelled = true;
+                                    break;
+                                }
+                                if last_activity.elapsed() >= stall_timeout {
+                                    bail!(
+                                        "SSE streaming response from {url_ref} timed out after {} ms without data",
+                                        stall_timeout.as_millis()
+                                    );
+                                }
+                                continue;
+                            }
+                        };
+
+                        let Some(chunk) = chunk_opt else {
+                            if !pending.is_empty() {
+                                let line = String::from_utf8_lossy(&pending).into_owned();
+                                pending.clear();
+                                let _ = process_line(&line)?;
+                            }
+                            break;
+                        };
+
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        last_activity = Instant::now();
+
+                        let mut start = 0usize;
+                        for (i, &b) in chunk.iter().enumerate() {
+                            if b == b'\n' {
+                                let seg = &chunk[start..=i];
+                                if pending.len() + seg.len() > MAX_SSE_LINE_BYTES {
+                                    bail!("SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit");
+                                }
+                                pending.extend_from_slice(seg);
+                                let line = String::from_utf8_lossy(&pending).into_owned();
+                                pending.clear();
+                                start = i + 1;
+                                if !process_line(&line)? {
+                                    break 'stream;
+                                }
+                                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                                    cancelled = true;
+                                    break 'stream;
+                                }
+                            }
+                        }
+                        if start < chunk.len() {
+                            let rem = &chunk[start..];
+                            if pending.len() + rem.len() > MAX_SSE_LINE_BYTES {
+                                bail!("SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit");
+                            }
+                            pending.extend_from_slice(rem);
+                        }
+                    }
+                }
+
+                if let Some(s) = spec_stats {
+                    *self.last_speculative.write().unwrap_or_else(|p| p.into_inner()) = Some(s);
+                }
+
+                let finish_reason = if cancelled {
+                    "cancelled".to_string()
+                } else if let Some(fr) = explicit_finish {
+                    fr
+                } else if saw_done {
+                    "stop".to_string()
+                } else if text.is_empty() && reasoning.is_empty() && chunk_tokens == 0 {
+                    bail!("SSE stream from {url_ref} ended at EOF without [DONE], finish_reason, or content");
+                } else {
+                    "incomplete".to_string()
+                };
+
+                let (final_reasoning, final_text) = if reasoning.is_empty() {
+                    split_reasoning(&text)
+                } else {
+                    (Some(reasoning), text)
+                };
+                let final_prompt_tokens = prompt_tokens.or_else(|| timings.as_ref().and_then(|t| t.prompt_n));
+                let final_completion_tokens = completion_tokens
+                    .or_else(|| timings.as_ref().and_then(|t| t.predicted_n))
+                    .or(Some(chunk_tokens));
+
+                Ok(GenerateResponse {
+                    text: final_text,
+                    reasoning: final_reasoning,
+                    finish_reason,
+                    prompt_tokens: final_prompt_tokens,
+                    completion_tokens: final_completion_tokens,
+                    logprobs,
+                    timings,
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                })
+            };
+
+            return block_on_stream(fut);
+        }
+
         let mut builder = self.client.post(&url).json(&payload);
         if let Some(ref k) = self.cfg.api_key {
             builder = builder.bearer_auth(k);
@@ -1695,214 +2005,77 @@ impl ProviderModel for LlamaHyperoptModel {
         let resp = builder.send().with_context(|| format!("POST {url}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let err_text = resp.text().unwrap_or_default();
+            let err_text = read_bounded_error_text(resp, MAX_STREAM_RESPONSE_BYTES);
             bail!("POST {url} failed with HTTP {status}: {err_text}");
         }
 
-        if streaming {
-            let mut reader = BufReader::new(resp);
-            let mut line_buf = Vec::new();
-            let mut text = String::new();
-            let mut reasoning = String::new();
-            let mut explicit_finish: Option<String> = None;
-            let mut saw_done = false;
-            let mut logprobs = Vec::new();
-            let mut chunk_tokens = 0usize;
-            let mut prompt_tokens = None;
-            let mut completion_tokens = None;
-            let mut timings = None;
-            let mut spec_stats: Option<SpeculativeStats> = None;
-            let mut stream_bytes: usize = 0;
-
-            loop {
-                let Some(line) = read_bounded_sse_line(&mut reader, &mut line_buf)? else {
-                    break;
-                };
-                stream_bytes = stream_bytes.saturating_add(line.len());
-                if stream_bytes > MAX_STREAM_RESPONSE_BYTES {
-                    bail!(
-                        "SSE streaming response from {url} exceeded {MAX_STREAM_RESPONSE_BYTES} byte limit"
-                    );
-                }
-                let trimmed = line.trim();
-                let Some(data) = trimmed.strip_prefix("data:") else { continue };
-                let data = data.trim();
-                if data == "[DONE]" {
-                    saw_done = true;
-                    if let Some(cb) = on_chunk.as_deref_mut() {
-                        cb(GenerateChunk {
-                            text: String::new(),
-                            reasoning: None,
-                            logprob: None,
-                            finished: true,
-                            finish_reason: Some(explicit_finish.clone().unwrap_or_else(|| "stop".to_string())),
-                        });
-                    }
-                    break;
-                }
-                let Ok(ev) = serde_json::from_str::<Value>(data) else { continue };
-                if let Some(err_val) = ev.get("error").filter(|e| !e.is_null()) {
-                    let msg = err_val
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .map(String::from)
-                        .unwrap_or_else(|| err_val.to_string());
-                    bail!("SSE error from {url}: {msg}");
-                }
-                if let Some(pt) = ev.pointer("/usage/prompt_tokens").and_then(Value::as_u64) {
-                    prompt_tokens = Some(pt as usize);
-                }
-                if let Some(ct) = ev.pointer("/usage/completion_tokens").and_then(Value::as_u64) {
-                    completion_tokens = Some(ct as usize);
-                }
-                if let Some(t) = Self::parse_timings(&ev) {
-                    timings = Some(t);
-                }
-                if let Some(s) = extract_speculative_stats(&ev) {
-                    spec_stats = Some(s);
-                }
-                let Some(choice) = ev.pointer("/choices/0") else { continue };
-                let delta_text = choice
-                    .pointer("/delta/content")
-                    .or_else(|| choice.get("text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let delta_reasoning = choice
-                    .pointer("/delta/reasoning_content")
-                    .or_else(|| choice.pointer("/delta/reasoning"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let fr = choice.get("finish_reason").and_then(Value::as_str).map(String::from);
-                if let Some(r) = &fr {
-                    explicit_finish = Some(r.clone());
-                }
-                let mut lps = Self::parse_logprobs(choice);
-                let first_lp = lps.first().cloned();
-                logprobs.append(&mut lps);
-                let next_accumulated = text
-                    .len()
-                    .saturating_add(reasoning.len())
-                    .saturating_add(delta_text.len())
-                    .saturating_add(delta_reasoning.len());
-                if next_accumulated > MAX_STREAM_RESPONSE_BYTES {
-                    bail!(
-                        "SSE streaming completion body from {url} exceeded {MAX_STREAM_RESPONSE_BYTES} byte limit"
-                    );
-                }
-                if !delta_text.is_empty() {
-                    text.push_str(delta_text);
-                }
-                if !delta_reasoning.is_empty() {
-                    reasoning.push_str(delta_reasoning);
-                }
-                if !delta_text.is_empty() || !delta_reasoning.is_empty() {
-                    chunk_tokens += 1;
-                }
-                if !delta_text.is_empty() || !delta_reasoning.is_empty() || fr.is_some() {
-                    if let Some(cb) = on_chunk.as_deref_mut() {
-                        cb(GenerateChunk {
-                            text: delta_text.to_string(),
-                            reasoning: (!delta_reasoning.is_empty()).then(|| delta_reasoning.to_string()),
-                            logprob: first_lp,
-                            finished: fr.is_some(),
-                            finish_reason: fr,
-                        });
-                    }
-                }
-            }
-
-            if let Some(s) = spec_stats {
-                *self.last_speculative.write().unwrap_or_else(|p| p.into_inner()) = Some(s);
-            }
-
-            let finish_reason = if let Some(fr) = explicit_finish {
-                fr
-            } else if saw_done {
-                "stop".to_string()
-            } else if text.is_empty() && reasoning.is_empty() && chunk_tokens == 0 {
-                bail!("SSE stream from {url} ended at EOF without [DONE], finish_reason, or content");
-            } else {
-                "incomplete".to_string()
-            };
-
-            let (final_reasoning, final_text) = if reasoning.is_empty() {
-                split_reasoning(&text)
-            } else {
-                (Some(reasoning), text)
-            };
-            let final_prompt_tokens = prompt_tokens.or_else(|| timings.as_ref().and_then(|t| t.prompt_n));
-            let final_completion_tokens = completion_tokens
-                .or_else(|| timings.as_ref().and_then(|t| t.predicted_n))
-                .or(Some(chunk_tokens));
-
-            Ok(GenerateResponse {
-                text: final_text,
-                reasoning: final_reasoning,
-                finish_reason,
-                prompt_tokens: final_prompt_tokens,
-                completion_tokens: final_completion_tokens,
-                logprobs,
-                timings,
-                elapsed_ms: t0.elapsed().as_millis() as u64,
-            })
-        } else {
-            let body: Value = resp.json().with_context(|| format!("parsing response JSON from {url}"))?;
-            if let Some(err_val) = body.get("error").filter(|e| !e.is_null()) {
-                let msg = err_val
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-                    .unwrap_or_else(|| err_val.to_string());
-                bail!("response error from {url}: {msg}");
-            }
-            let choice = body
-                .pointer("/choices/0")
-                .ok_or_else(|| anyhow!("missing choices[0] in completion response from {url}"))?;
-            let raw_text = choice
-                .pointer("/message/content")
-                .or_else(|| choice.get("text"))
+        let body: Value = read_bounded_json(resp, MAX_STREAM_RESPONSE_BYTES, &url)
+            .with_context(|| format!("parsing response JSON from {url}"))?;
+        if let Some(err_val) = body.get("error").filter(|e| !e.is_null()) {
+            let msg = err_val
+                .get("message")
                 .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let raw_reasoning = choice
-                .pointer("/message/reasoning_content")
-                .or_else(|| choice.pointer("/message/reasoning"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(String::from);
-            let (final_reasoning, final_text) = if raw_reasoning.is_some() {
-                (raw_reasoning, raw_text)
-            } else {
-                split_reasoning(&raw_text)
-            };
-            let finish_reason = choice.get("finish_reason").and_then(Value::as_str).unwrap_or("stop").to_string();
-            let timings = Self::parse_timings(&body);
-            if let Some(s) = extract_speculative_stats(&body) {
-                *self.last_speculative.write().unwrap_or_else(|p| p.into_inner()) = Some(s);
-            }
-            let prompt_tokens = body
-                .pointer("/usage/prompt_tokens")
-                .and_then(Value::as_u64)
-                .map(|x| x as usize)
-                .or_else(|| timings.as_ref().and_then(|t| t.prompt_n));
-            let completion_tokens = body
-                .pointer("/usage/completion_tokens")
-                .and_then(Value::as_u64)
-                .map(|x| x as usize)
-                .or_else(|| timings.as_ref().and_then(|t| t.predicted_n));
-            let logprobs = Self::parse_logprobs(choice);
-
-            Ok(GenerateResponse {
-                text: final_text,
-                reasoning: final_reasoning,
-                finish_reason,
-                prompt_tokens,
-                completion_tokens,
-                logprobs,
-                timings,
-                elapsed_ms: t0.elapsed().as_millis() as u64,
-            })
+                .map(String::from)
+                .unwrap_or_else(|| err_val.to_string());
+            bail!("response error from {url}: {msg}");
         }
+        let choice = body
+            .pointer("/choices/0")
+            .ok_or_else(|| anyhow!("missing choices[0] in completion response from {url}"))?;
+        let raw_text = choice
+            .pointer("/message/content")
+            .or_else(|| choice.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let raw_reasoning = choice
+            .pointer("/message/reasoning_content")
+            .or_else(|| choice.pointer("/message/reasoning"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let (final_reasoning, final_text) = if raw_reasoning.is_some() {
+            (raw_reasoning, raw_text)
+        } else {
+            split_reasoning(&raw_text)
+        };
+        let finish_reason = choice.get("finish_reason").and_then(Value::as_str).unwrap_or("stop").to_string();
+        let timings = Self::parse_timings(&body);
+        if let Some(s) = extract_speculative_stats(&body) {
+            *self.last_speculative.write().unwrap_or_else(|p| p.into_inner()) = Some(s);
+        }
+        let prompt_tokens = body
+            .pointer("/usage/prompt_tokens")
+            .and_then(Value::as_u64)
+            .map(|x| x as usize)
+            .or_else(|| timings.as_ref().and_then(|t| t.prompt_n));
+        let completion_tokens = body
+            .pointer("/usage/completion_tokens")
+            .and_then(Value::as_u64)
+            .map(|x| x as usize)
+            .or_else(|| timings.as_ref().and_then(|t| t.predicted_n));
+        let logprobs = Self::parse_logprobs(choice);
+
+        Ok(GenerateResponse {
+            text: final_text,
+            reasoning: final_reasoning,
+            finish_reason,
+            prompt_tokens,
+            completion_tokens,
+            logprobs,
+            timings,
+            elapsed_ms: t0.elapsed().as_millis() as u64,
+        })
+    }
+}
+
+impl ProviderModel for LlamaHyperoptModel {
+    fn descriptor(&self) -> &ModelDescriptor {
+        &self.descriptor
+    }
+
+    fn generate(&self, req: &GenerateRequest, on_chunk: Option<&mut dyn FnMut(GenerateChunk)>) -> Result<GenerateResponse> {
+        self.generate_cancelable(req, None, on_chunk)
     }
 
     fn tokenize(&self, text: &str, add_special: bool) -> Result<Vec<u32>> {
@@ -1918,10 +2091,10 @@ impl ProviderModel for LlamaHyperoptModel {
         let resp = builder.send().with_context(|| format!("POST {url}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().unwrap_or_default();
+            let body = read_bounded_error_text(resp, MAX_STREAM_RESPONSE_BYTES);
             bail!("POST {url} failed with HTTP {status}: {body}");
         }
-        let body: Value = resp.json().with_context(|| format!("parsing JSON from {url}"))?;
+        let body: Value = read_bounded_json(resp, MAX_STREAM_RESPONSE_BYTES, &url)?;
         let arr = body
             .get("tokens")
             .and_then(Value::as_array)
@@ -1946,10 +2119,10 @@ impl ProviderModel for LlamaHyperoptModel {
         let resp = builder.send().with_context(|| format!("POST {url}"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().unwrap_or_default();
+            let body = read_bounded_error_text(resp, MAX_STREAM_RESPONSE_BYTES);
             bail!("POST {url} failed with HTTP {status}: {body}");
         }
-        let body: Value = resp.json().with_context(|| format!("parsing JSON from {url}"))?;
+        let body: Value = read_bounded_json(resp, MAX_STREAM_RESPONSE_BYTES, &url)?;
         body.get("content")
             .and_then(Value::as_str)
             .map(String::from)
@@ -1992,8 +2165,83 @@ fn validate_slot_filename(filename: &str) -> Result<()> {
     Ok(())
 }
 
+/// Reads a blocking HTTP response body capped at `max_bytes`, failing closed if exceeded.
+fn read_bounded_body(resp: reqwest::blocking::Response, max_bytes: usize) -> Result<Vec<u8>> {
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut buf = Vec::new();
+    resp.take(limit)
+        .read_to_end(&mut buf)
+        .context("reading HTTP response body")?;
+    if buf.len() > max_bytes {
+        bail!("HTTP response body exceeded {max_bytes} byte limit");
+    }
+    Ok(buf)
+}
+
+fn read_bounded_text(resp: reqwest::blocking::Response, max_bytes: usize, url: &str) -> Result<String> {
+    let bytes = read_bounded_body(resp, max_bytes)
+        .with_context(|| format!("reading response body from {url}"))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn read_bounded_error_text(resp: reqwest::blocking::Response, max_bytes: usize) -> String {
+    match read_bounded_body(resp, max_bytes) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(err) => format!("<error body unreadable: {err}>"),
+    }
+}
+
+fn read_bounded_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::blocking::Response,
+    max_bytes: usize,
+    url: &str,
+) -> Result<T> {
+    let bytes = read_bounded_body(resp, max_bytes)
+        .with_context(|| format!("reading response body from {url}"))?;
+    serde_json::from_slice(&bytes).with_context(|| format!("parsing JSON from {url}"))
+}
+
+async fn read_bounded_async_error_text(mut resp: reqwest::Response, max_bytes: usize) -> String {
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            buf.extend_from_slice(b"...[truncated]");
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if take < chunk.len() {
+            buf.extend_from_slice(b"...[truncated]");
+            break;
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn block_on_stream<F, T>(fut: F) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => match handle.runtime_flavor() {
+            tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| handle.block_on(fut))
+            }
+            _ => handle.block_on(fut),
+        },
+        Err(_) => {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("building tokio runtime for SSE stream")?;
+            rt.block_on(fut)
+        }
+    }
+}
+
 fn parse_optional_json_body(resp: reqwest::blocking::Response, url: &str) -> Result<Value> {
-    let text = resp.text().with_context(|| format!("reading response body from {url}"))?;
+    let text = read_bounded_text(resp, MAX_STREAM_RESPONSE_BYTES, url)?;
     if text.trim().is_empty() {
         return Ok(json!({ "ok": true }));
     }
@@ -2056,45 +2304,12 @@ where
     Ok(true)
 }
 
-fn read_bounded_sse_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> Result<Option<String>> {
-    buf.clear();
-    loop {
-        let chunk = match reader.fill_buf() {
-            Ok(chunk) => chunk,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(err.into()),
-        };
-        if chunk.is_empty() {
-            if buf.is_empty() {
-                return Ok(None);
-            }
-            break;
-        }
-        if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
-            let take = pos + 1;
-            if buf.len() + take > MAX_SSE_LINE_BYTES {
-                bail!("SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit");
-            }
-            buf.extend_from_slice(&chunk[..take]);
-            reader.consume(take);
-            break;
-        }
-        if buf.len() + chunk.len() > MAX_SSE_LINE_BYTES {
-            bail!("SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit");
-        }
-        buf.extend_from_slice(chunk);
-        let n = chunk.len();
-        reader.consume(n);
-    }
-    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::chat_template::ChatMessage;
     use crate::providers::Capability;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::Mutex;
     use std::thread;
@@ -2914,6 +3129,163 @@ mod tests {
         assert!(
             err.to_string().contains("byte limit"),
             "unexpected error message: {err}"
+        );
+    }
+
+    #[test]
+    fn read_bounded_body_enforces_limit_on_non_streaming_responses() {
+        let server = MockServer::start(|req| match (req.method.as_str(), req.target.as_str()) {
+            ("GET", "/small") => MockResponse::json(200, json!({"ok": true})),
+            ("GET", "/huge") => MockResponse {
+                status: 200,
+                reason: "OK",
+                content_type: "application/json",
+                body: "x".repeat(4096),
+            },
+            _ => MockResponse::json(404, json!({"error": "not found"})),
+        });
+
+        let client = reqwest::blocking::Client::new();
+        let small_resp = client.get(format!("{}/small", server.base_url)).send().unwrap();
+        let bytes = read_bounded_body(small_resp, 1024).expect("small response within limit");
+        assert!(String::from_utf8_lossy(&bytes).contains("\"ok\":true"));
+
+        let huge_resp = client.get(format!("{}/huge", server.base_url)).send().unwrap();
+        let err = read_bounded_body(huge_resp, 1024).expect_err("oversized body must fail closed");
+        assert!(
+            err.to_string().contains("byte limit"),
+            "unexpected error message: {err}"
+        );
+    }
+
+    #[test]
+    fn streaming_generate_times_out_on_stalled_upstream_without_hanging() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let release_server = Arc::new(AtomicBool::new(false));
+        let release_bg = Arc::clone(&release_server);
+
+        let server_thread = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = read_http_request(&mut stream);
+                let initial = concat!(
+                    "HTTP/1.1 200 OK\r\n",
+                    "Content-Type: text/event-stream\r\n",
+                    "Cache-Control: no-cache\r\n",
+                    "\r\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},\"finish_reason\":null}]}\n\n"
+                );
+                let _ = stream.write_all(initial.as_bytes());
+                let _ = stream.flush();
+                let start = Instant::now();
+                while !release_bg.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(10) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
+
+        let cfg = LlamaHyperoptConfig::new("stalled-gen", format!("http://127.0.0.1:{}", addr.port()))
+            .with_timeout_secs(300)
+            .with_stream_read_timeout(Duration::from_millis(180))
+            .with_stream_max_idle(Duration::from_secs(30));
+        let provider = LlamaHyperoptProvider::new(cfg).unwrap();
+        let model = provider.load_hyperopt("test-model").unwrap();
+        let req = GenerateRequest {
+            messages: vec![ChatMessage {
+                role: "user".into(),
+                content: "hi".into(),
+            }],
+            ..Default::default()
+        };
+
+        let t0 = Instant::now();
+        let mut received = String::new();
+        let mut cb = |chunk: GenerateChunk| received.push_str(&chunk.text);
+        let err = model
+            .generate(&req, Some(&mut cb))
+            .expect_err("stalled streaming completion must time out via stream_read_timeout_ms");
+        let elapsed = t0.elapsed();
+
+        release_server.store(true, Ordering::Relaxed);
+        let _ = server_thread.join();
+
+        assert_eq!(received, "Hello");
+        assert!(
+            err.to_string().contains("timed out"),
+            "unexpected timeout error: {err}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "streaming generate hung past stream_read_timeout_ms: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn streaming_generate_cancelable_exits_cleanly_on_cancel() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let release_server = Arc::new(AtomicBool::new(false));
+        let release_bg = Arc::clone(&release_server);
+
+        let server_thread = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = read_http_request(&mut stream);
+                let initial = concat!(
+                    "HTTP/1.1 200 OK\r\n",
+                    "Content-Type: text/event-stream\r\n",
+                    "Cache-Control: no-cache\r\n",
+                    "\r\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Partial\"},\"finish_reason\":null}]}\n\n"
+                );
+                let _ = stream.write_all(initial.as_bytes());
+                let _ = stream.flush();
+                let start = Instant::now();
+                while !release_bg.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(10) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
+
+        let cfg = LlamaHyperoptConfig::new("cancel-gen", format!("http://127.0.0.1:{}", addr.port()))
+            .with_stream_read_timeout(Duration::from_secs(15))
+            .with_stream_max_idle(Duration::from_secs(30));
+        let provider = LlamaHyperoptProvider::new(cfg).unwrap();
+        let model = provider.load_hyperopt("test-model").unwrap();
+        let req = GenerateRequest {
+            messages: vec![ChatMessage {
+                role: "user".into(),
+                content: "hi".into(),
+            }],
+            ..Default::default()
+        };
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        let cancel_thread = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            cancel_bg.store(true, Ordering::Relaxed);
+        });
+
+        let t0 = Instant::now();
+        let mut received = String::new();
+        let mut cb = |chunk: GenerateChunk| received.push_str(&chunk.text);
+        let resp = model
+            .generate_cancelable(&req, Some(&cancel), Some(&mut cb))
+            .expect("cancelled streaming completion should return partial response cleanly");
+        let elapsed = t0.elapsed();
+
+        release_server.store(true, Ordering::Relaxed);
+        let _ = cancel_thread.join();
+        let _ = server_thread.join();
+
+        assert_eq!(resp.finish_reason, "cancelled");
+        assert_eq!(resp.text, "Partial");
+        assert_eq!(received, "Partial");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "generate_cancelable took too long to honor cancel: {elapsed:?}"
         );
     }
 }

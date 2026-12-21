@@ -427,7 +427,10 @@ fn kv_alloc_positions(cfg: &ModelConfig, ctx_cap: usize) -> usize {
     }
     let mut n = cfg.seq_len.max(1);
     while n < ctx_cap {
-        n *= 2;
+        match n.checked_mul(2) {
+            Some(next) => n = next,
+            None => return ctx_cap,
+        }
     }
     n
 }
@@ -436,14 +439,28 @@ fn kv_alloc_positions(cfg: &ModelConfig, ctx_cap: usize) -> usize {
 /// every position on every layer in FP32 (the sliding window limits what is attended to,
 /// not what is stored), so this is larger than the N64's INT8 hybrid cache.
 pub fn estimate_session(cfg: &ModelConfig, ctx_cap: usize) -> SessionEstimate {
-    let kv_dim = (cfg.n_kv_heads * cfg.head_dim()) as u64;
-    let kv_bytes = cfg.n_layers as u64 * kv_dim * kv_alloc_positions(cfg, ctx_cap) as u64 * 4 * 2;
+    let kv_dim = (cfg.n_kv_heads as u64).saturating_mul(cfg.head_dim() as u64);
+    let kv_bytes = (cfg.n_layers as u64)
+        .saturating_mul(kv_dim)
+        .saturating_mul(kv_alloc_positions(cfg, ctx_cap) as u64)
+        .saturating_mul(8);
     let vocab = cfg.vocab_size as u64;
     let hidden = cfg.hidden_dim.max(cfg.moe_hidden_dim).max(cfg.shared_hidden_dim) as u64;
-    let logits_bytes = vocab * 4;
-    let sampler_bytes = vocab * 8;
-    let scratch_bytes = 4 * (16 * cfg.dim as u64 + 4 * hidden + ctx_cap as u64) + 64 * KIB;
-    SessionEstimate { ctx_cap, kv_bytes, logits_bytes, sampler_bytes, scratch_bytes, total_bytes: kv_bytes + logits_bytes + sampler_bytes + scratch_bytes }
+    let logits_bytes = vocab.saturating_mul(4);
+    let sampler_bytes = vocab.saturating_mul(8);
+    let scratch_bytes = 4u64
+        .saturating_mul(
+            16u64
+                .saturating_mul(cfg.dim as u64)
+                .saturating_add(4u64.saturating_mul(hidden))
+                .saturating_add(ctx_cap as u64),
+        )
+        .saturating_add(64 * KIB);
+    let total_bytes = kv_bytes
+        .saturating_add(logits_bytes)
+        .saturating_add(sampler_bytes)
+        .saturating_add(scratch_bytes);
+    SessionEstimate { ctx_cap, kv_bytes, logits_bytes, sampler_bytes, scratch_bytes, total_bytes }
 }
 
 // ---- policy -----------------------------------------------------------------------------
@@ -1846,5 +1863,37 @@ mod tests {
         let _again = gov.reserve(Kind::Other, "again", 1);
         assert!(gov.watched(1) && !gov.watched(2));
         assert_eq!(take().len(), 1);
+    }
+
+    #[test]
+    fn kv_alloc_positions_and_estimate_session_terminate_without_overflow_on_huge_ctx_cap() {
+        let cfg: ModelConfig = serde_json::from_str(
+            r#"{"dim":64,"hidden_dim":128,"n_layers":2,"n_heads":4,"n_kv_heads":2,"vocab_size":256,"seq_len":512}"#,
+        )
+        .expect("parse test model config");
+
+        // Normal doubling behavior preserved.
+        assert_eq!(kv_alloc_positions(&cfg, 256), 256);
+        assert_eq!(kv_alloc_positions(&cfg, 512), 512);
+        assert_eq!(kv_alloc_positions(&cfg, 513), 1024);
+        assert_eq!(kv_alloc_positions(&cfg, 1024), 1024);
+
+        // Values just above 2^63 (and u64::MAX / usize::MAX) must terminate immediately
+        // instead of overflowing or looping forever in release builds.
+        let just_over_half = (usize::MAX / 2) + 2;
+        assert_eq!(kv_alloc_positions(&cfg, just_over_half), just_over_half);
+        assert_eq!(kv_alloc_positions(&cfg, usize::MAX), usize::MAX);
+        if usize::BITS == 64 {
+            let over_2_63 = ((1u64 << 63) + 1) as usize;
+            assert_eq!(kv_alloc_positions(&cfg, over_2_63), over_2_63);
+            let max_u64 = u64::MAX as usize;
+            assert_eq!(kv_alloc_positions(&cfg, max_u64), max_u64);
+            let est = estimate_session(&cfg, over_2_63);
+            assert_eq!(est.ctx_cap, over_2_63);
+            assert!(est.total_bytes >= est.kv_bytes);
+        }
+        let est_max = estimate_session(&cfg, usize::MAX);
+        assert_eq!(est_max.ctx_cap, usize::MAX);
+        assert!(est_max.total_bytes >= est_max.kv_bytes);
     }
 }

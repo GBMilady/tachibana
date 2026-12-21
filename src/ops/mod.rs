@@ -731,6 +731,8 @@ pub struct Ctx {
     pub providers: Arc<crate::providers::ProviderRegistry>,
     /// Lease-bounded steering guard enforcing consent, relative-norm dose bounds, cooldowns, and Tier-4 latches.
     pub steer_guard: Mutex<crate::steer::guard::SteeringGuard>,
+    /// Error recorded if the default steering audit log failed to open at context startup.
+    pub audit_init_error: Option<String>,
     /// Stateful 4-tier in-stream relief valve and periodic token-loop detector paired with `steer_guard`.
     pub relief_valve: Mutex<crate::steer::guard::ReliefValve>,
     /// Per-principal rolling windowed dual-label interoception summarizers keyed by principal ID.
@@ -857,13 +859,18 @@ static STEERING_AUDIT_SEQ: AtomicU64 = AtomicU64::new(1);
 /// Honors `TACHIBANA_STEERING_AUDIT_LOG` when set. For checked-in test fixtures
 /// (`tests/fixtures/...`), allocates an isolated temp-dir log so fixtures stay clean and
 /// parallel tests never contend on a shared chain. For writable production roots, uses
-/// `<root>/.tachibana/steering_audit.jsonl`; read-only roots return `None` so fail-closed
-/// policy surfaces honestly.
-fn open_default_steering_audit_log(root: &Path) -> Option<crate::steer::guard::HashChainAuditLog> {
+/// `<root>/.tachibana/steering_audit.jsonl`; read-only roots or open errors return `Err`
+/// so startup logs `tracing::warn!` and exposes `audit_init_error` honestly.
+fn open_default_steering_audit_log(root: &Path) -> Result<crate::steer::guard::HashChainAuditLog> {
     if let Some(env_path) = std::env::var_os("TACHIBANA_STEERING_AUDIT_LOG") {
         let p = PathBuf::from(env_path);
         if !p.as_os_str().is_empty() {
-            return crate::steer::guard::HashChainAuditLog::open(p, true).ok();
+            return crate::steer::guard::HashChainAuditLog::open(&p, true).with_context(|| {
+                format!(
+                    "opening TACHIBANA_STEERING_AUDIT_LOG at {}",
+                    p.display()
+                )
+            });
         }
     }
     let is_fixture_root = root.components().any(|c| {
@@ -878,13 +885,27 @@ fn open_default_steering_audit_log(root: &Path) -> Option<crate::steer::guard::H
             "tachibana-steering-audit-{}-{seq}.jsonl",
             std::process::id()
         ));
-        return crate::steer::guard::HashChainAuditLog::open(p, true).ok();
+        return crate::steer::guard::HashChainAuditLog::open(&p, true)
+            .with_context(|| format!("opening fixture steering audit log at {}", p.display()));
     }
-    if std::fs::metadata(root).map(|m| m.permissions().readonly()).unwrap_or(true) {
-        return None;
+    match std::fs::metadata(root) {
+        Ok(m) if m.permissions().readonly() => {
+            return Err(anyhow!(
+                "models root {} is read-only; steering audit log cannot be initialized (set TACHIBANA_STEERING_AUDIT_LOG to a writable path)",
+                root.display()
+            ));
+        }
+        Err(err) => {
+            return Err(anyhow!(
+                "inspecting models root {} for steering audit log failed: {err}",
+                root.display()
+            ));
+        }
+        Ok(_) => {}
     }
     let candidate = root.join(".tachibana").join("steering_audit.jsonl");
-    crate::steer::guard::HashChainAuditLog::open(candidate, true).ok()
+    crate::steer::guard::HashChainAuditLog::open(&candidate, true)
+        .with_context(|| format!("opening default steering audit log at {}", candidate.display()))
 }
 
 impl Ctx {
@@ -912,9 +933,19 @@ impl Ctx {
         let mut steer_guard = crate::steer::guard::SteeringGuard::new(
             crate::steer::guard::GuardPolicy::default(),
         );
-        if let Some(audit_log) = open_default_steering_audit_log(&root) {
-            steer_guard.attach_audit_log(audit_log);
-        }
+        let audit_init_error = match open_default_steering_audit_log(&root) {
+            Ok(audit_log) => {
+                steer_guard.attach_audit_log(audit_log);
+                None
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                tracing::warn!(
+                    "failed to initialize steering audit log (fail-closed steering engage will remain blocked): {msg}"
+                );
+                Some(msg)
+            }
+        };
         let ctx = Arc::new(Self {
             root,
             tok,
@@ -951,6 +982,7 @@ impl Ctx {
             scheduler: Arc::new(crate::scheduler::SchedulerManager::default()),
             providers,
             steer_guard: Mutex::new(steer_guard),
+            audit_init_error,
             relief_valve: Mutex::new(crate::steer::guard::ReliefValve::new(
                 crate::steer::guard::ReliefConfig::default(),
             )),
@@ -961,6 +993,18 @@ impl Ctx {
         });
         let _ = ctx.self_ref.set(Arc::downgrade(&ctx));
         Ok(ctx)
+    }
+
+    /// Enforces `self.steer_guard` kill-switch and Tier-4 session latch before any
+    /// activation-editing or live-steering operation.
+    pub(crate) fn enforce_steer_guard(&self) -> Result<()> {
+        let guard = self.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.session_latched_tier4 || !guard.steering_mutation_enabled {
+            return Err(forbidden(
+                "steering/activation editing blocked by steer_guard (Tier-4 session latch or mutation kill-switch active)",
+            ));
+        }
+        Ok(())
     }
 
     /// Marks `node_lifecycle` as actively managed by a local node controller.

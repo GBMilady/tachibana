@@ -300,7 +300,9 @@ impl WeightDtype {
         if cols % be != 0 {
             bail!("{} requires cols ({cols}) to be divisible by block size {be}", self.label());
         }
-        Ok((cols / be) * self.block_bytes())
+        (cols / be)
+            .checked_mul(self.block_bytes())
+            .ok_or_else(|| anyhow!("{} row byte size overflow for cols={cols}", self.label()))
     }
 
     pub const fn label(self) -> &'static str {
@@ -369,7 +371,7 @@ impl TensorStorage {
         match self {
             TensorStorage::Mapped { len, .. } => *len,
             TensorStorage::OwnedBytes(b) => b.len(),
-            TensorStorage::OwnedF32(v) => v.len() * 4,
+            TensorStorage::OwnedF32(v) => v.len().saturating_mul(4),
         }
     }
 
@@ -402,7 +404,10 @@ pub struct WeightTensor {
 impl WeightTensor {
     /// Wraps an owned `Vec<f32>` as an `F32` `WeightTensor`.
     pub fn from_f32_vec(w: Vec<f32>, rows: usize, cols: usize) -> Result<Self> {
-        if w.len() != rows * cols {
+        let need = rows
+            .checked_mul(cols)
+            .ok_or_else(|| anyhow!("f32 weight dimensions overflow: {rows}x{cols}"))?;
+        if w.len() != need {
             bail!("f32 weight length {} != {}x{}", w.len(), rows, cols);
         }
         Ok(Self {
@@ -417,7 +422,10 @@ impl WeightTensor {
 
     /// Wraps an `Arc<Vec<f32>>` without copying.
     pub fn from_f32_arc(w: Arc<Vec<f32>>, rows: usize, cols: usize) -> Result<Self> {
-        if w.len() != rows * cols {
+        let need = rows
+            .checked_mul(cols)
+            .ok_or_else(|| anyhow!("f32 weight dimensions overflow: {rows}x{cols}"))?;
+        if w.len() != need {
             bail!("f32 weight length {} != {}x{}", w.len(), rows, cols);
         }
         Ok(Self {
@@ -433,7 +441,9 @@ impl WeightTensor {
     /// Wraps raw encoded bytes (or an `mmap` slice) after validating exact byte size.
     pub fn from_storage(storage: TensorStorage, rows: usize, cols: usize, dtype: WeightDtype) -> Result<Self> {
         let rb = dtype.row_bytes(cols)?;
-        let need = rb * rows;
+        let need = rb
+            .checked_mul(rows)
+            .ok_or_else(|| anyhow!("{} weight [{rows}x{cols}] byte size overflow", dtype.label()))?;
         if storage.byte_len() != need {
             bail!("{} weight [{rows}x{cols}] expected {need} bytes, got {}", dtype.label(), storage.byte_len());
         }
@@ -476,13 +486,17 @@ impl WeightTensor {
 
     /// Private heap bytes held by this tensor (including optional boundary scales).
     pub fn private_bytes(&self) -> usize {
-        let scales = self.scale_in.as_ref().map_or(0, |v| v.len() * 4) + self.scale_out.as_ref().map_or(0, |v| v.len() * 4);
-        self.storage.private_bytes() + scales
+        let scales = self
+            .scale_in
+            .as_ref()
+            .map_or(0, |v| v.len().saturating_mul(4))
+            .saturating_add(self.scale_out.as_ref().map_or(0, |v| v.len().saturating_mul(4)));
+        self.storage.private_bytes().saturating_add(scales)
     }
 
     /// Total resident footprint (mapped + private).
     pub fn resident_bytes(&self) -> usize {
-        self.mapped_bytes() + self.private_bytes()
+        self.mapped_bytes().saturating_add(self.private_bytes())
     }
 }
 
@@ -642,15 +656,24 @@ impl SafeTensorsArchive {
         }
         let (n, rows, cols) = (meta.shape[0], meta.shape[1], meta.shape[2]);
         let rb = meta.dtype.row_bytes(cols)?;
-        let slice_bytes = rows * rb;
-        if slice_bytes * n != meta.data_len {
+        let slice_bytes = rows
+            .checked_mul(rb)
+            .ok_or_else(|| anyhow!("tensor {name} slice byte size overflow ({rows} * {rb})"))?;
+        let total_bytes = slice_bytes
+            .checked_mul(n)
+            .ok_or_else(|| anyhow!("tensor {name} total byte size overflow ({n} * {rows} * {rb})"))?;
+        if total_bytes != meta.data_len {
             bail!("tensor {name} byte size {} != {n} * {rows} * {rb}", meta.data_len);
         }
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
+            let offset = i
+                .checked_mul(slice_bytes)
+                .and_then(|o| meta.data_offset.checked_add(o))
+                .ok_or_else(|| anyhow!("tensor {name} slice {i} offset overflow"))?;
             let storage = TensorStorage::Mapped {
                 region: self.shards[meta.shard_idx].clone(),
-                offset: meta.data_offset + i * slice_bytes,
+                offset,
                 len: slice_bytes,
             };
             out.push(WeightTensor::from_storage(storage, rows, cols, meta.dtype)?);
@@ -719,5 +742,19 @@ mod tests {
         assert!(SafeTensorsArchive::open(&idx_abs).is_err());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn row_bytes_and_tensor_constructors_reject_overflow() {
+        assert!(WeightDtype::F32.row_bytes(usize::MAX).is_err());
+        assert!(WeightDtype::F16.row_bytes(usize::MAX).is_err());
+        assert!(WeightDtype::BF16.row_bytes(usize::MAX).is_err());
+        let huge_q8_cols = usize::MAX - (usize::MAX % 32);
+        assert!(WeightDtype::Q8_0.row_bytes(huge_q8_cols).is_err());
+
+        let empty = TensorStorage::OwnedBytes(Arc::from([]));
+        assert!(WeightTensor::from_storage(empty, usize::MAX, 4, WeightDtype::F32).is_err());
+        assert!(WeightTensor::from_f32_vec(Vec::new(), usize::MAX, 2).is_err());
+        assert!(WeightTensor::from_f32_arc(Arc::new(Vec::new()), usize::MAX, 2).is_err());
     }
 }
