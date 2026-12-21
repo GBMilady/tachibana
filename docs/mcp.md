@@ -513,8 +513,17 @@ a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell 
 | `schedule_list` | sync | — | `count`, `schedules` |
 | `schedule_control` | sync | **`id`**, **`action`** | schedule or run log |
 | `providers` | sync | `discover?` | `count`, `providers`, `models`, `warnings` |
-| `provider_add` | sync | **`id`**, **`url`**, `api_key?`, `default_model?`, `supports_logprobs?`, `timeout_secs?`, `probe?` | `registered`, `health`, `models` |
+| `provider_add` | sync | **`id`**, **`url`**, `kind?` (`"openai" \| "llama_hyperopt"`), `api_key?`, `shadow_token?`, `steering_token?`, `default_model?`, `supports_logprobs?`, `timeout_secs?`, `probe?` | `registered`, `kind`, `health`, `models` |
 | `provider_remove` | sync | **`id`** | `id`, `removed` |
+| `static_xray` | sync | `model` or `path`, **`axes`**, `threshold?`, `top_k?`, `seed?`, `include_routed_experts?`, `layers?` | `report` (0-GPU static whole-brain weight X-Ray with matched orthogonal null) |
+| `tuned_lens` | sync | **`model`**, **`mode`** (`"diagnose" \| "fit_and_eval" \| "depth_projection"`), `text?` / `tokens?`, `train_texts?` / `train_tokens?`, `concepts?`, `k?`, `rank?`, `ridge?` | `report`, `diagnostic` (basis-rotation / KL honesty guard), `suppression_gap` |
+| `steer_controls` | sync | **`action`** (`"evaluate" \| "orthogonal_null" \| "dose_curve" \| "export_gguf_pair"`), `samples?`, `target?`, `points?`, `layers?`, `label?`, `out_dir?`, `n_perm?`, `seed?` | `report` (LODO, permutation null, orthogonal null, dose-coherence window, or exported GGUF v3 pair) |
+| `steer_guard` | sync | **`action`** (`"status" \| "engage" \| "step_down" \| "disarm" \| "observe_token" \| "end_turn" \| "admin_reset_tier4" \| "set_mutation_enabled" \| "verify_audit"`), `label?`, `alpha?`, `rel_norm?`, `layers?`, `consent_opt_in?`, `path?` | `state` (lease, epoch, Tier-4 latch, 4-Tier Relief Valve event, or audit chain verification) |
+| `interocept` | sync | `min_window_tokens?` | `snapshot` (read-only windowed dual-label telemetry), `steering` (live guard & relief state) |
+| `flight_recorder` | sync | **`action`** (`"demo" \| "load" \| "save" \| "jump"`), `dir?`, `out_dir?`, `session?`, `current_index?`, `direction?`, `kind?` | `session` (multi-track DAW archive + offline lens frames) or `target_index` |
+| `hybrid_anatomy` | sync | `model?`, `path?`, `demo?`, `site?` | `anatomy` (`GDN/SSM`, `SparseAttn/QSA`, `PLE`, `HC` streams, shared+routed MoE), `grammar`, `site_check?` |
+| `prefix_splice_eval` | sync | **`model`**, `prefix_text?` / `prefix_tokens?`, **`arms`** (`[{id, suffix_text?, suffix_tokens?, max_gen_tokens?, seed?}]`), `quant?` | `report` (bit-exact CoW prefix splice CE/PPL/delta, SHA-256 isolation check, tokens saved) |
+| `gpu_guard_status` | sync | `watched_processes?`, `lock_path?` | `guard` (`flock` + live/`?E` zombie process scan), `lifecycle` (passive-probe sleep/wake state) |
 
 - Streamable HTTP MCP is served at `POST /mcp` and `GET /mcp` by `tachibana serve` ([agent-harness.md](agent-harness.md)); `tools/list` includes safety `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), and `resources/list` / `resources/read` expose `tachibana://artifact/<id>` URIs.
 - `events` keeps nothing between calls: hand the `cursor` of one answer to the next call
@@ -548,11 +557,13 @@ a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell 
   `finished` on `call:<call_id>`, where the call id over MCP is the request id. `progress`
   is coalesced: one event per label and per half percent of the total.
 
-That is 132 operations: 18 from the first headless pass, 40 wrapped library tools, 6 for
+That is 141 operations: 18 from the first headless pass, 40 wrapped library tools, 6 for
 flag and capture, 5 for the governor, 4 for Cart-LoRA adapters, 4 for settings, 8 for runs,
 6 for a front end, 8 for security and audit, 5 for cluster federation, 3 for external inference
 providers, 6 for the autonomous agent harness and artifacts, 11 for Lab DAG workflows and
-dataflow, and 8 for TachibanaScript, notebooks, and scheduled timers. A new op is one `OpDef` line in
+dataflow, 8 for TachibanaScript, notebooks, and scheduled timers, and 9 for static X-Ray,
+tuned lens, skeptical steering controls, relief-valve steering guard, windowed interoception,
+flight-recorder replay, hybrid anatomy, warm-prefix splicing, and GPU exclusivity. A new op is one `OpDef` line in
 `ops::OPS`, and `tools/list` and the CLI's `--help` follow from it.
 
 `verify` is the `golden_check.json` comparison of `tests/parity.rs` as an operation

@@ -371,6 +371,8 @@ pub const OUTPUTS: &[Output] = &[
     file("settings_write", "path"),
     dir("run_flag", "ledger"),
     file("form_save", "path"),
+    dir("steer_controls", "out_dir"),
+    dir("flight_recorder", "out_dir"),
 ];
 
 /// Why `path` may not be written by an op on a context whose models root is `root`, if it

@@ -4,7 +4,7 @@ A model lab, networked cluster daemon, 3D interpretability observatory, and auto
 agent harness for small transformer architectures: a native Rust engine behind a ratatui
 TUI, an authenticated web UI, a headless CLI, a Visual DAG Workflow Compositor, a
 stateful scripting notebook, and dual-transport MCP servers (stdio and Streamable HTTP
-`/mcp`), all over one bus and one registry of 132 operations. It is for feeling,
+`/mcp`), all over one bus and one registry of 141 operations. It is for feeling,
 comparing, evaluating and probing small transformer architectures: quantization, speed
 and memory are first-class numbers here.
 
@@ -73,7 +73,7 @@ way. The TUI and the web UI are clients of the same registry through one bus
 view and what a harness does with a tool are the same operations.
 
 ```bash
-tachibana <op> [flags] [--json]           # any of the 132 operations (tachibana --help lists them)
+tachibana <op> [flags] [--json]           # any of the 141 operations (tachibana --help lists them)
 tachibana call <op> '<json arguments>'    # the same, with arguments as JSON
 tachibana call --batch FILE               # one {"op", "arguments", "mem_guard"?} per line, in one process
 tachibana mcp [--root DIR]                # every op as an MCP tool
@@ -85,7 +85,7 @@ tachibana --no-settings                   # the TUI on built-in defaults: nothin
 tachibana mcp --settings-write            # this server may write the settings file the TUI reads
 ```
 
-The 132 operations (one `OpDef` each in `ops::OPS`; `tools/list` and `--help` are generated
+The 141 operations (one `OpDef` each in `ops::OPS`; `tools/list` and `--help` are generated
 from it, and each has a full JSON Schema; see [docs/mcp.md](docs/mcp.md)):
 
 | Group | Operations |
@@ -184,7 +184,7 @@ the State panel · `Esc` stop / key mode, where `[ ]` switch model, `v` raw repl
 ### The Lab view
 
 `5` opens the lab: one generic front end for every operation of the registry. The
-operations list has the 132 ops in 22 groups (typing filters them), the form is
+operations list has the 141 ops in 22 groups (typing filters them), the form is
 generated from the op's JSON Schema, `Ctrl-R` runs it (job ops go to the Jobs pane, any
 number at once), and the result opens on a summary and is then drawn by a renderer
 chosen from its schema: heatmaps, bars, tables, a scatter, token strips, a JSON tree. An

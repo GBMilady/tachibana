@@ -149,7 +149,10 @@ pub fn required_role(op_name: &str) -> Option<Role> {
         | "script_compile"
         | "notebook_list"
         | "notebook_load"
-        | "schedule_list" => Role::Viewer,
+        | "schedule_list"
+        | "interocept"
+        | "hybrid_anatomy"
+        | "gpu_guard_status" => Role::Viewer,
 
         // ---- Researcher: inference, eval, tracing, steering, chats, runs, workflows, scripts ----
         "generate"
@@ -223,7 +226,13 @@ pub fn required_role(op_name: &str) -> Option<Role> {
         | "batch_fanout"
         | "script_run"
         | "notebook_save"
-        | "schedule_create" => Role::Researcher,
+        | "schedule_create"
+        | "static_xray"
+        | "tuned_lens"
+        | "steer_controls"
+        | "steer_guard"
+        | "flight_recorder"
+        | "prefix_splice_eval" => Role::Researcher,
 
         // Fail closed for anything unlisted
         _ => return None,

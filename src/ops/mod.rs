@@ -24,6 +24,7 @@ pub mod jobs;
 pub mod lab;
 pub mod lab_ops;
 pub mod lora_ops;
+pub mod mechinterp_ops;
 pub mod model_ops;
 pub mod provider_ops;
 pub mod run_ops;
@@ -545,6 +546,16 @@ pub static OPS: &[OpDef] = &[
     OpDef { name: "schedule_create", summary: "Schedule any Lab workflow, TachibanaScript/notebook, harness playbook, or op on a recurring interval, 5-field cron expression, or one-shot timer.", kind: OpKind::Sync, schema: script_ops::schedule_create_schema, run: script_ops::schedule_create },
     OpDef { name: "schedule_list", summary: "List all configured schedules and timers with trigger specs, next run times, run counts, and recent execution logs.", kind: OpKind::Sync, schema: script_ops::schedule_list_schema, run: script_ops::schedule_list },
     OpDef { name: "schedule_control", summary: "Enable, disable, immediately trigger (`run_now`), or delete a scheduled workflow/script timer.", kind: OpKind::Sync, schema: script_ops::schedule_control_schema, run: script_ops::schedule_control },
+    // ---- mechanistic interpretability, controls, steering safety, telemetry, and GPU guard (mechinterp_ops) ----
+    OpDef { name: "static_xray", summary: "0-GPU local-seek static whole-brain weight X-Ray over a loaded model, SafeTensors, or GGUF checkpoint with a matched orthogonal random null axis.", kind: OpKind::Sync, schema: mechinterp_ops::static_xray_schema, run: mechinterp_ops::static_xray },
+    OpDef { name: "tuned_lens", summary: "Honest Logit Lens basis-rotation diagnostic, mid-generation Tuned Lens affine translator fit/eval with turn-boundary guard, or LM-head-free multi-depth concept projection.", kind: OpKind::Sync, schema: mechinterp_ops::tuned_lens_schema, run: mechinterp_ops::tuned_lens },
+    OpDef { name: "steer_controls", summary: "Skeptical steering controls: scenario-paired diff-in-means, neutral PCA denoising, LODO + permutation null, matched orthogonal null synthesis, dose-coherence window analysis, and GGUF v3 pair export.", kind: OpKind::Sync, schema: mechinterp_ops::steer_controls_schema, run: mechinterp_ops::steer_controls },
+    OpDef { name: "steer_guard", summary: "Lease-bounded bidirectional steering guard, 4-tier in-stream relief valve, per-token telemetry ingestion, and hash-chained audit log verification.", kind: OpKind::Sync, schema: mechinterp_ops::steer_guard_schema, run: mechinterp_ops::steer_guard },
+    OpDef { name: "interocept", summary: "Read-only windowed dual-label interoception snapshot paired with live steering guard status.", kind: OpKind::Sync, schema: mechinterp_ops::interocept_schema, run: mechinterp_ops::interocept },
+    OpDef { name: "flight_recorder", summary: "Multi-track flight-recorder archive operations: synthetic demo, load/save session directories, and event-pin timeline jumps.", kind: OpKind::Sync, schema: mechinterp_ops::flight_recorder_schema, run: mechinterp_ops::flight_recorder },
+    OpDef { name: "hybrid_anatomy", summary: "Read-only hybrid architecture anatomy inspector for GDN/SSM, SparseAttn/QSA, PLE, multi-stream HC, shared/routed MoE, and HybridSite grammar validation.", kind: OpKind::Sync, schema: mechinterp_ops::hybrid_anatomy_schema, run: mechinterp_ops::hybrid_anatomy },
+    OpDef { name: "prefix_splice_eval", summary: "Warm-prefix Copy-on-Write state splicing evaluation across isolated suffix arms with bit-exact SHA-256 zero-bleed verification.", kind: OpKind::Sync, schema: mechinterp_ops::prefix_splice_eval_schema, run: mechinterp_ops::prefix_splice_eval },
+    OpDef { name: "gpu_guard_status", summary: "Read-only fail-closed GPU/UMA flock exclusivity and live/kernel-zombie process status plus zero-waste node sleep/wake lifecycle state.", kind: OpKind::Sync, schema: mechinterp_ops::gpu_guard_status_schema, run: mechinterp_ops::gpu_guard_status },
 ];
 
 /// Parses optional `TACHIBANA_PROVIDERS=id=url,id2=url2` env var on startup so any CLI,
@@ -718,6 +729,14 @@ pub struct Ctx {
     pub scheduler: Arc<crate::scheduler::SchedulerManager>,
     /// Native + external inference provider registry (tachibana-core, OpenAI HTTP+SSE, Sidecar, optional FFI).
     pub providers: Arc<crate::providers::ProviderRegistry>,
+    /// Lease-bounded steering guard enforcing consent, relative-norm dose bounds, cooldowns, and Tier-4 latches.
+    pub steer_guard: Mutex<crate::steer::guard::SteeringGuard>,
+    /// Stateful 4-tier in-stream relief valve and periodic token-loop detector paired with `steer_guard`.
+    pub relief_valve: Mutex<crate::steer::guard::ReliefValve>,
+    /// Rolling windowed dual-label interoception summarizer.
+    pub interoception: Mutex<crate::steer::guard::InteroceptionWindow>,
+    /// Zero-waste node sleep/wake and passive-probe power lifecycle state machine.
+    pub node_lifecycle: Mutex<crate::gpu_guard::NodeLifecycle>,
     /// Weak self-reference populated in `Ctx::open_with_clock` so ops like `cluster_dispatch`,
     /// `harness_run`, and `workflow_run` can invoke nested `Ctx::call` cleanly.
     self_ref: OnceLock<Weak<Ctx>>,
@@ -823,6 +842,9 @@ fn is_passive(op: &str) -> bool {
             | "notebook_list"
             | "notebook_load"
             | "schedule_list"
+            | "interocept"
+            | "hybrid_anatomy"
+            | "gpu_guard_status"
     ) || is_settings_op(op)
 }
 
@@ -883,6 +905,14 @@ impl Ctx {
             scripts: Arc::new(crate::script::ScriptManager::default()),
             scheduler: Arc::new(crate::scheduler::SchedulerManager::default()),
             providers,
+            steer_guard: Mutex::new(crate::steer::guard::SteeringGuard::new(
+                crate::steer::guard::GuardPolicy::default(),
+            )),
+            relief_valve: Mutex::new(crate::steer::guard::ReliefValve::new(
+                crate::steer::guard::ReliefConfig::default(),
+            )),
+            interoception: Mutex::new(crate::steer::guard::InteroceptionWindow::default()),
+            node_lifecycle: Mutex::new(crate::gpu_guard::NodeLifecycle::default()),
             self_ref: OnceLock::new(),
         });
         let _ = ctx.self_ref.set(Arc::downgrade(&ctx));

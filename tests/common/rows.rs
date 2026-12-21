@@ -262,6 +262,16 @@ pub fn good_arguments(s: &mut dyn Setup, dir: &Path) -> Vec<Good> {
         good("schedule_create", json!({"name": "row-sched", "cron": "0 3 * * *", "enabled": false, "target": {"kind": "script", "source": "emit(1)"}})).either(&["trigger", "delay_s", "every_s", "cron"]),
         good("schedule_list", json!({})),
         good("schedule_control", json!({"id": sch_id, "action": "delete"})),
+        // ---- Mechanistic Interpretability, Controls, Guard, Flight Recorder, Hybrid & GPU Guard ----
+        good("static_xray", json!({"model": "tiny-dense", "axes": [{"name": "a", "positive_tokens": [1], "negative_tokens": [2]}], "threshold": 0.1, "top_k": 4, "seed": 7})).either(&["model", "path"]),
+        good("tuned_lens", json!({"model": "tiny-dense", "mode": "diagnose", "tokens": [1, 4, 5, 6], "k": 3})).either(&["text", "tokens"]),
+        good("steer_controls", json!({"action": "orthogonal_null", "target": [1.0, 2.0, 3.0, 4.0], "seed": 7})).either(&["target", "target_layers"]),
+        good("steer_guard", json!({"action": "status"})),
+        good("interocept", json!({})),
+        good("flight_recorder", json!({"action": "demo"})),
+        good("hybrid_anatomy", json!({"demo": true, "site": "qsa_indexer.3"})).either(&["model", "path", "demo"]),
+        good("prefix_splice_eval", json!({"model": "tiny-dense", "prefix_tokens": [1, 2, 3], "arms": [{"id": "a", "suffix_tokens": [4, 5], "seed": 1}], "quant": "fp32"})),
+        good("gpu_guard_status", json!({"scan_processes": false})),
     ];
     table.extend(super::rows_b1::rows(s, dir));
     table.extend(super::rows_b2::rows(s, dir));

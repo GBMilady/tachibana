@@ -1,7 +1,7 @@
 # Lab Workflows, TachibanaScript Notebooks & Scheduler
 
 Tachibana's Lab (`5 Lab`) is a 4-mode research studio:
-1. **Form** — generated schema form for all 132 operations.
+1. **Form** — generated schema form for all 141 operations.
 2. **Compositor (DAG)** — visual node-graph canvas where users and agents assemble, wire, execute, save, and export directed acyclic graphs (`WorkflowGraph`).
 3. **Notebook (Script)** — Jupyter-style multi-cell IDE running **TachibanaScript** with persistent kernel variables and bi-directional DAG compilation.
 4. **Schedules & Timers** — cron, interval, and one-shot timer scheduler for both workflows and scripts.

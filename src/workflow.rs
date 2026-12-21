@@ -1095,6 +1095,44 @@ fn op_output_ports(op_name: &str) -> Vec<PortDescriptor> {
             port("schedule", "schedule", "object", false, "Schedule record and next trigger timestamp"),
         ],
         "schedule_list" => vec![port("schedules", "schedules", "array", false, "Active and paused schedules")],
+        "static_xray" => vec![
+            port("report", "report", "object", false, "Static whole-brain weight X-Ray report"),
+            port("report.axes", "axes", "array", false, "Per-axis hit summaries and enrichment ratios"),
+            port("report.top_shared", "top shared", "array", false, "Top shared/dense FFN hits"),
+        ],
+        "tuned_lens" => vec![
+            port("report", "report", "object", false, "Logit Lens, Tuned Lens, or Depth Projection report"),
+            port("diagnostic", "diagnostic", "object", false, "Basis-rotation KL diagnostic (diagnose mode)"),
+        ],
+        "steer_controls" => vec![
+            port("skeptical_report", "skeptical report", "object", false, "Grouped held-out, LODO, and permutation null validation report"),
+            port("report", "dose report", "object", false, "Dose-coherence window summary (dose_curve)"),
+            port("exported", "exported", "object", false, "Exported GGUF v3 target+null paths and SHA-256 digests"),
+        ],
+        "steer_guard" => vec![
+            port("status", "status", "object", false, "Current lease-bounded steering guard status"),
+            port("relief_event", "relief event", "object", false, "Triggered relief valve tier event if any"),
+        ],
+        "interocept" => vec![
+            port("snapshot", "snapshot", "object", false, "Windowed dual-label interoception snapshot"),
+            port("guard_status", "guard status", "object", false, "Live steering guard status"),
+        ],
+        "flight_recorder" => vec![
+            port("session", "session", "object", false, "Multi-track flight-recorder session payload"),
+            port("target_idx", "target idx", "number", false, "Resolved frame index for event-pin jump"),
+        ],
+        "hybrid_anatomy" => vec![
+            port("anatomy", "anatomy", "object", false, "HybridArchitectureMap layer-by-layer descriptor"),
+            port("grammar", "grammar", "array", false, "Canonical HybridSite probe grammar"),
+        ],
+        "prefix_splice_eval" => vec![
+            port("report", "report", "object", false, "SpliceEvalReport with per-arm CE, speedup, and SHA-256 isolation"),
+            port("report.arms", "arms", "array", false, "Per-arm isolated evaluation results"),
+        ],
+        "gpu_guard_status" => vec![
+            port("gpu_guard", "gpu guard", "object", false, "Fail-closed flock and live/kernel-zombie GPU process status"),
+            port("node_lifecycle", "node lifecycle", "object", false, "Zero-waste node sleep/wake power state"),
+        ],
         _ => vec![port("report", "report", "object", false, "Operation output payload")],
     };
     out.extend(specific);
