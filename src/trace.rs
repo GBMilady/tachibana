@@ -14,10 +14,13 @@
 
 pub mod attn;
 pub mod dla;
+pub mod flight_recorder;
 pub mod flow;
+pub mod hybrid;
 pub mod lens;
 pub mod patch;
 pub mod site;
+pub mod tuned_lens;
 
 pub(crate) use site::capture_probe;
 pub use site::{parse_site, site_name};
