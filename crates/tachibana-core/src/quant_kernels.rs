@@ -63,14 +63,20 @@ pub fn dequantize_raw_row(dtype: WeightDtype, raw: &[u8], out: &mut [f32]) {
             }
         }
         WeightDtype::BF16 => {
-            #[cfg(target_arch = "aarch64")]
+            let need_bytes = cols.checked_mul(2).expect("BF16 row byte length overflow");
+            assert!(
+                raw.len() >= need_bytes,
+                "BF16 raw row too short: {} < {need_bytes} for {cols} cols",
+                raw.len()
+            );
+            #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
             unsafe {
                 use std::arch::aarch64::*;
                 let mut i = 0usize;
-                let src = raw.as_ptr() as *const u16;
+                let src = raw.as_ptr();
                 let dst = out.as_mut_ptr();
                 while i + 8 <= cols {
-                    let h = vld1q_u16(src.add(i));
+                    let h = vreinterpretq_u16_u8(vld1q_u8(src.add(i * 2)));
                     let lo = vreinterpretq_f32_u32(vshlq_n_u32::<16>(vmovl_u16(vget_low_u16(h))));
                     let hi = vreinterpretq_f32_u32(vshlq_n_u32::<16>(vmovl_high_u16(h)));
                     vst1q_f32(dst.add(i), lo);
@@ -83,7 +89,7 @@ pub fn dequantize_raw_row(dtype: WeightDtype, raw: &[u8], out: &mut [f32]) {
                 }
                 return;
             }
-            #[cfg(not(target_arch = "aarch64"))]
+            #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
             for (o, chunk) in out.iter_mut().zip(raw.chunks_exact(2)) {
                 *o = bf16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
             }
@@ -1996,5 +2002,28 @@ mod tests {
         let mut y = vec![0.0; 2];
         let mut sbuf = Vec::new();
         matvec_tensor(&crate::backend::CpuBackend::portable_simd(), &wt, &x, &mut y, ExecutionPolicy::Fast, &mut sbuf);
+    }
+
+    #[test]
+    #[should_panic(expected = "BF16 raw row too short")]
+    fn dequantize_raw_row_bf16_rejects_short_raw_slice() {
+        let raw = [0u8; 14]; // 7 bf16 elements, too short for 8 cols
+        let mut out = [0.0f32; 8];
+        dequantize_raw_row(WeightDtype::BF16, &raw, &mut out);
+    }
+
+    #[test]
+    fn dequantize_raw_row_bf16_handles_unaligned_and_tail() {
+        let vals = det_vec(19, 99);
+        let mut buf = vec![0xAAu8]; // force odd byte offset
+        for &v in &vals {
+            buf.extend_from_slice(&f32_to_bf16(v).to_le_bytes());
+        }
+        let mut out = vec![0.0f32; vals.len()];
+        dequantize_raw_row(WeightDtype::BF16, &buf[1..], &mut out);
+        for (i, (&got, &orig)) in out.iter().zip(&vals).enumerate() {
+            let expected = bf16_to_f32(f32_to_bf16(orig));
+            assert_eq!(got.to_bits(), expected.to_bits(), "bf16 lane {i} mismatch");
+        }
     }
 }

@@ -7,6 +7,7 @@
 //! (`hc_streams`), and shared + routed Mixture-of-Experts FFNs.
 
 use crate::config::ModelConfig;
+use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +16,18 @@ use std::str::FromStr;
 
 /// Canonical schema version for serialized [`HybridArchitectureMap`] payloads.
 pub const SCHEMA: &str = "tachibana/hybrid-anatomy/v1";
+
+/// Hard upper bound on layer count to prevent OOM DoS on malformed GGUF metadata.
+pub const MAX_HYBRID_LAYERS: usize = 4096;
+
+/// Hard upper bound on Hyper-Connection parallel residual streams.
+pub const MAX_HC_STREAMS: usize = 64;
+
+/// Hard upper bound on routed MoE experts per layer.
+pub const MAX_MOE_ROUTED_EXPERTS: usize = 65_536;
+
+/// Conservative upper bound on head/stream/expert site indices when exact per-layer counts are unavailable.
+pub const MAX_HYBRID_SITE_INDEX: usize = 65_535;
 
 /// Sequence mixer family for a single transformer / SSM block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +172,9 @@ pub struct HybridArchitectureMap {
     pub n_sparse_attn: usize,
     /// Number of layers using dense self-attention.
     pub n_dense_attn: usize,
+    /// Number of in-layer hybrid blocks combining recurrent and attention pathways.
+    #[serde(default)]
+    pub n_hybrid: usize,
     /// Number of layers carrying a Per-Layer Embedding (`PLE`).
     pub n_ple: usize,
     /// Peak Hyper-Connection parallel stream width across the stack (`1` for standard residual).
@@ -180,6 +196,7 @@ impl HybridArchitectureMap {
         let mut n_recurrent = 0;
         let mut n_sparse_attn = 0;
         let mut n_dense_attn = 0;
+        let mut n_hybrid = 0;
         let mut n_ple = 0;
         let mut hc_streams = 1;
         let mut total_routed_experts = 0;
@@ -190,7 +207,7 @@ impl HybridArchitectureMap {
                 MixerKind::RecurrentSsm { .. } => n_recurrent += 1,
                 MixerKind::SparseAttn { .. } => n_sparse_attn += 1,
                 MixerKind::DenseAttn => n_dense_attn += 1,
-                MixerKind::Hybrid => {}
+                MixerKind::Hybrid => n_hybrid += 1,
             }
             if l.has_ple {
                 n_ple += 1;
@@ -213,6 +230,7 @@ impl HybridArchitectureMap {
             n_recurrent,
             n_sparse_attn,
             n_dense_attn,
+            n_hybrid,
             n_ple,
             hc_streams,
             period_pattern,
@@ -224,17 +242,18 @@ impl HybridArchitectureMap {
     /// Derive a [`HybridArchitectureMap`] from a loaded [`ModelConfig`].
     ///
     /// Standard dense/MoE configs yield `DenseAttn` layers with `hc_streams = 1`, while any
-    /// hybrid metadata keys present in `cfg.extra` (`recurrent_layers`, `full_attention_interval`,
-    /// `hyper_connection.count`, `ple.layers`, `qsa.top_k_blocks`, `ssm.state_size`,
-    /// `ssm.conv_kernel`, `compress_ratio`) are automatically parsed and applied.
+    /// hybrid metadata keys present in `cfg.extra` (`recurrent_layers`, `ssm_layers`,
+    /// `linear_attention`, `attention.head_count_kv`, `full_attention_interval`,
+    /// `leading_dense_block_count`, `hyper_connection.count`, `ple.layers`, `qsa.top_k_blocks`,
+    /// `ssm.state_size`, `ssm.conv_kernel`, `compress_ratio`) are automatically parsed and applied.
     pub fn from_model_config(cfg: &ModelConfig) -> Self {
         let arch = if cfg.arch_type.is_empty() { None } else { Some(cfg.arch_type.as_str()) };
         let meta = &cfg.extra;
 
-        let n_layers = cfg.n_layers;
+        let n_layers = cfg.n_layers.min(MAX_HYBRID_LAYERS);
         let hc_streams = find_usize(meta, arch, &["hyper_connection.count", "hyper_connection_count", "hc_streams", "hc.count"])
             .unwrap_or(1)
-            .max(1);
+            .clamp(1, MAX_HC_STREAMS);
         let state_size = find_usize(meta, arch, &["ssm.state_size", "ssm_state_size", "state_size"]).unwrap_or(128);
         let conv_kernel = find_usize(meta, arch, &["ssm.conv_kernel", "ssm_conv_kernel", "conv_kernel"]).unwrap_or(4);
         let top_k_blocks = find_usize(
@@ -247,20 +266,57 @@ impl HybridArchitectureMap {
             .max(1);
 
         let full_attn_interval = find_usize(meta, arch, &["full_attention_interval", "attention_interval"]);
-        let explicit_recurrent = parse_layer_set(find_meta(meta, arch, &["recurrent_layers", "ssm.layers", "gdn_layers"]), n_layers);
+        let raw_recurrent = find_meta(
+            meta,
+            arch,
+            &[
+                "recurrent_layers",
+                "ssm.layers",
+                "ssm_layers",
+                "gdn_layers",
+                "linear_attention_layers",
+                "linear_attention.layers",
+            ],
+        );
+        let raw_linear_attn = find_meta(meta, arch, &["linear_attention"]);
+        let raw_kv_heads = find_meta(meta, arch, &["attention.head_count_kv", "head_count_kv"]);
+        let explicit_recurrent = merge_recurrent_sets(
+            parse_layer_set(raw_recurrent, n_layers),
+            raw_linear_attn
+                .filter(|v| !v.is_boolean())
+                .and_then(|v| parse_layer_set(Some(v), n_layers)),
+            parse_zero_kv_layers(raw_kv_heads, n_layers),
+        );
         let explicit_sparse = parse_layer_set(find_meta(meta, arch, &["sparse_attention_layers", "qsa_layers", "qsa.layers"]), n_layers);
         let ple_layers = parse_layer_set(find_meta(meta, arch, &["ple.layers", "ple_layers"]), n_layers);
-        let layer_types = parse_string_list(find_meta(meta, arch, &["layer_types", "mixer_types"]));
+        let layer_types = parse_string_list(find_meta(meta, arch, &["layer_types", "mixer_types"]), n_layers);
 
         let arch_lower = cfg.arch_type.to_ascii_lowercase();
-        let arch_is_ssm = arch_lower.contains("ssm") || arch_lower.contains("mamba") || arch_lower.contains("gdn") || arch_lower.contains("deltanet");
+        let linear_attn_flag = find_bool(meta, arch, &["linear_attention"]).unwrap_or(false);
+        let arch_is_ssm = linear_attn_flag
+            || arch_lower.contains("ssm")
+            || arch_lower.contains("mamba")
+            || arch_lower.contains("gdn")
+            || arch_lower.contains("deltanet")
+            || arch_lower.contains("linear_attention")
+            || arch_lower.contains("linear_attn");
         let arch_is_qsa = arch_lower.contains("qsa") || arch_lower.contains("sparse_attn");
         let arch_is_hybrid = arch_lower.contains("hybrid");
 
         let has_moe = cfg.is_moe() || cfg.n_experts > 0;
-        let moe_routed_experts = if has_moe { cfg.n_experts } else { 0 };
+        let moe_routed_experts = if has_moe {
+            cfg.n_experts.min(MAX_MOE_ROUTED_EXPERTS)
+        } else {
+            0
+        };
         let moe_top_k = if has_moe { cfg.n_experts_active } else { 0 };
-        let has_shared_expert = cfg.shared_hidden_dim > 0
+        let leading_dense_blocks = find_usize(
+            meta,
+            arch,
+            &["leading_dense_block_count", "first_k_dense_replace", "moe.leading_dense_block_count"],
+        )
+        .unwrap_or(0);
+        let raw_has_shared_expert = cfg.shared_hidden_dim > 0
             || find_bool(meta, arch, &["has_shared_expert", "shared_expert"]).unwrap_or(false)
             || find_usize(meta, arch, &["expert_shared_count", "n_shared_experts"]).unwrap_or(0) > 0;
 
@@ -280,14 +336,15 @@ impl HybridArchitectureMap {
                 arch_is_hybrid,
                 cfg.kv_global_period,
             );
+            let layer_is_moe = moe_routed_experts > 0 && l >= leading_dense_blocks;
             layers.push(LayerAnatomy {
                 layer: l,
                 mixer,
                 has_ple: ple_layers.as_ref().is_some_and(|s| s.contains(&l)),
                 hc_streams,
-                moe_routed_experts,
-                moe_top_k,
-                has_shared_expert,
+                moe_routed_experts: if layer_is_moe { moe_routed_experts } else { 0 },
+                moe_top_k: if layer_is_moe { moe_top_k } else { 0 },
+                has_shared_expert: layer_is_moe && raw_has_shared_expert,
                 compress_ratio,
             });
         }
@@ -303,14 +360,30 @@ impl HybridArchitectureMap {
         Self::from_layers(name, layers)
     }
 
-    /// Auto-detect a [`HybridArchitectureMap`] from GGUF metadata key-value pairs.
+    /// Fallibly auto-detect a [`HybridArchitectureMap`] from GGUF metadata key-value pairs,
+    /// rejecting out-of-bounds `block_count` (> [`MAX_HYBRID_LAYERS`]), `hc_streams` (> [`MAX_HC_STREAMS`]),
+    /// or `moe_routed_experts` (> [`MAX_MOE_ROUTED_EXPERTS`]) with a clean error before allocating.
     ///
     /// Understands both bare keys and `<arch>.*` prefixed keys for:
-    /// `block_count` / `n_layers`, `recurrent_layers`, `full_attention_interval`,
-    /// `hyper_connection.count`, `ple.layers`, `expert_count`, `expert_used_count`,
-    /// `expert_shared_count`, `ssm.state_size`, `ssm.conv_kernel`, `qsa.top_k_blocks`,
-    /// `layer_types`, and `compress_ratio`.
+    /// `block_count` / `n_layers`, `recurrent_layers`, `ssm_layers`, `linear_attention`,
+    /// `attention.head_count_kv` (Jamba-style zero-KV layers), `leading_dense_block_count`
+    /// (DeepSeek-style leading dense blocks), `full_attention_interval`, `hyper_connection.count`,
+    /// `ple.layers`, `expert_count`, `expert_used_count`, `expert_shared_count`, `ssm.state_size`,
+    /// `ssm.conv_kernel`, `qsa.top_k_blocks`, `layer_types`, and `compress_ratio`.
+    pub fn try_from_gguf_metadata(meta: &BTreeMap<String, Value>) -> Result<Self> {
+        Self::parse_gguf_metadata_inner(meta, true)
+    }
+
+    /// Auto-detect a [`HybridArchitectureMap`] from GGUF metadata key-value pairs, clamping
+    /// `block_count`, `hc_streams`, and `moe_routed_experts` to safe upper bounds so malformed
+    /// metadata can never trigger an OOM abort. Use [`Self::try_from_gguf_metadata`] when
+    /// strict error reporting on out-of-bounds metadata is desired.
     pub fn from_gguf_metadata(meta: &BTreeMap<String, Value>) -> Self {
+        Self::parse_gguf_metadata_inner(meta, false)
+            .expect("clamping GGUF metadata parse is infallible")
+    }
+
+    fn parse_gguf_metadata_inner(meta: &BTreeMap<String, Value>, strict: bool) -> Result<Self> {
         let arch = meta
             .get("general.architecture")
             .and_then(Value::as_str)
@@ -326,23 +399,60 @@ impl HybridArchitectureMap {
 
         let explicit_layers = find_usize(meta, arch, &["block_count", "n_layers", "num_hidden_layers"]);
 
-        let raw_recurrent = find_meta(meta, arch, &["recurrent_layers", "ssm.layers", "gdn_layers"]);
+        let raw_recurrent = find_meta(
+            meta,
+            arch,
+            &[
+                "recurrent_layers",
+                "ssm.layers",
+                "ssm_layers",
+                "gdn_layers",
+                "linear_attention_layers",
+                "linear_attention.layers",
+            ],
+        );
+        let raw_linear_attn = find_meta(meta, arch, &["linear_attention"]);
+        let raw_kv_heads = find_meta(meta, arch, &["attention.head_count_kv", "head_count_kv"]);
         let raw_sparse = find_meta(meta, arch, &["sparse_attention_layers", "qsa_layers", "qsa.layers"]);
         let raw_ple = find_meta(meta, arch, &["ple.layers", "ple_layers"]);
-        let layer_types = parse_string_list(find_meta(meta, arch, &["layer_types", "mixer_types"]));
+        let raw_layer_types = find_meta(meta, arch, &["layer_types", "mixer_types"]);
 
-        let inferred_layers = explicit_layers.unwrap_or_else(|| {
-            let mut n = layer_types.as_ref().map_or(0, Vec::len);
+        let raw_inferred_layers = explicit_layers.unwrap_or_else(|| {
+            let mut n = raw_layer_types
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
             n = n.max(infer_layer_bound(raw_recurrent));
+            n = n.max(infer_layer_bound(raw_linear_attn.filter(|v| !v.is_boolean())));
+            n = n.max(raw_kv_heads.and_then(Value::as_array).map_or(0, Vec::len));
             n = n.max(infer_layer_bound(raw_sparse));
             n = n.max(infer_layer_bound(raw_ple));
             n
         });
 
+        let inferred_layers = if raw_inferred_layers > MAX_HYBRID_LAYERS {
+            if strict {
+                bail!(
+                    "GGUF hybrid metadata block_count ({raw_inferred_layers}) exceeds MAX_HYBRID_LAYERS ({MAX_HYBRID_LAYERS})"
+                );
+            }
+            MAX_HYBRID_LAYERS
+        } else {
+            raw_inferred_layers
+        };
+
         let full_attn_interval = find_usize(meta, arch, &["full_attention_interval", "attention_interval"]);
-        let hc_streams = find_usize(meta, arch, &["hyper_connection.count", "hyper_connection_count", "hc_streams", "hc.count"])
-            .unwrap_or(1)
-            .max(1);
+        let raw_hc_streams = find_usize(meta, arch, &["hyper_connection.count", "hyper_connection_count", "hc_streams", "hc.count"])
+            .unwrap_or(1);
+        let hc_streams = if raw_hc_streams > MAX_HC_STREAMS {
+            if strict {
+                bail!(
+                    "GGUF hybrid metadata hc_streams ({raw_hc_streams}) exceeds MAX_HC_STREAMS ({MAX_HC_STREAMS})"
+                );
+            }
+            MAX_HC_STREAMS
+        } else {
+            raw_hc_streams.max(1)
+        };
         let state_size = find_usize(meta, arch, &["ssm.state_size", "ssm_state_size", "state_size"]).unwrap_or(128);
         let conv_kernel = find_usize(meta, arch, &["ssm.conv_kernel", "ssm_conv_kernel", "conv_kernel"]).unwrap_or(4);
         let top_k_blocks = find_usize(
@@ -366,9 +476,26 @@ impl HybridArchitectureMap {
             None
         };
 
-        let moe_routed_experts = find_usize(meta, arch, &["expert_count", "moe.expert_count", "n_experts"]).unwrap_or(0);
+        let raw_moe_routed_experts =
+            find_usize(meta, arch, &["expert_count", "moe.expert_count", "n_experts"]).unwrap_or(0);
+        let moe_routed_experts = if raw_moe_routed_experts > MAX_MOE_ROUTED_EXPERTS {
+            if strict {
+                bail!(
+                    "GGUF hybrid metadata moe_routed_experts ({raw_moe_routed_experts}) exceeds MAX_MOE_ROUTED_EXPERTS ({MAX_MOE_ROUTED_EXPERTS})"
+                );
+            }
+            MAX_MOE_ROUTED_EXPERTS
+        } else {
+            raw_moe_routed_experts
+        };
         let moe_top_k = find_usize(meta, arch, &["expert_used_count", "moe.expert_used_count", "n_experts_active"]).unwrap_or(0);
-        let has_shared_expert = find_usize(
+        let leading_dense_blocks = find_usize(
+            meta,
+            arch,
+            &["leading_dense_block_count", "first_k_dense_replace", "moe.leading_dense_block_count"],
+        )
+        .unwrap_or(0);
+        let raw_has_shared_expert = find_usize(
             meta,
             arch,
             &[
@@ -385,12 +512,26 @@ impl HybridArchitectureMap {
             .unwrap_or(1)
             .max(1);
 
-        let explicit_recurrent = parse_layer_set(raw_recurrent, inferred_layers);
+        let layer_types = parse_string_list(raw_layer_types, inferred_layers);
+        let explicit_recurrent = merge_recurrent_sets(
+            parse_layer_set(raw_recurrent, inferred_layers),
+            raw_linear_attn
+                .filter(|v| !v.is_boolean())
+                .and_then(|v| parse_layer_set(Some(v), inferred_layers)),
+            parse_zero_kv_layers(raw_kv_heads, inferred_layers),
+        );
         let explicit_sparse = parse_layer_set(raw_sparse, inferred_layers);
         let ple_layers = parse_layer_set(raw_ple, inferred_layers);
 
         let arch_lower = arch.unwrap_or("").to_ascii_lowercase();
-        let arch_is_ssm = arch_lower.contains("ssm") || arch_lower.contains("mamba") || arch_lower.contains("gdn") || arch_lower.contains("deltanet");
+        let linear_attn_flag = find_bool(meta, arch, &["linear_attention"]).unwrap_or(false);
+        let arch_is_ssm = linear_attn_flag
+            || arch_lower.contains("ssm")
+            || arch_lower.contains("mamba")
+            || arch_lower.contains("gdn")
+            || arch_lower.contains("deltanet")
+            || arch_lower.contains("linear_attention")
+            || arch_lower.contains("linear_attn");
         let arch_is_qsa = arch_lower.contains("qsa") || arch_lower.contains("sparse");
         let arch_is_hybrid = arch_lower.contains("hybrid");
 
@@ -410,19 +551,20 @@ impl HybridArchitectureMap {
                 arch_is_hybrid,
                 4,
             );
+            let layer_is_moe = moe_routed_experts > 0 && l >= leading_dense_blocks;
             layers.push(LayerAnatomy {
                 layer: l,
                 mixer,
                 has_ple: ple_layers.as_ref().is_some_and(|s| s.contains(&l)),
                 hc_streams,
-                moe_routed_experts,
-                moe_top_k,
-                has_shared_expert,
+                moe_routed_experts: if layer_is_moe { moe_routed_experts } else { 0 },
+                moe_top_k: if layer_is_moe { moe_top_k } else { 0 },
+                has_shared_expert: layer_is_moe && raw_has_shared_expert,
                 compress_ratio,
             });
         }
 
-        Self::from_layers(model_name, layers)
+        Ok(Self::from_layers(model_name, layers))
     }
 
     /// Reference 40-layer hybrid blueprint: 30 GDN/SSM + 10 SparseAttn/QSA + 1 PLE + 4 HC streams + Shared/Routed MoE.
@@ -610,13 +752,22 @@ impl HybridSite {
     }
 
     /// Validate that this site exists in `map` (bounds + layer mixer/feature compatibility).
+    ///
+    /// Rejects absurd head/stream/expert indices exceeding [`MAX_HYBRID_SITE_INDEX`] even when
+    /// exact per-layer head counts are unavailable.
     pub fn is_valid_for(self, map: &HybridArchitectureMap) -> bool {
         let Some(la) = map.layers.get(self.layer()) else {
             return false;
         };
         match self {
-            HybridSite::HcStream { stream, .. } => stream < la.hc_streams.max(1),
-            HybridSite::SsmState { .. } | HybridSite::SsmGate { .. } => {
+            HybridSite::HcStream { stream, .. } => {
+                stream <= MAX_HYBRID_SITE_INDEX && stream < la.hc_streams.max(1)
+            }
+            HybridSite::SsmState { head, .. } => {
+                head <= MAX_HYBRID_SITE_INDEX
+                    && matches!(la.mixer, MixerKind::RecurrentSsm { .. } | MixerKind::Hybrid)
+            }
+            HybridSite::SsmGate { .. } => {
                 matches!(la.mixer, MixerKind::RecurrentSsm { .. } | MixerKind::Hybrid)
             }
             HybridSite::QsaIndexer { .. } => {
@@ -624,7 +775,9 @@ impl HybridSite {
             }
             HybridSite::Ple { .. } => la.has_ple,
             HybridSite::SharedFfn { .. } => la.has_shared_expert,
-            HybridSite::RoutedExpert { expert, .. } => expert < la.moe_routed_experts,
+            HybridSite::RoutedExpert { expert, .. } => {
+                expert <= MAX_HYBRID_SITE_INDEX && expert < la.moe_routed_experts
+            }
         }
     }
 }
@@ -713,17 +866,65 @@ fn find_bool(meta: &BTreeMap<String, Value>, arch: Option<&str>, suffixes: &[&st
     None
 }
 
-fn parse_string_list(val: Option<&Value>) -> Option<Vec<String>> {
+fn parse_string_list(val: Option<&Value>, max_len: usize) -> Option<Vec<String>> {
     let arr = val?.as_array()?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
+    let limit = if max_len > 0 {
+        max_len.min(MAX_HYBRID_LAYERS)
+    } else {
+        MAX_HYBRID_LAYERS
+    };
+    let take = arr.len().min(limit);
+    let mut out = Vec::with_capacity(take);
+    for item in arr.iter().take(take) {
         out.push(item.as_str()?.trim().to_ascii_lowercase());
     }
     Some(out)
 }
 
+fn parse_zero_kv_layers(val: Option<&Value>, n_layers: usize) -> Option<BTreeSet<usize>> {
+    let arr = val?.as_array()?;
+    let limit = if n_layers > 0 {
+        n_layers.min(MAX_HYBRID_LAYERS)
+    } else {
+        MAX_HYBRID_LAYERS
+    };
+    let mut set = BTreeSet::new();
+    for (idx, item) in arr.iter().take(limit).enumerate() {
+        if value_as_usize(item) == Some(0) {
+            set.insert(idx);
+        }
+    }
+    (!set.is_empty()).then_some(set)
+}
+
+fn merge_recurrent_sets(
+    a: Option<BTreeSet<usize>>,
+    b: Option<BTreeSet<usize>>,
+    c: Option<BTreeSet<usize>>,
+) -> Option<BTreeSet<usize>> {
+    if a.is_none() && b.is_none() && c.is_none() {
+        return None;
+    }
+    let mut merged = BTreeSet::new();
+    if let Some(s) = a {
+        merged.extend(s);
+    }
+    if let Some(s) = b {
+        merged.extend(s);
+    }
+    if let Some(s) = c {
+        merged.extend(s);
+    }
+    Some(merged)
+}
+
 fn parse_layer_set(val: Option<&Value>, n_layers: usize) -> Option<BTreeSet<usize>> {
     let v = val?;
+    let max_bound = if n_layers > 0 {
+        n_layers.min(MAX_HYBRID_LAYERS)
+    } else {
+        MAX_HYBRID_LAYERS
+    };
     match v {
         Value::Array(arr) => {
             if arr.is_empty() {
@@ -731,17 +932,17 @@ fn parse_layer_set(val: Option<&Value>, n_layers: usize) -> Option<BTreeSet<usiz
             }
             if arr.iter().all(Value::is_boolean) {
                 let mut set = BTreeSet::new();
-                for (idx, flag) in arr.iter().enumerate() {
-                    if flag.as_bool() == Some(true) && (n_layers == 0 || idx < n_layers) {
+                for (idx, flag) in arr.iter().take(max_bound).enumerate() {
+                    if flag.as_bool() == Some(true) {
                         set.insert(idx);
                     }
                 }
                 return Some(set);
             }
             let mut set = BTreeSet::new();
-            for item in arr {
+            for item in arr.iter().take(MAX_HYBRID_LAYERS) {
                 if let Some(idx) = value_as_usize(item) {
-                    if n_layers == 0 || idx < n_layers {
+                    if idx < max_bound {
                         set.insert(idx);
                     }
                 }
@@ -751,14 +952,14 @@ fn parse_layer_set(val: Option<&Value>, n_layers: usize) -> Option<BTreeSet<usiz
         Value::Number(_) => {
             // Integer count `k` means the first `k` layers (e.g., `ple.layers = 1` -> layer 0).
             let count = value_as_usize(v)?;
-            let bound = if n_layers > 0 { count.min(n_layers) } else { count };
+            let bound = count.min(max_bound);
             Some((0..bound).collect())
         }
         Value::String(s) => {
             let mut set = BTreeSet::new();
-            for part in s.split(',') {
+            for part in s.split(',').take(MAX_HYBRID_LAYERS) {
                 if let Some(idx) = parse_index(part.trim()) {
-                    if n_layers == 0 || idx < n_layers {
+                    if idx < max_bound {
                         set.insert(idx);
                     }
                 }
@@ -778,7 +979,10 @@ fn infer_layer_bound(val: Option<&Value>) -> usize {
             if arr.iter().all(Value::is_boolean) {
                 arr.len()
             } else {
-                arr.iter().filter_map(value_as_usize).max().map_or(0, |m| m + 1)
+                arr.iter()
+                    .filter_map(value_as_usize)
+                    .max()
+                    .map_or(0, |m| m.saturating_add(1))
             }
         }
         Value::Number(_) => value_as_usize(v).unwrap_or(0),
@@ -806,7 +1010,13 @@ fn resolve_layer_mixer(
 
     if let Some(types) = layer_types {
         if let Some(kind) = types.get(layer) {
-            if kind.contains("gdn") || kind.contains("ssm") || kind.contains("mamba") || kind.contains("delta") || kind.contains("recurrent") {
+            if kind.contains("gdn")
+                || kind.contains("ssm")
+                || kind.contains("mamba")
+                || kind.contains("delta")
+                || kind.contains("recurrent")
+                || kind.contains("linear")
+            {
                 return recurrent_mixer();
             }
             if kind.contains("qsa") || kind.contains("sparse") {
@@ -1084,5 +1294,84 @@ mod tests {
         let l3_sites = map.layers[3].valid_hybrid_sites();
         assert!(l3_sites.contains(&"qsa_indexer.3".to_string()));
         assert!(!l3_sites.contains(&"ple.3".to_string()));
+    }
+
+    #[test]
+    fn gguf_metadata_rejects_oom_dos_caps_and_clamps_infallible_path() {
+        let mut huge_layers = BTreeMap::new();
+        huge_layers.insert("block_count".into(), json!(u64::MAX));
+        assert!(HybridArchitectureMap::try_from_gguf_metadata(&huge_layers).is_err());
+        let clamped = HybridArchitectureMap::from_gguf_metadata(&huge_layers);
+        assert_eq!(clamped.layers.len(), MAX_HYBRID_LAYERS);
+
+        let mut huge_hc = BTreeMap::new();
+        huge_hc.insert("block_count".into(), json!(4));
+        huge_hc.insert("hyper_connection.count".into(), json!(MAX_HC_STREAMS + 1));
+        assert!(HybridArchitectureMap::try_from_gguf_metadata(&huge_hc).is_err());
+
+        let mut huge_experts = BTreeMap::new();
+        huge_experts.insert("block_count".into(), json!(4));
+        huge_experts.insert("expert_count".into(), json!(MAX_MOE_ROUTED_EXPERTS + 1));
+        assert!(HybridArchitectureMap::try_from_gguf_metadata(&huge_experts).is_err());
+    }
+
+    #[test]
+    fn gguf_metadata_handles_jamba_zero_kv_deepseek_leading_dense_linear_attn_and_hybrid_counts() {
+        // 1. Jamba-style zero-KV layers (`attention.head_count_kv` array with 0 -> RecurrentSsm)
+        let mut jamba = BTreeMap::new();
+        jamba.insert("general.architecture".into(), json!("jamba"));
+        jamba.insert("jamba.block_count".into(), json!(8));
+        jamba.insert("jamba.attention.head_count_kv".into(), json!([0, 0, 0, 8, 0, 0, 0, 8]));
+        let jmap = HybridArchitectureMap::try_from_gguf_metadata(&jamba).unwrap();
+        assert_eq!(jmap.n_recurrent, 6);
+        assert_eq!(jmap.n_dense_attn, 2);
+        assert_eq!(jmap.period_pattern, "RRRD");
+
+        // 2. DeepSeek-style leading_dense_block_count + dense anchor shared-expert guard
+        let mut ds = BTreeMap::new();
+        ds.insert("general.architecture".into(), json!("deepseek2"));
+        ds.insert("deepseek2.block_count".into(), json!(6));
+        ds.insert("deepseek2.leading_dense_block_count".into(), json!(2));
+        ds.insert("deepseek2.expert_count".into(), json!(64));
+        ds.insert("deepseek2.expert_used_count".into(), json!(6));
+        ds.insert("deepseek2.expert_shared_count".into(), json!(2));
+        let dsmap = HybridArchitectureMap::try_from_gguf_metadata(&ds).unwrap();
+        assert_eq!(dsmap.layers[0].moe_routed_experts, 0);
+        assert_eq!(dsmap.layers[1].moe_routed_experts, 0);
+        assert!(!dsmap.layers[0].has_shared_expert);
+        assert_eq!(dsmap.layers[2].moe_routed_experts, 64);
+        assert!(dsmap.layers[2].has_shared_expert);
+        assert_eq!(dsmap.total_routed_experts, 4 * 64);
+        assert_eq!(dsmap.shared_expert_layers, 4);
+
+        // Dense anchor model (n_experts == 0) must NEVER mark has_shared_expert = true
+        let mut dense_anchor = BTreeMap::new();
+        dense_anchor.insert("block_count".into(), json!(4));
+        dense_anchor.insert("expert_count".into(), json!(0));
+        dense_anchor.insert("expert_shared_count".into(), json!(1));
+        dense_anchor.insert("shared_hidden_dim".into(), json!(512));
+        let dmap = HybridArchitectureMap::try_from_gguf_metadata(&dense_anchor).unwrap();
+        assert_eq!(dmap.shared_expert_layers, 0);
+        assert!(dmap.layers.iter().all(|l| !l.has_shared_expert));
+
+        // 3. linear_attention & ssm_layers keys + n_hybrid summary count
+        let mut lin = BTreeMap::new();
+        lin.insert("block_count".into(), json!(4));
+        lin.insert("ssm_layers".into(), json!([0, 2]));
+        let lmap = HybridArchitectureMap::try_from_gguf_metadata(&lin).unwrap();
+        assert_eq!(lmap.n_recurrent, 2);
+        assert_eq!(lmap.n_dense_attn, 2);
+
+        let mut hyb = BTreeMap::new();
+        hyb.insert("block_count".into(), json!(3));
+        hyb.insert("layer_types".into(), json!(["linear_attention", "hybrid", "dense"]));
+        let hmap = HybridArchitectureMap::try_from_gguf_metadata(&hyb).unwrap();
+        assert_eq!(hmap.n_recurrent, 1);
+        assert_eq!(hmap.n_hybrid, 1);
+        assert_eq!(hmap.n_dense_attn, 1);
+
+        // 4. Conservative HybridSite bounds reject absurd head/stream/expert indices
+        assert!(HybridSite::SsmState { layer: 0, head: 7 }.is_valid_for(&hmap));
+        assert!(!HybridSite::SsmState { layer: 0, head: MAX_HYBRID_SITE_INDEX + 1 }.is_valid_for(&hmap));
     }
 }

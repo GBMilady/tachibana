@@ -2,20 +2,21 @@
 //! lease-bounded steering safety, flight-recorder telemetry, hybrid anatomy, warm-prefix
 //! CoW state splicing, and fail-closed GPU exclusivity guard.
 
-use super::{args, bad, parse_quant, quant_name, Cancelled, Ctx, JobCtl};
-use crate::eval::prefix_splice::{TrialArm, WarmPrefixSplicer};
+use super::{args, bad, forbidden, parse_quant, quant_name, Cancelled, Ctx, JobCtl};
+use crate::eval::prefix_splice::{TrialArm, WarmPrefixSplicer, MAX_GEN_TOKENS};
 use crate::trace::flight_recorder::{EventKind, FlightSession};
 use crate::gguf::{GgufFile, GgufValue};
-use crate::gpu_guard::{probe_gpu_guard, GpuGuardConfig};
-use crate::model::{QuantMode, QuantPlan};
+use crate::gpu_guard::{probe_gpu_guard, GpuGuardConfig, NodePowerState};
+use crate::model::{AnySite, Edit, EditOp, ExtSite, Model, QuantMode, QuantPlan, Site, When};
 use crate::steer::controls::{
     cosine_similarity, evaluate_probe_controls, export_calibrated_pair, matched_orthogonal_null,
     matched_orthogonal_null_layers, neutral_pca_denoise, paired_difference_in_means,
     summarize_dose_curve, ContrastiveSample, DoseCoherenceCriteria, DosePoint, SkepticalConfig,
-    DEFAULT_PERMUTATIONS, DEFAULT_SEED,
+    DEFAULT_PERMUTATIONS, DEFAULT_SEED, MAX_DENOISE_COMPONENTS, MAX_PERMUTATIONS,
 };
 use crate::steer::guard::{
-    compute_rel_norm, verify_chain, EngageRequest, SteeringGuard, TelemetrySample,
+    compute_rel_norm, verify_chain, EngageRequest, InteroceptionWindow, SteeringGuard,
+    TelemetrySample,
 };
 use crate::steer::xray::{
     scan_gguf_xray, scan_model_xray, scan_safetensors_xray, ConceptAxis, XraySpec,
@@ -58,6 +59,46 @@ fn gguf_value_to_json(v: &GgufValue) -> Value {
     }
 }
 
+const MAX_NULL_AXES: usize = 64;
+const MAX_INTEROCEPTION_PRINCIPALS: usize = 1024;
+
+fn principal_window_key() -> String {
+    crate::auth::current_principal()
+        .map(|p| p.id)
+        .unwrap_or_else(|| "local".to_string())
+}
+
+/// Requires `Role::Admin` for privileged `steer_guard` control actions and derives the
+/// authoritative `admin_id` strictly from the authenticated principal, rejecting any
+/// caller-supplied spoofing attempt when authenticated.
+fn require_admin_identity(action: &str, supplied_admin_id: Option<&str>) -> Result<String> {
+    match crate::auth::current_principal() {
+        Some(p) => {
+            if !p.role.can_satisfy(crate::auth::Role::Admin) {
+                return Err(forbidden(format!(
+                    "steer_guard ({action}) requires role admin, but {} has role {}",
+                    p.name, p.role
+                )));
+            }
+            let is_local = p.auth_method == "local" && p.id == "local";
+            if let Some(supplied) = supplied_admin_id.map(str::trim).filter(|s| !s.is_empty()) {
+                if !is_local && supplied != p.id && supplied != p.name {
+                    return Err(forbidden(format!(
+                        "steer_guard ({action}): caller-supplied admin_id {supplied:?} does not match authenticated principal {} ({})",
+                        p.name, p.id
+                    )));
+                }
+            }
+            if is_local {
+                Ok("local".to_string())
+            } else {
+                Ok(format!("{} ({})", p.name, p.id))
+            }
+        }
+        None => Ok("local".to_string()),
+    }
+}
+
 fn guard_status_json(guard: &SteeringGuard, now: DateTime<Utc>) -> Value {
     let active_lease = guard.active_lease_at(now).cloned();
     let mask = guard.active_layer_mask_at(now).to_vec();
@@ -73,6 +114,7 @@ fn guard_status_json(guard: &SteeringGuard, now: DateTime<Utc>) -> Value {
         "active_layer_mask": mask,
         "active_lease": active_lease,
         "policy": guard.policy(),
+        "audit_attached": guard.is_audit_attached(),
         "audit_errors": guard.audit_errors(),
     })
 }
@@ -107,6 +149,8 @@ struct StaticXrayArgs {
     top_k: Option<usize>,
     #[serde(default)]
     seed: Option<u64>,
+    #[serde(default)]
+    n_null_axes: Option<usize>,
     #[serde(default)]
     include_routed_experts: Option<bool>,
     #[serde(default)]
@@ -144,6 +188,7 @@ pub fn static_xray_schema() -> Value {
             "threshold": {"type": "number", "minimum": 0.0, "default": 0.15, "description": "Absolute cosine similarity threshold for hit counts and layer histograms."},
             "top_k": {"type": "integer", "minimum": 0, "default": 32, "description": "Maximum top hits kept per unit class (shared, routers, routed)."},
             "seed": {"type": "integer", "minimum": 0, "default": 20261220, "description": "Deterministic PRNG seed for the matched orthogonal random null axis."},
+            "n_null_axes": {"type": "integer", "minimum": 1, "maximum": 64, "default": 8, "description": "Number of calibrated empirical null axes evaluated per concept axis signature (1..=64)."},
             "include_routed_experts": {"type": "boolean", "default": false, "description": "Also stream routed MoE expert FFN down-projections."},
             "layers": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Optional layer indices to scan (all layers when omitted)."}
         },
@@ -152,10 +197,17 @@ pub fn static_xray_schema() -> Value {
     })
 }
 
-pub fn static_xray(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
+pub fn static_xray(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
+    ctl.check()?;
     let a: StaticXrayArgs = args(a)?;
     if a.axes.is_empty() {
         return Err(bad("static_xray: `axes` must contain at least one concept axis"));
+    }
+    let n_null_axes = a.n_null_axes.unwrap_or(8);
+    if n_null_axes == 0 || n_null_axes > MAX_NULL_AXES {
+        return Err(bad(format!(
+            "static_xray: `n_null_axes` ({n_null_axes}) must be in 1..={MAX_NULL_AXES}"
+        )));
     }
     let axes: Vec<ConceptAxis> = a
         .axes
@@ -172,16 +224,20 @@ pub fn static_xray(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
         threshold: a.threshold.unwrap_or(0.15),
         top_k: a.top_k.unwrap_or(32),
         seed: a.seed.unwrap_or(20261220),
+        n_null_axes,
         include_routed_experts: a.include_routed_experts.unwrap_or(false),
         layers: a.layers,
     };
 
+    ctl.check()?;
     match (a.model, a.path) {
         (Some(_), Some(_)) => Err(bad("static_xray: give `model` or `path`, not both")),
         (None, None) => Err(bad("static_xray: give either `model` or `path`")),
         (Some(model_ref), None) => {
             let (entry, m) = ctx.model(&model_ref)?;
+            ctl.check()?;
             let report = scan_model_xray(&m, &spec).map_err(|e| bad(format!("{e:#}")))?;
+            ctl.check()?;
             Ok(ctx.finish(
                 "static_xray",
                 json!({
@@ -199,12 +255,14 @@ pub fn static_xray(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
                 .and_then(|e| e.to_str())
                 .map(|e| e.eq_ignore_ascii_case("gguf"))
                 .unwrap_or(false);
+            ctl.check()?;
             let report = if is_gguf {
                 scan_gguf_xray(&p, &spec)
             } else {
                 scan_safetensors_xray(&p, &spec)
             }
             .map_err(|e| bad(format!("{e:#}")))?;
+            ctl.check()?;
             Ok(ctx.finish(
                 "static_xray",
                 json!({
@@ -352,6 +410,11 @@ pub fn tuned_lens(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
                 k,
                 include_mid: a.include_mid.unwrap_or(false),
             };
+            let cap_bytes = super::interp_ops::lens_capture_bytes(&m, &spec);
+            let _captures = ctx.hold_captures(
+                &format!("tuned_lens diagnose captures on {}", entry.id),
+                cap_bytes,
+            )?;
             let report = trace_err(crate::trace::lens::run(&m, &spec, &ctl.cancel, &mut progress))?;
             let diagnostic = diagnose_raw_lens(&report);
             Ok(ctx.finish(
@@ -378,6 +441,7 @@ pub fn tuned_lens(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
                     "tuned_lens (fit_and_eval): provide `train_texts` and/or `train_tokens`",
                 ));
             }
+            let include_mid = a.include_mid.unwrap_or(false);
             let filter = MidGenFilter {
                 skip_first_n_positions: a.skip_first_n_positions.unwrap_or(1),
                 min_unique_targets: a.min_unique_targets.unwrap_or(4),
@@ -389,18 +453,42 @@ pub fn tuned_lens(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
                 common: common.clone(),
                 rank: a.rank.unwrap_or(32),
                 ridge_lambda: a.ridge_lambda.unwrap_or(1e-2),
-                include_mid: a.include_mid.unwrap_or(false),
+                include_mid,
                 filter,
             };
-            let tl_model =
-                trace_err(fit_tuned_lens(&m, &train_seqs, &fit_cfg, &ctl.cancel, &mut progress))?;
+            let n_sites = crate::trace::lens::lens_sites(&m, include_mid).len() as u64;
+            let dim = m.cfg.dim as u64;
+            let max_seq_len = train_seqs.iter().map(Vec::len).max().unwrap_or(0) as u64;
+            let total_train_tokens: u64 = train_seqs.iter().map(|s| s.len() as u64).sum();
+            let fit_capture_bytes = max_seq_len
+                .saturating_mul(n_sites)
+                .saturating_mul(dim)
+                .saturating_mul(4)
+                .saturating_add(
+                    total_train_tokens
+                        .saturating_mul(n_sites.saturating_add(1))
+                        .saturating_mul(dim)
+                        .saturating_mul(4),
+                );
+            let tl_model = {
+                let _fit_captures = ctx.hold_captures(
+                    &format!("tuned_lens fit captures on {}", entry.id),
+                    fit_capture_bytes,
+                )?;
+                trace_err(fit_tuned_lens(&m, &train_seqs, &fit_cfg, &ctl.cancel, &mut progress))?
+            };
             let eval_spec = LensSpec {
                 tokens: eval_tokens,
                 common,
                 positions: a.positions,
                 k,
-                include_mid: a.include_mid.unwrap_or(false),
+                include_mid,
             };
+            let eval_capture_bytes = super::interp_ops::lens_capture_bytes(&m, &eval_spec);
+            let _eval_captures = ctx.hold_captures(
+                &format!("tuned_lens eval captures on {}", entry.id),
+                eval_capture_bytes,
+            )?;
             let report =
                 trace_err(run_tuned_lens(&m, &tl_model, &eval_spec, &ctl.cancel, &mut progress))?;
             let translator_layers: Vec<Value> = tl_model
@@ -449,6 +537,19 @@ pub fn tuned_lens(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
                 top_k_concepts: k,
                 cosine_normalize: a.cosine_normalize.unwrap_or(true),
             };
+            let n_layers_selected = match &dp_spec.layers {
+                Some(ls) => ls.iter().filter(|&&l| l < m.cfg.n_layers).count(),
+                None => m.cfg.n_layers,
+            };
+            let n_sites = usize::from(dp_spec.include_embed) + n_layers_selected;
+            let dp_capture_bytes = (dp_spec.tokens.len() as u64)
+                .saturating_mul(n_sites as u64)
+                .saturating_mul(m.cfg.dim as u64)
+                .saturating_mul(4);
+            let _captures = ctx.hold_captures(
+                &format!("tuned_lens depth_projection captures on {}", entry.id),
+                dp_capture_bytes,
+            )?;
             let report =
                 trace_err(run_depth_projection(&m, &basis, &dp_spec, &ctl.cancel, &mut progress))?;
             Ok(ctx.finish(
@@ -528,9 +629,9 @@ pub fn steer_controls_schema() -> Value {
                 "items": {"type": "object"}
             },
             "val_fraction": {"type": "number", "minimum": 0.01, "maximum": 0.99, "default": 0.25, "description": "Scenario-disjoint validation fraction for `evaluate`."},
-            "n_perm": {"type": "integer", "minimum": 1, "default": 1000, "description": "Shuffled-label permutation count `B` for `evaluate`."},
+            "n_perm": {"type": "integer", "minimum": 1, "maximum": 10000, "default": 1000, "description": "Shuffled-label permutation count `B` for `evaluate` (1..=10000)."},
             "seed": {"type": "integer", "minimum": 0, "description": "Deterministic PRNG seed for splits, permutations, and orthogonal null synthesis."},
-            "denoise_components": {"type": "integer", "minimum": 0, "default": 0, "description": "Number of neutral-activation PCA nuisance components to project out."},
+            "denoise_components": {"type": "integer", "minimum": 0, "maximum": 64, "default": 0, "description": "Number of neutral-activation PCA nuisance components to project out (0..=64)."},
             "alpha_p_value": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.01, "description": "Empirical p-value significance gate for `evaluate`."},
             "min_lodo_auroc": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.65, "description": "Minimum macro LODO AUROC required by the skeptical gate."},
             "target": {"type": "array", "items": {"type": "number"}, "description": "Target vector `[d_model]` for single-vector `orthogonal_null`."},
@@ -549,7 +650,8 @@ pub fn steer_controls_schema() -> Value {
     })
 }
 
-pub fn steer_controls(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
+pub fn steer_controls(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
+    ctl.check()?;
     let a: SteerControlsArgs = args(a)?;
     let seed = a.seed.unwrap_or(DEFAULT_SEED);
 
@@ -558,9 +660,22 @@ pub fn steer_controls(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             let samples = a
                 .samples
                 .ok_or_else(|| bad("steer_controls (evaluate): `samples` array is required"))?;
+            let n_perm = a.n_perm.unwrap_or(DEFAULT_PERMUTATIONS);
+            if n_perm == 0 || n_perm > MAX_PERMUTATIONS {
+                return Err(bad(format!(
+                    "steer_controls (evaluate): `n_perm` ({n_perm}) must be in 1..={MAX_PERMUTATIONS}"
+                )));
+            }
+            let denoise_components = a.denoise_components.unwrap_or(0);
+            if denoise_components > MAX_DENOISE_COMPONENTS {
+                return Err(bad(format!(
+                    "steer_controls (evaluate): `denoise_components` ({denoise_components}) exceeds maximum {MAX_DENOISE_COMPONENTS}"
+                )));
+            }
+            ctl.check()?;
             let paired =
                 paired_difference_in_means(&samples).map_err(|e| bad(format!("{e:#}")))?;
-            let denoise_components = a.denoise_components.unwrap_or(0);
+            ctl.check()?;
             let denoise = if denoise_components > 0 {
                 let neutrals: Vec<Vec<f32>> = samples
                     .iter()
@@ -574,9 +689,10 @@ pub fn steer_controls(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             } else {
                 None
             };
+            ctl.check()?;
             let cfg = SkepticalConfig {
                 val_fraction: a.val_fraction.unwrap_or(0.25),
-                n_perm: a.n_perm.unwrap_or(DEFAULT_PERMUTATIONS),
+                n_perm,
                 seed,
                 denoise_components,
                 alpha_p_value: a.alpha_p_value.unwrap_or(0.01),
@@ -584,6 +700,7 @@ pub fn steer_controls(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             };
             let skeptical =
                 evaluate_probe_controls(&samples, &cfg).map_err(|e| bad(format!("{e:#}")))?;
+            ctl.check()?;
             Ok(ctx.finish(
                 "steer_controls",
                 json!({
@@ -595,49 +712,53 @@ pub fn steer_controls(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
                 &[],
             ))
         }
-        "orthogonal_null" => match (a.target, a.target_layers) {
-            (Some(_), Some(_)) => {
-                Err(bad("steer_controls (orthogonal_null): give `target` or `target_layers`, not both"))
+        "orthogonal_null" => {
+            ctl.check()?;
+            match (a.target, a.target_layers) {
+                (Some(_), Some(_)) => {
+                    Err(bad("steer_controls (orthogonal_null): give `target` or `target_layers`, not both"))
+                }
+                (None, None) => {
+                    Err(bad("steer_controls (orthogonal_null): give `target` or `target_layers`"))
+                }
+                (Some(target), None) => {
+                    let basis = a.subspace_basis.unwrap_or_default();
+                    let null_vec = matched_orthogonal_null(&target, &basis, seed)
+                        .map_err(|e| bad(format!("{e:#}")))?;
+                    let cos = cosine_similarity(&target, &null_vec);
+                    Ok(ctx.finish(
+                        "steer_controls",
+                        json!({
+                            "action": "orthogonal_null",
+                            "seed": seed,
+                            "null_vector": null_vec,
+                            "cosine_to_target": cos,
+                        }),
+                        &[],
+                    ))
+                }
+                (None, Some(target_layers)) => {
+                    let null_layers = matched_orthogonal_null_layers(&target_layers, None, seed)
+                        .map_err(|e| bad(format!("{e:#}")))?;
+                    let max_abs_cosine = target_layers
+                        .iter()
+                        .filter_map(|(l, t)| null_layers.get(l).map(|n| cosine_similarity(t, n).abs()))
+                        .fold(0.0f64, f64::max);
+                    Ok(ctx.finish(
+                        "steer_controls",
+                        json!({
+                            "action": "orthogonal_null",
+                            "seed": seed,
+                            "null_layers": null_layers,
+                            "max_abs_cosine": max_abs_cosine,
+                        }),
+                        &[],
+                    ))
+                }
             }
-            (None, None) => {
-                Err(bad("steer_controls (orthogonal_null): give `target` or `target_layers`"))
-            }
-            (Some(target), None) => {
-                let basis = a.subspace_basis.unwrap_or_default();
-                let null_vec = matched_orthogonal_null(&target, &basis, seed)
-                    .map_err(|e| bad(format!("{e:#}")))?;
-                let cos = cosine_similarity(&target, &null_vec);
-                Ok(ctx.finish(
-                    "steer_controls",
-                    json!({
-                        "action": "orthogonal_null",
-                        "seed": seed,
-                        "null_vector": null_vec,
-                        "cosine_to_target": cos,
-                    }),
-                    &[],
-                ))
-            }
-            (None, Some(target_layers)) => {
-                let null_layers = matched_orthogonal_null_layers(&target_layers, None, seed)
-                    .map_err(|e| bad(format!("{e:#}")))?;
-                let max_abs_cosine = target_layers
-                    .iter()
-                    .filter_map(|(l, t)| null_layers.get(l).map(|n| cosine_similarity(t, n).abs()))
-                    .fold(0.0f64, f64::max);
-                Ok(ctx.finish(
-                    "steer_controls",
-                    json!({
-                        "action": "orthogonal_null",
-                        "seed": seed,
-                        "null_layers": null_layers,
-                        "max_abs_cosine": max_abs_cosine,
-                    }),
-                    &[],
-                ))
-            }
-        },
+        }
         "dose_curve" => {
+            ctl.check()?;
             let points = a
                 .points
                 .ok_or_else(|| bad("steer_controls (dose_curve): `points` array is required"))?;
@@ -653,6 +774,7 @@ pub fn steer_controls(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             ))
         }
         "export_gguf_pair" => {
+            ctl.check()?;
             let out_dir_str = a
                 .out_dir
                 .ok_or_else(|| bad("steer_controls (export_gguf_pair): `out_dir` is required"))?;
@@ -662,11 +784,13 @@ pub fn steer_controls(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             let target_layers = a.target_layers.ok_or_else(|| {
                 bad("steer_controls (export_gguf_pair): `target_layers` map is required")
             })?;
+            ctl.check()?;
             let null_layers = match a.null_layers {
                 Some(nl) => nl,
                 None => matched_orthogonal_null_layers(&target_layers, None, seed)
                     .map_err(|e| bad(format!("{e:#}")))?,
             };
+            ctl.check()?;
             let out_dir = crate::registry::expand_home(out_dir_str.trim());
             let model_hint = a.model_hint.unwrap_or_else(|| "generic".to_string());
             let calibrated_dose = a.calibrated_dose.unwrap_or(0.1);
@@ -784,8 +908,8 @@ pub fn steer_guard_schema() -> Value {
             "entropy_bits": {"type": "number", "default": 0.0, "description": "Per-token Shannon entropy (bits) recorded in interoception during `observe_token`."},
             "residual_norm": {"type": "number", "default": 1.0, "description": "Per-token residual L2 norm recorded in interoception during `observe_token`."},
             "projections": {"type": "object", "description": "Optional map of custom probe projection scalars recorded during `observe_token`."},
-            "admin_id": {"type": "string", "description": "Operator/admin identifier required for `admin_reset_tier4`."},
-            "enabled": {"type": "boolean", "description": "Target state for `set_mutation_enabled` kill-switch."},
+            "admin_id": {"type": "string", "description": "Optional admin identifier (derived strictly from the authenticated admin principal; caller spoofing is rejected)."},
+            "enabled": {"type": "boolean", "description": "Target state for `set_mutation_enabled` kill-switch (requires admin role)."},
             "path": {"type": "string", "description": "Hash-chained JSONL audit log to verify for `verify_audit`."}
         },
         "required": ["action"],
@@ -896,8 +1020,17 @@ pub fn steer_guard(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
                 (ev, st, valve.tokens_seen())
             };
 
+            let principal_key = principal_window_key();
             let window_tokens = {
-                let mut win = ctx.interoception.lock().unwrap_or_else(|p| p.into_inner());
+                let mut map = ctx.interoception.lock().unwrap_or_else(|p| p.into_inner());
+                if !map.contains_key(&principal_key) && map.len() >= MAX_INTEROCEPTION_PRINCIPALS {
+                    if let Some(evict_key) = map.keys().next().cloned() {
+                        map.remove(&evict_key);
+                    }
+                }
+                let win = map
+                    .entry(principal_key)
+                    .or_insert_with(InteroceptionWindow::default);
                 win.push(TelemetrySample {
                     token_index,
                     token_id,
@@ -932,9 +1065,7 @@ pub fn steer_guard(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             Ok(ctx.finish("steer_guard", json!({"action": "end_turn", "status": status}), &[]))
         }
         "admin_reset_tier4" => {
-            let admin_id = a.admin_id.ok_or_else(|| {
-                bad("steer_guard (admin_reset_tier4): `admin_id` is required")
-            })?;
+            let admin_id = require_admin_identity("admin_reset_tier4", a.admin_id.as_deref())?;
             let reason = a
                 .reason
                 .ok_or_else(|| bad("steer_guard (admin_reset_tier4): `reason` is required"))?;
@@ -945,21 +1076,33 @@ pub fn steer_guard(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             let status = guard_status_json(&guard, now);
             Ok(ctx.finish(
                 "steer_guard",
-                json!({"action": "admin_reset_tier4", "status": status}),
+                json!({
+                    "action": "admin_reset_tier4",
+                    "admin_id": admin_id,
+                    "status": status,
+                }),
                 &[],
             ))
         }
         "set_mutation_enabled" => {
+            let admin_id = require_admin_identity("set_mutation_enabled", a.admin_id.as_deref())?;
             let enabled = a.enabled.ok_or_else(|| {
                 bad("steer_guard (set_mutation_enabled): `enabled` boolean is required")
             })?;
+            let reason = a
+                .reason
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "admin_toggle".to_string());
             let mut guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
-            guard.set_mutation_enabled(enabled);
+            guard
+                .set_mutation_enabled_audited(enabled, &admin_id, &reason, now)
+                .map_err(|e| bad(format!("{e:#}")))?;
             let status = guard_status_json(&guard, now);
             Ok(ctx.finish(
                 "steer_guard",
                 json!({
                     "action": "set_mutation_enabled",
+                    "admin_id": admin_id,
                     "enabled": enabled,
                     "status": status,
                 }),
@@ -1015,10 +1158,14 @@ pub fn interocept_schema() -> Value {
 pub fn interocept(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: InteroceptArgs = args(a)?;
     let now = Utc::now();
+    let principal_key = principal_window_key();
 
     let mut snapshot = {
-        let win = ctx.interoception.lock().unwrap_or_else(|p| p.into_inner());
-        win.snapshot_at(now)
+        let map = ctx.interoception.lock().unwrap_or_else(|p| p.into_inner());
+        match map.get(&principal_key) {
+            Some(win) => win.snapshot_at(now),
+            None => InteroceptionWindow::default().snapshot_at(now),
+        }
     };
     if let Some(min_w) = a.min_window_tokens {
         let min_w = min_w.max(1);
@@ -1055,6 +1202,7 @@ pub fn interocept(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     Ok(ctx.finish(
         "interocept",
         json!({
+            "principal_id": principal_key,
             "snapshot": snapshot,
             "guard_status": guard_status,
         }),
@@ -1095,7 +1243,7 @@ pub fn flight_recorder_schema() -> Value {
             },
             "dir": {"type": "string", "description": "Existing flight-recorder archive directory to read (`load` or `jump`)."},
             "out_dir": {"type": "string", "description": "Output directory where `manifest.json`, `neural.jsonl`, `events.jsonl`, and optional `logit_lens_replay.jsonl` are written (`save`)."},
-            "session": {"type": "object", "description": "Inline `FlightSession` object for `save` (defaults to synthetic demo when omitted) or `jump`."},
+            "session": {"type": "object", "description": "Inline `FlightSession` object (required for `save`; optional alternative to `dir` for `jump`)."},
             "direction": {"type": "string", "enum": ["next", "prev"], "default": "next", "description": "Jump direction (`next` or `prev`) for `jump`."},
             "current_idx": {"type": "integer", "minimum": 0, "default": 0, "description": "Current frame index for `jump`."},
             "kind": {"type": "string", "enum": ["steering", "relief_alarm", "tool_call", "suppression_spike", "checkpoint"], "description": "Optional event pin kind filter for `jump`."}
@@ -1151,8 +1299,10 @@ pub fn flight_recorder(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             let out_dir_str = a
                 .out_dir
                 .ok_or_else(|| bad("flight_recorder (save): `out_dir` is required"))?;
+            let session = a.session.ok_or_else(|| {
+                bad("flight_recorder (save): explicit `session` object is required (never silently writes synthetic demo data)")
+            })?;
             let p = crate::registry::expand_home(out_dir_str.trim());
-            let session = a.session.unwrap_or_else(FlightSession::synthetic_demo_session);
             session.write_session_dir(&p).map_err(|e| bad(format!("{e:#}")))?;
             Ok(ctx.finish(
                 "flight_recorder",
@@ -1292,7 +1442,9 @@ pub fn hybrid_anatomy(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
                 .iter()
                 .map(|(k, v)| (k.clone(), gguf_value_to_json(v)))
                 .collect();
-            ("gguf", HybridArchitectureMap::from_gguf_metadata(&meta), None)
+            let anatomy = HybridArchitectureMap::try_from_gguf_metadata(&meta)
+                .map_err(|e| bad(format!("{e:#}")))?;
+            ("gguf", anatomy, None)
         };
 
     let valid_sites_sample: Vec<String> = anatomy
@@ -1339,12 +1491,257 @@ pub fn hybrid_anatomy(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SpliceArmEditArg {
+    #[serde(default)]
+    site: Option<String>,
+    op: String,
+    #[serde(default)]
+    vector: Option<Vec<f32>>,
+    #[serde(default)]
+    scale: Option<f32>,
+    #[serde(default)]
+    index: Option<usize>,
+    #[serde(default)]
+    factor: Option<f32>,
+    #[serde(default)]
+    value: Option<f32>,
+    #[serde(default)]
+    indices: Option<Vec<usize>>,
+    #[serde(default)]
+    layer: Option<usize>,
+    #[serde(default)]
+    experts: Option<Vec<usize>>,
+    #[serde(default)]
+    when: Option<When>,
+}
+
+fn validate_splice_arm_edit(model: &Model, arm_id: &str, arg: SpliceArmEditArg) -> Result<Edit> {
+    let when = arg.when.unwrap_or(When::Always);
+    let cfg = &model.cfg;
+    let op = arg.op.as_str();
+    match op {
+        "force_experts" | "ban_experts" => {
+            if !cfg.is_moe() {
+                return Err(bad(format!(
+                    "prefix_splice_eval: arm {arm_id:?} edit op {op:?} requires a MoE model"
+                )));
+            }
+            let layer = arg.layer.ok_or_else(|| {
+                bad(format!("prefix_splice_eval: arm {arm_id:?} edit op {op:?} requires `layer`"))
+            })?;
+            if layer >= cfg.n_layers {
+                return Err(bad(format!(
+                    "prefix_splice_eval: arm {arm_id:?} edit layer {layer} out of range (n_layers={})",
+                    cfg.n_layers
+                )));
+            }
+            let experts = arg.experts.ok_or_else(|| {
+                bad(format!("prefix_splice_eval: arm {arm_id:?} edit op {op:?} requires `experts`"))
+            })?;
+            if experts.is_empty() {
+                return Err(bad(format!(
+                    "prefix_splice_eval: arm {arm_id:?} edit op {op:?} requires non-empty `experts`"
+                )));
+            }
+            for &e in &experts {
+                if e >= cfg.n_experts {
+                    return Err(bad(format!(
+                        "prefix_splice_eval: arm {arm_id:?} expert {e} out of range (n_experts={})",
+                        cfg.n_experts
+                    )));
+                }
+            }
+            Ok(if op == "force_experts" {
+                Edit::ForceExperts { layer, experts, when }
+            } else {
+                Edit::BanExperts { layer, experts, when }
+            })
+        }
+        "add" | "scale" | "set" | "zero" | "replace" => {
+            let site_str = arg.site.as_deref().ok_or_else(|| {
+                bad(format!("prefix_splice_eval: arm {arm_id:?} edit op {op:?} requires `site`"))
+            })?;
+            let any_site = AnySite::parse(site_str).ok_or_else(|| {
+                bad(format!("prefix_splice_eval: arm {arm_id:?} unknown probe site {site_str:?}"))
+            })?;
+            if any_site.capture_only() {
+                return Err(bad(format!(
+                    "prefix_splice_eval: arm {arm_id:?} site {site_str:?} is capture-only and cannot be edited"
+                )));
+            }
+            if let Some(l) = any_site.layer() {
+                if l >= cfg.n_layers {
+                    return Err(bad(format!(
+                        "prefix_splice_eval: arm {arm_id:?} site {site_str:?} layer {l} out of range (n_layers={})",
+                        cfg.n_layers
+                    )));
+                }
+            }
+            match any_site {
+                AnySite::Base(Site::ExpertHidden(_, e)) | AnySite::Ext(ExtSite::ExpertGained(_, e)) => {
+                    if !cfg.is_moe() || e >= cfg.n_experts {
+                        return Err(bad(format!(
+                            "prefix_splice_eval: arm {arm_id:?} site {site_str:?} expert {e} is invalid for this model"
+                        )));
+                    }
+                }
+                AnySite::Base(Site::AttnPattern(_, h)) | AnySite::Ext(ExtSite::HeadOut(_, h)) => {
+                    if h >= cfg.n_heads {
+                        return Err(bad(format!(
+                            "prefix_splice_eval: arm {arm_id:?} site {site_str:?} head {h} out of range (n_heads={})",
+                            cfg.n_heads
+                        )));
+                    }
+                }
+                _ => {}
+            }
+
+            let validate_vec = |v: Option<Vec<f32>>| -> Result<Vec<f32>> {
+                let vec = v.ok_or_else(|| {
+                    bad(format!("prefix_splice_eval: arm {arm_id:?} edit op {op:?} requires `vector`"))
+                })?;
+                if vec.is_empty() || vec.iter().any(|x| !x.is_finite()) {
+                    return Err(bad(format!(
+                        "prefix_splice_eval: arm {arm_id:?} edit op {op:?} `vector` must be non-empty and finite"
+                    )));
+                }
+                Ok(vec)
+            };
+
+            match any_site {
+                AnySite::Base(site) => match op {
+                    "add" => {
+                        let vector = validate_vec(arg.vector)?;
+                        let scale = arg.scale.unwrap_or(1.0);
+                        if !scale.is_finite() {
+                            return Err(bad(format!(
+                                "prefix_splice_eval: arm {arm_id:?} edit scale must be finite"
+                            )));
+                        }
+                        Ok(Edit::Add { site, vector, scale, when })
+                    }
+                    "scale" => {
+                        let index = arg.index.ok_or_else(|| {
+                            bad(format!("prefix_splice_eval: arm {arm_id:?} edit op \"scale\" requires `index`"))
+                        })?;
+                        let factor = arg.factor.ok_or_else(|| {
+                            bad(format!("prefix_splice_eval: arm {arm_id:?} edit op \"scale\" requires `factor`"))
+                        })?;
+                        if !factor.is_finite() {
+                            return Err(bad(format!(
+                                "prefix_splice_eval: arm {arm_id:?} edit factor must be finite"
+                            )));
+                        }
+                        Ok(Edit::Scale { site, index, factor, when })
+                    }
+                    "set" => {
+                        let index = arg.index.ok_or_else(|| {
+                            bad(format!("prefix_splice_eval: arm {arm_id:?} edit op \"set\" requires `index`"))
+                        })?;
+                        let value = arg.value.ok_or_else(|| {
+                            bad(format!("prefix_splice_eval: arm {arm_id:?} edit op \"set\" requires `value`"))
+                        })?;
+                        if !value.is_finite() {
+                            return Err(bad(format!(
+                                "prefix_splice_eval: arm {arm_id:?} edit value must be finite"
+                            )));
+                        }
+                        Ok(Edit::Set { site, index, value, when })
+                    }
+                    "zero" => {
+                        let indices = arg.indices.ok_or_else(|| {
+                            bad(format!("prefix_splice_eval: arm {arm_id:?} edit op \"zero\" requires `indices`"))
+                        })?;
+                        if indices.is_empty() {
+                            return Err(bad(format!(
+                                "prefix_splice_eval: arm {arm_id:?} edit op \"zero\" requires non-empty `indices`"
+                            )));
+                        }
+                        Ok(Edit::Zero { site, indices, when })
+                    }
+                    "replace" => {
+                        let vector = validate_vec(arg.vector)?;
+                        Ok(Edit::Replace { site, vector, when })
+                    }
+                    _ => unreachable!(),
+                },
+                AnySite::Ext(site) => {
+                    let edit_op = match op {
+                        "add" => {
+                            let vector = validate_vec(arg.vector)?;
+                            let scale = arg.scale.unwrap_or(1.0);
+                            if !scale.is_finite() {
+                                return Err(bad(format!(
+                                    "prefix_splice_eval: arm {arm_id:?} edit scale must be finite"
+                                )));
+                            }
+                            EditOp::Add { vector, scale }
+                        }
+                        "scale" => {
+                            let index = arg.index.ok_or_else(|| {
+                                bad(format!("prefix_splice_eval: arm {arm_id:?} edit op \"scale\" requires `index`"))
+                            })?;
+                            let factor = arg.factor.ok_or_else(|| {
+                                bad(format!("prefix_splice_eval: arm {arm_id:?} edit op \"scale\" requires `factor`"))
+                            })?;
+                            if !factor.is_finite() {
+                                return Err(bad(format!(
+                                    "prefix_splice_eval: arm {arm_id:?} edit factor must be finite"
+                                )));
+                            }
+                            EditOp::Scale { index, factor }
+                        }
+                        "set" => {
+                            let index = arg.index.ok_or_else(|| {
+                                bad(format!("prefix_splice_eval: arm {arm_id:?} edit op \"set\" requires `index`"))
+                            })?;
+                            let value = arg.value.ok_or_else(|| {
+                                bad(format!("prefix_splice_eval: arm {arm_id:?} edit op \"set\" requires `value`"))
+                            })?;
+                            if !value.is_finite() {
+                                return Err(bad(format!(
+                                    "prefix_splice_eval: arm {arm_id:?} edit value must be finite"
+                                )));
+                            }
+                            EditOp::Set { index, value }
+                        }
+                        "zero" => {
+                            let indices = arg.indices.ok_or_else(|| {
+                                bad(format!("prefix_splice_eval: arm {arm_id:?} edit op \"zero\" requires `indices`"))
+                            })?;
+                            if indices.is_empty() {
+                                return Err(bad(format!(
+                                    "prefix_splice_eval: arm {arm_id:?} edit op \"zero\" requires non-empty `indices`"
+                                )));
+                            }
+                            EditOp::Zero { indices }
+                        }
+                        "replace" => {
+                            let vector = validate_vec(arg.vector)?;
+                            EditOp::Replace { vector }
+                        }
+                        _ => unreachable!(),
+                    };
+                    Ok(Edit::Ext { site, op: edit_op, when })
+                }
+            }
+        }
+        other => Err(bad(format!(
+            "prefix_splice_eval: arm {arm_id:?} unknown edit op {other:?} (expected \"add\", \"scale\", \"set\", \"zero\", \"replace\", \"force_experts\", or \"ban_experts\")"
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SpliceArmArg {
     id: String,
     #[serde(default)]
     suffix_text: Option<String>,
     #[serde(default)]
     suffix_tokens: Option<Vec<u32>>,
+    #[serde(default)]
+    edits: Option<Vec<SpliceArmEditArg>>,
     #[serde(default)]
     max_gen_tokens: Option<usize>,
     #[serde(default)]
@@ -1389,7 +1786,29 @@ pub fn prefix_splice_eval_schema() -> Value {
                         "id": {"type": "string", "description": "Unique arm identifier."},
                         "suffix_text": {"type": "string", "description": "Suffix continuation text (mutually exclusive with `suffix_tokens`)."},
                         "suffix_tokens": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Suffix token IDs (mutually exclusive with `suffix_text`)."},
-                        "max_gen_tokens": {"type": "integer", "minimum": 0, "description": "Optional continuation tokens to generate after scoring the suffix."},
+                        "edits": {
+                            "type": "array",
+                            "description": "Optional activation/routing edits applied strictly to this arm's forked suffix and generation steps.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "site": {"type": "string", "description": "Probe site name (e.g. `resid_post.0`, `ffn_hidden.1`, `head_out.0.0`) for site edits."},
+                                    "op": {"type": "string", "enum": ["add", "scale", "set", "zero", "replace", "force_experts", "ban_experts"], "description": "Edit operation."},
+                                    "vector": {"type": "array", "items": {"type": "number"}, "description": "Vector payload for `add` or `replace`."},
+                                    "scale": {"type": "number", "default": 1.0, "description": "Multiplier for `add`."},
+                                    "index": {"type": "integer", "minimum": 0, "description": "Unit index for `scale` or `set`."},
+                                    "factor": {"type": "number", "description": "Multiplier for `scale`."},
+                                    "value": {"type": "number", "description": "Replacement value for `set`."},
+                                    "indices": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Unit indices to zero out for `zero` (ablation)."},
+                                    "layer": {"type": "integer", "minimum": 0, "description": "Layer index for `force_experts` or `ban_experts`."},
+                                    "experts": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Expert indices for `force_experts` or `ban_experts`."},
+                                    "when": {"description": "Position filter: \"always\" (default), {\"from\": pos}, or {\"at\": pos}."}
+                                },
+                                "required": ["op"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "max_gen_tokens": {"type": "integer", "minimum": 0, "maximum": 65536, "description": "Optional continuation tokens to generate after scoring the suffix (0..=65536)."},
                         "seed": {"type": "integer", "minimum": 0, "default": 0, "description": "Deterministic PRNG seed for sampled generation."},
                         "temperature": {"type": "number", "minimum": 0.0, "description": "Optional sampling temperature (0 or omitted uses deterministic tie-broken argmax)."},
                         "top_p": {"type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Optional nucleus sampling cutoff."}
@@ -1407,7 +1826,8 @@ pub fn prefix_splice_eval_schema() -> Value {
     })
 }
 
-pub fn prefix_splice_eval(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
+pub fn prefix_splice_eval(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
+    ctl.check()?;
     let a: PrefixSpliceEvalArgs = args(a)?;
     if a.arms.is_empty() {
         return Err(bad("prefix_splice_eval: `arms` must contain at least one trial arm"));
@@ -1436,11 +1856,12 @@ pub fn prefix_splice_eval(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let mut trial_arms = Vec::with_capacity(a.arms.len());
     let has_prefix = !prefix_tokens.is_empty();
     for arm in a.arms {
+        let arm_id = arm.id.clone();
         let suffix_tokens = match (arm.suffix_text, arm.suffix_tokens) {
             (Some(_), Some(_)) => {
                 return Err(bad(format!(
                     "prefix_splice_eval: arm {:?} cannot specify both `suffix_text` and `suffix_tokens`",
-                    arm.id
+                    arm_id
                 )));
             }
             (Some(t), None) => ctx.tok.encode(&t, !has_prefix, false),
@@ -1449,14 +1870,28 @@ pub fn prefix_splice_eval(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
         };
         let mut ta = TrialArm::new(arm.id, suffix_tokens).with_seed(arm.seed.unwrap_or(0));
         if let Some(mg) = arm.max_gen_tokens {
+            if mg > MAX_GEN_TOKENS {
+                return Err(bad(format!(
+                    "prefix_splice_eval: arm {:?} `max_gen_tokens` ({mg}) exceeds maximum {MAX_GEN_TOKENS}",
+                    arm_id
+                )));
+            }
             ta = ta.with_max_gen_tokens(mg);
         }
         if let Some(temp) = arm.temperature {
             ta = ta.with_sampling(temp, arm.top_p.unwrap_or(1.0));
         }
+        if let Some(raw_edits) = arm.edits {
+            let mut validated = Vec::with_capacity(raw_edits.len());
+            for raw_edit in raw_edits {
+                validated.push(validate_splice_arm_edit(&m, &arm_id, raw_edit)?);
+            }
+            ta = ta.with_edits(validated);
+        }
         trial_arms.push(ta);
     }
 
+    ctl.check()?;
     let splicer = match a.capacity {
         Some(cap) => WarmPrefixSplicer::with_capacity(m.clone(), quant, cap, &prefix_tokens),
         None => WarmPrefixSplicer::new(m.clone(), quant, &prefix_tokens),
@@ -1464,10 +1899,14 @@ pub fn prefix_splice_eval(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     .map_err(|e| bad(format!("{e:#}")))?;
 
     let report = match a.baseline_id.as_deref() {
-        Some(base) => splicer.evaluate_with_baseline(&trial_arms, base),
-        None => splicer.evaluate(&trial_arms),
+        Some(base) => splicer.evaluate_with_baseline_and_cancel(&trial_arms, base, &ctl.cancel),
+        None => splicer.evaluate_with_cancel(&trial_arms, &ctl.cancel),
     }
     .map_err(|e| bad(format!("{e:#}")))?;
+
+    if report.cancelled || ctl.cancelled() {
+        return Err(anyhow::Error::new(Cancelled));
+    }
 
     Ok(ctx.finish(
         "prefix_splice_eval",
@@ -1534,17 +1973,40 @@ pub fn gpu_guard_status(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
 
     let lifecycle = {
         let lc = ctx.node_lifecycle.lock().unwrap_or_else(|p| p.into_inner());
-        json!({
-            "state": lc.state(),
-            "is_zero_memory": lc.state().is_zero_memory(),
-            "is_resident": lc.state().is_resident(),
-            "kv_cache_intact": lc.kv_cache_intact(),
-            "passive_probes_handled": lc.passive_probes_handled(),
-            "wake_count": lc.wake_count(),
-            "yield_count": lc.yield_count(),
-            "shutdown_count": lc.shutdown_count(),
-            "policy": lc.policy(),
-        })
+        let lifecycle_active = ctx.is_node_lifecycle_managed()
+            || lc.state() != NodePowerState::Cold
+            || lc.wake_count() > 0
+            || lc.yield_count() > 0
+            || lc.shutdown_count() > 0
+            || lc.passive_probes_handled() > 0;
+        if lifecycle_active {
+            json!({
+                "lifecycle_active": true,
+                "state": lc.state(),
+                "is_zero_memory": lc.state().is_zero_memory(),
+                "is_resident": lc.state().is_resident(),
+                "kv_cache_intact": lc.kv_cache_intact(),
+                "passive_probes_handled": lc.passive_probes_handled(),
+                "wake_count": lc.wake_count(),
+                "yield_count": lc.yield_count(),
+                "shutdown_count": lc.shutdown_count(),
+                "policy": lc.policy(),
+            })
+        } else {
+            json!({
+                "lifecycle_active": false,
+                "state": "unmanaged",
+                "note": "node_lifecycle has not been activated by a managed node in this context; external GPU servers are not tracked by this state machine",
+                "is_zero_memory": Value::Null,
+                "is_resident": Value::Null,
+                "kv_cache_intact": false,
+                "passive_probes_handled": 0,
+                "wake_count": 0,
+                "yield_count": 0,
+                "shutdown_count": 0,
+                "policy": lc.policy(),
+            })
+        }
     };
 
     Ok(ctx.finish(
@@ -1745,7 +2207,7 @@ mod tests {
                 "label": "calm_focus",
                 "model_hint": "tiny-dense",
                 "calibrated_dose": 0.08,
-                "target_layers": {"0": [0.5, -0.5, 0.25, 0.1]}
+                "target_layers": {"1": [0.5, -0.5, 0.25, 0.1]}
             }),
         )
         .expect("steer_controls export_gguf_pair");
@@ -1769,6 +2231,7 @@ mod tests {
         )
         .expect("steer_guard engage");
         assert_eq!(engage_res["status"]["armed"], true);
+        assert_eq!(engage_res["status"]["audit_attached"], true);
 
         let obs_res = call_op(
             &ctx,
@@ -1786,11 +2249,18 @@ mod tests {
         .expect("steer_guard observe_token");
         assert_eq!(obs_res["interoception_window_tokens"], 1);
 
-        let inter_res = call_op(&ctx, &viewer, "interocept", json!({"min_window_tokens": 4}))
+        // Interoception windows are isolated per principal: admin sees its 1 token, viewer sees 0.
+        let admin_inter = call_op(&ctx, &admin, "interocept", json!({"min_window_tokens": 4}))
+            .expect("admin interocept");
+        assert_eq!(admin_inter["snapshot"]["window_tokens"], 1);
+        assert_eq!(admin_inter["snapshot"]["stable_window"], false);
+        assert_eq!(admin_inter["guard_status"]["armed"], true);
+
+        let viewer_inter = call_op(&ctx, &viewer, "interocept", json!({"min_window_tokens": 4}))
             .expect("viewer interocept");
-        assert_eq!(inter_res["snapshot"]["window_tokens"], 1);
-        assert_eq!(inter_res["snapshot"]["stable_window"], false);
-        assert_eq!(inter_res["guard_status"]["armed"], true);
+        assert_eq!(viewer_inter["snapshot"]["window_tokens"], 0);
+        assert_eq!(viewer_inter["snapshot"]["stable_window"], false);
+        assert_eq!(viewer_inter["guard_status"]["armed"], true);
 
         let step_res = call_op(
             &ctx,
@@ -1819,17 +2289,30 @@ mod tests {
         assert_eq!(audit_res["valid"], true);
         assert_eq!(audit_res["entries"], 1);
 
-        // 6. flight_recorder: demo, save, load, jump
+        // 6. flight_recorder: demo, save (requires explicit session), load, jump
         let fr_demo = call_op(&ctx, &admin, "flight_recorder", json!({"action": "demo"}))
             .expect("flight_recorder demo");
         assert_eq!(fr_demo["has_offline_lens"], true);
 
         let fr_dir = work.join("flight_session");
-        let fr_save = call_op(
+        // Omitting `session` must fail closed instead of silently writing synthetic demo data.
+        assert!(call_op(
             &ctx,
             &admin,
             "flight_recorder",
             json!({"action": "save", "out_dir": fr_dir.to_str().unwrap()}),
+        )
+        .is_err());
+
+        let fr_save = call_op(
+            &ctx,
+            &admin,
+            "flight_recorder",
+            json!({
+                "action": "save",
+                "out_dir": fr_dir.to_str().unwrap(),
+                "session": fr_demo["session"]
+            }),
         )
         .expect("flight_recorder save");
         assert!(fr_save["frames_written"].as_u64().unwrap() >= 40);
@@ -1895,8 +2378,12 @@ mod tests {
             json!({"scan_processes": false}),
         )
         .expect("viewer gpu_guard_status");
-        assert_eq!(gpu_res["gpu_guard"]["safe_to_acquire"], true);
-        assert_eq!(gpu_res["node_lifecycle"]["state"], "cold");
+        assert_eq!(gpu_res["gpu_guard"]["process_scan_performed"], false);
+        if gpu_res["gpu_guard"]["override_active"] == false {
+            assert_eq!(gpu_res["gpu_guard"]["safe_to_acquire"], false);
+        }
+        assert_eq!(gpu_res["node_lifecycle"]["lifecycle_active"], false);
+        assert_eq!(gpu_res["node_lifecycle"]["state"], "unmanaged");
 
         // Verify fail-closed RBAC blocks Viewer from Researcher ops
         assert_eq!(required_role("interocept"), Some(Role::Viewer));
@@ -1927,5 +2414,305 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn steer_guard_enforces_admin_rbac_identity_and_audit_chain() {
+        let ctx = tiny_ctx();
+        let researcher = Caller::cli().with_principal(Principal {
+            id: "user:bob".into(),
+            name: "bob".into(),
+            role: Role::Researcher,
+            auth_method: "session".into(),
+            ..Principal::local_admin()
+        });
+        let operator = Caller::cli().with_principal(Principal {
+            id: "user:op".into(),
+            name: "op".into(),
+            role: Role::Operator,
+            auth_method: "session".into(),
+            ..Principal::local_admin()
+        });
+        let auth_admin = Caller::cli().with_principal(Principal {
+            id: "user:alice".into(),
+            name: "alice".into(),
+            role: Role::Admin,
+            auth_method: "session".into(),
+            ..Principal::local_admin()
+        });
+
+        // Latch Tier-4 directly for testing admin_reset_tier4.
+        {
+            let mut g = ctx.steer_guard.lock().unwrap();
+            g.latch_tier4("test incident", Utc::now()).unwrap();
+        }
+
+        // Researcher & Operator MUST be forbidden on both admin_reset_tier4 and set_mutation_enabled.
+        for caller in [&researcher, &operator] {
+            let e1 = call_op(
+                &ctx,
+                caller,
+                "steer_guard",
+                json!({"action": "admin_reset_tier4", "reason": "attempt"}),
+            )
+            .unwrap_err();
+            assert!(crate::ops::is_forbidden(&e1), "expected Forbidden, got: {e1:#}");
+
+            let e2 = call_op(
+                &ctx,
+                caller,
+                "steer_guard",
+                json!({"action": "set_mutation_enabled", "enabled": false}),
+            )
+            .unwrap_err();
+            assert!(crate::ops::is_forbidden(&e2), "expected Forbidden, got: {e2:#}");
+        }
+
+        // Authenticated Admin attempting to spoof another admin_id MUST be rejected.
+        let spoof_err = call_op(
+            &ctx,
+            &auth_admin,
+            "steer_guard",
+            json!({
+                "action": "admin_reset_tier4",
+                "admin_id": "mallory",
+                "reason": "spoof test"
+            }),
+        )
+        .unwrap_err();
+        assert!(crate::ops::is_forbidden(&spoof_err), "expected Forbidden on spoofed admin_id");
+
+        // Authenticated Admin succeeds without passing admin_id; identity is derived from principal.
+        let reset_ok = call_op(
+            &ctx,
+            &auth_admin,
+            "steer_guard",
+            json!({"action": "admin_reset_tier4", "reason": "reviewed telemetry"}),
+        )
+        .expect("admin reset succeeds");
+        assert_eq!(reset_ok["admin_id"], "alice (user:alice)");
+        assert_eq!(reset_ok["status"]["session_latched_tier4"], false);
+
+        // set_mutation_enabled by authenticated Admin is audited to the hash-chained log.
+        let mut_off = call_op(
+            &ctx,
+            &auth_admin,
+            "steer_guard",
+            json!({
+                "action": "set_mutation_enabled",
+                "enabled": false,
+                "reason": "maintenance window"
+            }),
+        )
+        .expect("admin set_mutation_enabled false");
+        assert_eq!(mut_off["admin_id"], "alice (user:alice)");
+        assert_eq!(mut_off["status"]["steering_mutation_enabled"], false);
+        assert_eq!(mut_off["status"]["audit_attached"], true);
+
+        let audit_path = ctx
+            .steer_guard
+            .lock()
+            .unwrap()
+            .audit_log()
+            .expect("attached audit log")
+            .path()
+            .display()
+            .to_string();
+        let verified = call_op(
+            &ctx,
+            &auth_admin,
+            "steer_guard",
+            json!({"action": "verify_audit", "path": audit_path}),
+        )
+        .expect("verify_audit on live ctx audit log");
+        assert_eq!(verified["valid"], true);
+        assert!(verified["entries"].as_u64().unwrap() >= 3);
+        let log_raw = std::fs::read_to_string(&audit_path).unwrap();
+        assert!(log_raw.contains("\"action\":\"set_mutation_enabled\""));
+        assert!(log_raw.contains("alice (user:alice)"));
+        let _ = std::fs::remove_file(&audit_path);
+    }
+
+    #[test]
+    fn interoception_windows_are_isolated_per_principal() {
+        let ctx = tiny_ctx();
+        let alice = Caller::cli().with_principal(Principal {
+            id: "user:alice".into(),
+            name: "alice".into(),
+            role: Role::Researcher,
+            auth_method: "session".into(),
+            ..Principal::local_admin()
+        });
+        let bob = Caller::cli().with_principal(Principal {
+            id: "user:bob".into(),
+            name: "bob".into(),
+            role: Role::Researcher,
+            auth_method: "session".into(),
+            ..Principal::local_admin()
+        });
+
+        for tok in [10u32, 11, 12] {
+            call_op(
+                &ctx,
+                &alice,
+                "steer_guard",
+                json!({
+                    "action": "observe_token",
+                    "token_id": tok,
+                    "turbulence": 0.2,
+                    "suppression_gap": 0.05
+                }),
+            )
+            .expect("alice observe_token");
+        }
+        call_op(
+            &ctx,
+            &bob,
+            "steer_guard",
+            json!({
+                "action": "observe_token",
+                "token_id": 99,
+                "turbulence": 0.9,
+                "suppression_gap": 0.3
+            }),
+        )
+        .expect("bob observe_token");
+
+        let a_snap = call_op(&ctx, &alice, "interocept", json!({})).expect("alice interocept");
+        let b_snap = call_op(&ctx, &bob, "interocept", json!({})).expect("bob interocept");
+        assert_eq!(a_snap["principal_id"], "user:alice");
+        assert_eq!(b_snap["principal_id"], "user:bob");
+        assert_eq!(a_snap["snapshot"]["window_tokens"], 3);
+        assert_eq!(b_snap["snapshot"]["window_tokens"], 1);
+    }
+
+    #[test]
+    fn prefix_splice_eval_supports_validated_edits_and_cancellation() {
+        let ctx = tiny_ctx();
+        let admin = Caller::cli();
+        let dim = ctx.resolve("tiny-dense").unwrap().cfg.unwrap().dim;
+        let steer_vec = vec![2.5f32; dim];
+
+        // Arm with steering + ablation edits runs cleanly and changes logits while preserving isolation.
+        let res = call_op(
+            &ctx,
+            &admin,
+            "prefix_splice_eval",
+            json!({
+                "model": "tiny-dense",
+                "prefix_tokens": [1, 2, 3],
+                "arms": [
+                    {"id": "base", "suffix_tokens": [4, 5], "seed": 1},
+                    {
+                        "id": "steered",
+                        "suffix_tokens": [4, 5],
+                        "seed": 1,
+                        "edits": [
+                            {"site": "resid_post.0", "op": "add", "vector": steer_vec, "scale": 1.0},
+                            {"site": "ffn_hidden.0", "op": "zero", "indices": [0, 1]}
+                        ]
+                    }
+                ],
+                "baseline_id": "base",
+                "quant": "fp32"
+            }),
+        )
+        .expect("prefix_splice_eval with edits");
+        assert_eq!(res["report"]["all_arms_isolated"], true);
+        let arms = res["report"]["arms"].as_array().unwrap();
+        assert_eq!(arms.len(), 2);
+        assert_ne!(arms[0]["final_logits_sha256"], arms[1]["final_logits_sha256"]);
+
+        // Invalid probe site or out-of-range layer is rejected cleanly.
+        assert!(call_op(
+            &ctx,
+            &admin,
+            "prefix_splice_eval",
+            json!({
+                "model": "tiny-dense",
+                "prefix_tokens": [1, 2],
+                "arms": [{
+                    "id": "bad_layer",
+                    "suffix_tokens": [3],
+                    "edits": [{"site": "resid_post.999", "op": "zero", "indices": [0]}]
+                }]
+            }),
+        )
+        .is_err());
+
+        // Pre-cancelled JobCtl aborts prefix_splice_eval, static_xray, and steer_controls with Cancelled.
+        let ctl = JobCtl::new("cancel-test");
+        ctl.cancel.store(true, Ordering::SeqCst);
+        let err_splice = prefix_splice_eval(
+            &ctx,
+            json!({
+                "model": "tiny-dense",
+                "prefix_tokens": [1, 2],
+                "arms": [{"id": "a", "suffix_tokens": [3]}]
+            }),
+            &ctl,
+        )
+        .unwrap_err();
+        assert!(crate::ops::is_cancelled(&err_splice));
+
+        let err_xray = static_xray(
+            &ctx,
+            json!({
+                "model": "tiny-dense",
+                "axes": [{"name": "a", "positive_tokens": [1], "negative_tokens": [2]}]
+            }),
+            &ctl,
+        )
+        .unwrap_err();
+        assert!(crate::ops::is_cancelled(&err_xray));
+
+        let err_ctrl = steer_controls(
+            &ctx,
+            json!({"action": "orthogonal_null", "target": [1.0, 2.0, 3.0]}),
+            &ctl,
+        )
+        .unwrap_err();
+        assert!(crate::ops::is_cancelled(&err_ctrl));
+    }
+
+    #[test]
+    fn schema_caps_and_tuned_lens_capture_governor_are_enforced() {
+        // Verify JSON Schema maximum bounds match code caps.
+        let sc_schema = steer_controls_schema();
+        assert_eq!(sc_schema["properties"]["n_perm"]["maximum"], 10000);
+        assert_eq!(sc_schema["properties"]["denoise_components"]["maximum"], 64);
+
+        let ps_schema = prefix_splice_eval_schema();
+        assert_eq!(
+            ps_schema["properties"]["arms"]["items"]["properties"]["max_gen_tokens"]["maximum"],
+            65536
+        );
+
+        let xr_schema = static_xray_schema();
+        assert_eq!(xr_schema["properties"]["n_null_axes"]["minimum"], 1);
+        assert_eq!(xr_schema["properties"]["n_null_axes"]["maximum"], 64);
+
+        // Verify tuned_lens reserves capture bytes against the memory governor.
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("root_tiny");
+        // First load the model with ample room, then verify a tight budget refuses captures.
+        let tiny_probe = Arc::new(FixedProbe::machine(16 << 20, 1 << 20, 4));
+        let gov = Governor::new(tiny_probe, Default::default(), None);
+        let tight_ctx = Ctx::open_with(root, gov).expect("open tight Ctx");
+        let admin = Caller::cli();
+        let res = call_op(
+            &tight_ctx,
+            &admin,
+            "tuned_lens",
+            json!({
+                "model": "tiny-dense",
+                "mode": "diagnose",
+                "tokens": [1, 2, 3, 4, 5, 6, 7, 8],
+                "mem_guard": "enforce"
+            }),
+        );
+        assert!(res.is_err(), "expected tight memory governor to refuse tuned_lens");
     }
 }

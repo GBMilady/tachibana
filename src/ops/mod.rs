@@ -733,10 +733,12 @@ pub struct Ctx {
     pub steer_guard: Mutex<crate::steer::guard::SteeringGuard>,
     /// Stateful 4-tier in-stream relief valve and periodic token-loop detector paired with `steer_guard`.
     pub relief_valve: Mutex<crate::steer::guard::ReliefValve>,
-    /// Rolling windowed dual-label interoception summarizer.
-    pub interoception: Mutex<crate::steer::guard::InteroceptionWindow>,
+    /// Per-principal rolling windowed dual-label interoception summarizers keyed by principal ID.
+    pub interoception: Mutex<HashMap<String, crate::steer::guard::InteroceptionWindow>>,
     /// Zero-waste node sleep/wake and passive-probe power lifecycle state machine.
     pub node_lifecycle: Mutex<crate::gpu_guard::NodeLifecycle>,
+    /// Whether `node_lifecycle` has been explicitly activated by a managed node in this context.
+    node_lifecycle_managed: AtomicBool,
     /// Weak self-reference populated in `Ctx::open_with_clock` so ops like `cluster_dispatch`,
     /// `harness_run`, and `workflow_run` can invoke nested `Ctx::call` cleanly.
     self_ref: OnceLock<Weak<Ctx>>,
@@ -848,6 +850,43 @@ fn is_passive(op: &str) -> bool {
     ) || is_settings_op(op)
 }
 
+static STEERING_AUDIT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Opens the default fail-closed hash-chained steering audit log for a `Ctx`.
+///
+/// Honors `TACHIBANA_STEERING_AUDIT_LOG` when set. For checked-in test fixtures
+/// (`tests/fixtures/...`), allocates an isolated temp-dir log so fixtures stay clean and
+/// parallel tests never contend on a shared chain. For writable production roots, uses
+/// `<root>/.tachibana/steering_audit.jsonl`; read-only roots return `None` so fail-closed
+/// policy surfaces honestly.
+fn open_default_steering_audit_log(root: &Path) -> Option<crate::steer::guard::HashChainAuditLog> {
+    if let Some(env_path) = std::env::var_os("TACHIBANA_STEERING_AUDIT_LOG") {
+        let p = PathBuf::from(env_path);
+        if !p.as_os_str().is_empty() {
+            return crate::steer::guard::HashChainAuditLog::open(p, true).ok();
+        }
+    }
+    let is_fixture_root = root.components().any(|c| {
+        matches!(
+            c.as_os_str().to_str(),
+            Some("fixtures") | Some("root_tiny")
+        )
+    });
+    if is_fixture_root {
+        let seq = STEERING_AUDIT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!(
+            "tachibana-steering-audit-{}-{seq}.jsonl",
+            std::process::id()
+        ));
+        return crate::steer::guard::HashChainAuditLog::open(p, true).ok();
+    }
+    if std::fs::metadata(root).map(|m| m.permissions().readonly()).unwrap_or(true) {
+        return None;
+    }
+    let candidate = root.join(".tachibana").join("steering_audit.jsonl");
+    crate::steer::guard::HashChainAuditLog::open(candidate, true).ok()
+}
+
 impl Ctx {
     pub fn open(root: PathBuf) -> Result<Arc<Self>> {
         Self::open_with(root, resources::global().clone())
@@ -870,6 +909,12 @@ impl Ctx {
         let entries = registry::scan(&root, Some(tok.vocab_size()))?;
         let providers = Arc::new(crate::providers::ProviderRegistry::with_native(&root));
         register_env_providers(&providers);
+        let mut steer_guard = crate::steer::guard::SteeringGuard::new(
+            crate::steer::guard::GuardPolicy::default(),
+        );
+        if let Some(audit_log) = open_default_steering_audit_log(&root) {
+            steer_guard.attach_audit_log(audit_log);
+        }
         let ctx = Arc::new(Self {
             root,
             tok,
@@ -905,18 +950,27 @@ impl Ctx {
             scripts: Arc::new(crate::script::ScriptManager::default()),
             scheduler: Arc::new(crate::scheduler::SchedulerManager::default()),
             providers,
-            steer_guard: Mutex::new(crate::steer::guard::SteeringGuard::new(
-                crate::steer::guard::GuardPolicy::default(),
-            )),
+            steer_guard: Mutex::new(steer_guard),
             relief_valve: Mutex::new(crate::steer::guard::ReliefValve::new(
                 crate::steer::guard::ReliefConfig::default(),
             )),
-            interoception: Mutex::new(crate::steer::guard::InteroceptionWindow::default()),
+            interoception: Mutex::new(HashMap::new()),
             node_lifecycle: Mutex::new(crate::gpu_guard::NodeLifecycle::default()),
+            node_lifecycle_managed: AtomicBool::new(false),
             self_ref: OnceLock::new(),
         });
         let _ = ctx.self_ref.set(Arc::downgrade(&ctx));
         Ok(ctx)
+    }
+
+    /// Marks `node_lifecycle` as actively managed by a local node controller.
+    pub fn mark_node_lifecycle_managed(&self) {
+        self.node_lifecycle_managed.store(true, Ordering::Relaxed);
+    }
+
+    /// Returns `true` if `node_lifecycle` has been explicitly activated by a managed node.
+    pub fn is_node_lifecycle_managed(&self) -> bool {
+        self.node_lifecycle_managed.load(Ordering::Relaxed)
     }
 
     /// Upgrades the context's internal weak self-reference to an `Arc<Ctx>`.
@@ -1447,6 +1501,15 @@ impl Ctx {
         let cap = if ctx_cap == 0 { model.cfg.seq_len } else { ctx_cap };
         let plan = Plan::new(label).sessions(format!("{} session", model.id), &resources::estimate_session(&model.cfg, cap.max(1)), count);
         Ok(SessionHold { _reservations: guard::admit(self, &plan, ov)? })
+    }
+
+    /// Reserves `bytes` of activation captures with the memory governor under the overrides
+    /// in force on this thread until the returned reservations are dropped.
+    pub fn hold_captures(&self, label: &str, bytes: u64) -> Result<Vec<Reservation>> {
+        if bytes == 0 {
+            return Ok(Vec::new());
+        }
+        guard::admit(self, &guard::capture_plan(label, bytes), &guard::current())
     }
 
     /// Brings a one-session hold to another context cap, so the reservation always matches

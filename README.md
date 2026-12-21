@@ -91,18 +91,18 @@ from it, and each has a full JSON Schema; see [docs/mcp.md](docs/mcp.md)):
 | Group | Operations |
 |---|---|
 | Models, text | `models`, `model_info`, `tokenize`, `generate`, `compare`, `score`, `verify` |
-| Eval, bench | `eval`, `bench`, `suite`, `suite_compare` |
+| Eval, bench | `eval`, `bench`, `suite`, `suite_compare`, `prefix_splice_eval` |
 | Precision | `precision_matrix`, `precision_whatif`, `precision_kv`, `precision_report` |
 | Bulk | `prompt_matrix`, `bulk_run`, `distill_dump` |
 | Exports | `model_diff`, `watch` |
 | Chat | `chat_script`, `chat_open`, `chat_send`, `chat_state`, `chat_edit`, `chat_close`, `chat_save`, `chat_load`, `scenario`, `recall`, `gates`, `budget` |
 | RL, corpus | `rl_rollout`, `rl_env_open`, `rl_env_reset`, `rl_env_step`, `rl_env_close`, `corpus_stage` |
-| Tracing | `probe_sites`, `trace_lens`, `trace_dla`, `trace_attn`, `trace_patch`, `trace_flow` |
-| Steering | `neuron_find`, `neuron_edit`, `steer_fit`, `steer_apply`, `steer_sweep`, `moe_router` |
+| Tracing | `probe_sites`, `trace_lens`, `trace_dla`, `trace_attn`, `trace_patch`, `trace_flow`, `tuned_lens`, `flight_recorder`, `hybrid_anatomy` |
+| Steering | `neuron_find`, `neuron_edit`, `steer_fit`, `steer_apply`, `steer_sweep`, `moe_router`, `static_xray`, `steer_controls`, `steer_guard`, `interocept` |
 | Latent space | `latent_capture`, `latent_stats`, `latent_project`, `latent_neighbors`, `latent_direction` |
 | Flag and capture | `chat_flag`, `flag_generation`, `flag_arena`, `flags_list`, `flags_get`, `flags_export` |
 | Jobs | `job_status`, `job_cancel`, `jobs` |
-| Memory governor | `resources`, `resources_policy`, `resources_preflight`, `models_loaded`, `model_unload` |
+| Memory governor | `resources`, `resources_policy`, `resources_preflight`, `models_loaded`, `model_unload`, `gpu_guard_status` |
 | LoRA adapters | `adapter_load`, `adapters`, `adapter_unload`, `adapter_route` |
 | Settings | `settings_get`, `settings_set`, `settings_write`, `settings_profile` |
 | Runs | `prompts`, `run_plan`, `run_start`, `run_retune`, `run_stop`, `run_state`, `run_flag`, `run_close` |

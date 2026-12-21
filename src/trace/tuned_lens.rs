@@ -24,6 +24,7 @@ use super::lens::{lens_sites, LensReport, LensSpec, TokenId, TopToken};
 use super::{argmax, capture_run, check_tokens, check_top_k, invalid, log_softmax, need, site_name, Common, Header, Progress, TraceError};
 use crate::model::{Model, QuantPlan, Site};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -126,11 +127,13 @@ pub struct LayerBasisMetric {
 pub struct BasisRotationDiagnostic {
     pub thresholds: BasisGuardThresholds,
     pub layers: Vec<LayerBasisMetric>,
-    /// Earliest layer index from which the stream stays out of `BasisRotatedNoise`
-    /// through the final layer (`None` if no reliable regime is reached).
+    /// Earliest *intermediate* layer index (excluding the trivial final surface depth)
+    /// from which every subsequent intermediate depth stays in `AlignedSurface`
+    /// (`mean_kl <= aligned_max_kl_nats`, `top1 >= aligned_min_top1`, `top5 >= aligned_min_top5`).
+    /// `None` if no intermediate depth is reliably aligned.
     pub first_reliable_layer: Option<usize>,
-    /// Earliest layer index classified as `AlignedSurface` that stays aligned through
-    /// the final layer.
+    /// Earliest *intermediate* layer index classified as `AlignedSurface` that stays aligned
+    /// through the penultimate depth (`None` if no intermediate depth is aligned).
     pub first_aligned_layer: Option<usize>,
     /// Fraction of evaluated depths classified as `BasisRotatedNoise`.
     pub rotated_noise_fraction: f32,
@@ -252,23 +255,17 @@ fn finalize_basis_diagnostic(metrics: Vec<LayerBasisMetric>, thresholds: &BasisG
         };
     }
 
-    // Walk backward to find the earliest layer from which the stream stays reliable / aligned.
-    let mut first_reliable_layer: Option<usize> = None;
-    for m in metrics.iter().rev() {
-        if m.state != LayerBasisState::BasisRotatedNoise {
-            if let Some(l) = m.layer {
-                first_reliable_layer = Some(l);
-            } else if first_reliable_layer.is_none() {
-                first_reliable_layer = Some(m.depth_index);
-            }
-        } else {
-            break;
-        }
-    }
+    // Exclude the final surface depth (`metrics.len() - 1`), which is trivially compared to
+    // itself with KL = 0 and 100% top-1 agreement. A depth is only reliable when it genuinely
+    // satisfies `AlignedSurface` (low KL and high top-1/top-5 agreement).
+    let intermediate = &metrics[..metrics.len().saturating_sub(1)];
 
     let mut first_aligned_layer: Option<usize> = None;
-    for m in metrics.iter().rev() {
-        if m.state == LayerBasisState::AlignedSurface {
+    for m in intermediate.iter().rev() {
+        let strictly_aligned = m.state == LayerBasisState::AlignedSurface
+            && m.mean_kl_to_final <= thresholds.aligned_max_kl_nats
+            && m.top1_match_rate >= thresholds.aligned_min_top1;
+        if strictly_aligned {
             if let Some(l) = m.layer {
                 first_aligned_layer = Some(l);
             } else if first_aligned_layer.is_none() {
@@ -278,6 +275,7 @@ fn finalize_basis_diagnostic(metrics: Vec<LayerBasisMetric>, thresholds: &BasisG
             break;
         }
     }
+    let first_reliable_layer = first_aligned_layer;
 
     let noise_layers: Vec<&LayerBasisMetric> = metrics.iter().filter(|m| m.state == LayerBasisState::BasisRotatedNoise).collect();
     let rotated_noise_fraction = noise_layers.len() as f32 / metrics.len() as f32;
@@ -308,10 +306,16 @@ fn finalize_basis_diagnostic(metrics: Vec<LayerBasisMetric>, thresholds: &BasisG
     }
 
     if first_reliable_layer.is_none() {
-        warnings.push("No depth exited the BasisRotatedNoise regime; raw logit-lens readout is untrustworthy at all probed layers.".to_string());
+        warnings.push(
+            "No intermediate depth reached AlignedSurface (excluding the trivial final surface layer); \
+             raw logit-lens readout is untrustworthy at all intermediate layers."
+                .to_string(),
+        );
     } else if let Some(l) = first_reliable_layer {
         if !noise_layers.is_empty() {
-            warnings.push(format!("Earliest reliable raw readout begins at layer {l}; ignore raw token labels prior to layer {l}."));
+            warnings.push(format!(
+                "Earliest reliable intermediate raw readout (AlignedSurface) begins at layer {l}; ignore raw token labels prior to layer {l}."
+            ));
         }
     }
 
@@ -550,6 +554,21 @@ pub struct TunedLensLayer {
     pub train_mse_tuned: f32,
     /// Number of mid-generation residual pairs used to fit this layer.
     pub n_samples: usize,
+    /// Held-out validation MSE before translation (when a validation split was available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub val_mse_raw: Option<f32>,
+    /// Held-out validation MSE after translation (when a validation split was available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub val_mse_tuned: Option<f32>,
+    /// Ridge regularization `lambda` selected on the held-out validation split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_ridge_lambda: Option<f32>,
+    /// `true` if held-out `val_mse_tuned >= val_mse_raw` (translator did not generalize).
+    #[serde(default)]
+    pub overfit_warning: bool,
+    /// Diagnostic warnings emitted during fitting (e.g., rank clamping, Cholesky fallback, overfit).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl TunedLensLayer {
@@ -567,10 +586,15 @@ impl TunedLensLayer {
             train_mse_raw: 0.0,
             train_mse_tuned: 0.0,
             n_samples: 0,
+            val_mse_raw: None,
+            val_mse_tuned: None,
+            selected_ridge_lambda: None,
+            overfit_warning: false,
+            warnings: Vec::new(),
         }
     }
 
-    /// Validate internal buffer shapes.
+    /// Validate internal buffer shapes and finiteness.
     pub fn validate(&self) -> Result<(), TraceError> {
         if self.dim == 0 {
             return invalid(format!("tuned_lens layer {}: dim must be > 0", self.site));
@@ -581,6 +605,13 @@ impl TunedLensLayer {
         let expected_lr = self.dim.saturating_mul(self.rank);
         if self.u.len() != expected_lr || self.v.len() != expected_lr {
             return invalid(format!("tuned_lens layer {}: low-rank factor length mismatch (expected {})", self.site, expected_lr));
+        }
+        if self.diag_scale.iter().any(|x| !x.is_finite())
+            || self.bias.iter().any(|x| !x.is_finite())
+            || self.u.iter().any(|x| !x.is_finite())
+            || self.v.iter().any(|x| !x.is_finite())
+        {
+            return invalid(format!("tuned_lens layer {}: parameters contain non-finite values", self.site));
         }
         Ok(())
     }
@@ -628,6 +659,21 @@ pub struct TunedLensModel {
     pub quant: QuantPlan,
     pub filter_report: MidGenFilterReport,
     pub layers: Vec<TunedLensLayer>,
+    /// Mean held-out raw MSE across non-final layers (when validation split was available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub val_mse_raw: Option<f32>,
+    /// Mean held-out tuned MSE across non-final layers (when validation split was available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub val_mse_tuned: Option<f32>,
+    /// `true` if held-out `val_mse_tuned >= val_mse_raw` overall or on any non-final layer.
+    #[serde(default)]
+    pub overfit_warning: bool,
+    /// SHA-256 hex digests of every training sequence seen during `fit_tuned_lens` (for overlap detection).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub train_sequence_hashes: Vec<String>,
+    /// Model-level scientific honesty warnings emitted during fitting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl TunedLensModel {
@@ -678,11 +724,50 @@ impl TunedLensModel {
     }
 }
 
+/// Deterministic SHA-256 hex digest of a token sequence (used to detect train/eval overlap).
+fn hash_token_sequence(tokens: &[u32]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update((tokens.len() as u64).to_le_bytes());
+    for &t in tokens {
+        hasher.update(t.to_le_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Computes a safe regularized rank given `n_samples` to prevent small-sample memorization.
+///
+/// Requires `n_samples >= (rank.max(1) * 2).max(16)` for non-zero low-rank bottlenecks;
+/// when fewer samples are available, clamps `rank` down (`0` for `n_samples < 16`, or
+/// `n_samples / 2` otherwise) and emits an explicit warning.
+fn safe_effective_rank(site: &str, requested_rank: usize, n_samples: usize, dim: usize) -> (usize, Option<String>) {
+    let capped_req = requested_rank.min(dim);
+    if capped_req == 0 {
+        return (0, None);
+    }
+    let min_needed = (capped_req.max(1) * 2).max(16);
+    if n_samples >= min_needed {
+        return (capped_req, None);
+    }
+    let safe_rank = if n_samples < 16 { 0 } else { (n_samples / 2).min(capped_req) };
+    let warning = format!(
+        "tuned_lens fit {site}: clamped rank {requested_rank} -> {safe_rank} because n_samples={n_samples} < {min_needed} \
+         (minimum (rank*2).max(16) required to avoid overfitting)."
+    );
+    (safe_rank, Some(warning))
+}
+
 /// Fit one residual-preserving diagonal + low-rank affine translator `h' = h + diag(s) h + U(V^T h) + b`
 /// mapping `inputs[i] -> targets[i]` by ridge-regularized subspace least squares.
 ///
-/// When `rank >= min(n_samples, dim)`, this recovers the exact full-rank ridge regression
-/// solution in the input subspace. For large `dim` and small `rank`, runtime is `O(N * dim * rank)`.
+/// Automatically clamps `rank` when `n_samples < (rank.max(1) * 2).max(16)` to prevent
+/// small-sample memorization, validates inputs for NaN/Inf, uses a zero-matmul fast path when
+/// `target_rank == dim`, and cleanly falls back to `rank = 0` with a warning if Cholesky fails.
 pub fn fit_layer_translator(
     site: impl Into<String>,
     layer_index: Option<usize>,
@@ -707,6 +792,18 @@ pub fn fit_layer_translator(
         if x.len() != dim || y.len() != dim {
             return invalid(format!("tuned_lens fit {site}: sample {i} dimension mismatch"));
         }
+        if x.iter().any(|v| !v.is_finite()) {
+            return invalid(format!("tuned_lens fit {site}: input sample {i} contains non-finite value (NaN/Inf)"));
+        }
+        if y.iter().any(|v| !v.is_finite()) {
+            return invalid(format!("tuned_lens fit {site}: target sample {i} contains non-finite value (NaN/Inf)"));
+        }
+    }
+
+    let mut warnings = Vec::new();
+    let (safe_rank, rank_warn) = safe_effective_rank(&site, rank, n, dim);
+    if let Some(w) = rank_warn {
+        warnings.push(w);
     }
 
     let nf = n as f64;
@@ -766,42 +863,40 @@ pub fn fit_layer_translator(
 
     // 3. Low-rank subspace ridge term: find orthonormal input subspace V [dim, eff_rank]
     //    and solve exact ridge normal equations (Z^T Z + N*lambda*I) U^T = Z^T R where Z = Hc V.
-    let target_rank = rank.min(dim).min(n);
-    let (v_cols, eff_rank) = if target_rank == 0 {
-        (Vec::new(), 0)
-    } else if target_rank == dim {
-        // Exact full basis: V = I_dim (orthonormal, zero iteration overhead).
-        let mut cols = Vec::with_capacity(dim);
-        for c in 0..dim {
-            let mut col = vec![0.0f64; dim];
-            col[c] = 1.0;
-            cols.push(col);
-        }
-        (cols, dim)
+    let target_rank = safe_rank.min(dim).min(n);
+    let full_identity_fast_path = target_rank > 0 && target_rank == dim;
+    let v_cols: Vec<Vec<f64>> = if target_rank == 0 || full_identity_fast_path {
+        Vec::new()
     } else {
-        let cols = compute_input_subspace(&hc, n, dim, target_rank);
-        let k = cols.len();
-        (cols, k)
+        compute_input_subspace(&hc, n, dim, target_rank)
     };
+    let mut eff_rank = if full_identity_fast_path { dim } else { v_cols.len() };
 
-    let mut u_flat = vec![0.0f32; dim * eff_rank];
-    let mut v_flat = vec![0.0f32; dim * eff_rank];
-    let mut u_f64 = vec![0.0f64; dim * eff_rank];
+    let mut u_flat = Vec::new();
+    let mut v_flat = Vec::new();
+    let mut u_f64 = Vec::new();
 
     if eff_rank > 0 {
-        // Z = Hc * V  [n, eff_rank]
-        let mut z = vec![0.0f64; n * eff_rank];
-        for i in 0..n {
-            let h_row = &hc[i * dim..(i + 1) * dim];
-            for r in 0..eff_rank {
-                let mut acc = 0.0f64;
-                let v_col = &v_cols[r];
-                for j in 0..dim {
-                    acc += h_row[j] * v_col[j];
+        // Fast path: when target_rank == dim, V = I_dim so Z = Hc directly (zero O(n * dim^2) matmul).
+        let z_owned: Vec<f64>;
+        let z_slice: &[f64] = if full_identity_fast_path {
+            &hc
+        } else {
+            let mut z = vec![0.0f64; n * eff_rank];
+            for i in 0..n {
+                let h_row = &hc[i * dim..(i + 1) * dim];
+                for r in 0..eff_rank {
+                    let mut acc = 0.0f64;
+                    let v_col = &v_cols[r];
+                    for j in 0..dim {
+                        acc += h_row[j] * v_col[j];
+                    }
+                    z[i * eff_rank + r] = acc;
                 }
-                z[i * eff_rank + r] = acc;
             }
-        }
+            z_owned = z;
+            &z_owned
+        };
 
         // G = Z^T Z + N * lambda * I  [eff_rank, eff_rank]
         let mut gram = vec![0.0f64; eff_rank * eff_rank];
@@ -809,7 +904,7 @@ pub fn fit_layer_translator(
             for r2 in r1..eff_rank {
                 let mut acc = 0.0f64;
                 for i in 0..n {
-                    acc += z[i * eff_rank + r1] * z[i * eff_rank + r2];
+                    acc += z_slice[i * eff_rank + r1] * z_slice[i * eff_rank + r2];
                 }
                 gram[r1 * eff_rank + r2] = acc;
                 gram[r2 * eff_rank + r1] = acc;
@@ -819,12 +914,16 @@ pub fn fit_layer_translator(
 
         // Factorize G = L L^T once, then solve for all dim output coordinates.
         if let Some(chol) = cholesky_lower(&gram, eff_rank) {
+            u_flat = vec![0.0f32; dim * eff_rank];
+            v_flat = vec![0.0f32; dim * eff_rank];
+            u_f64 = vec![0.0f64; dim * eff_rank];
+
             let mut rhs = vec![0.0f64; eff_rank];
             for j in 0..dim {
                 for r in 0..eff_rank {
                     let mut acc = 0.0f64;
                     for i in 0..n {
-                        acc += z[i * eff_rank + r] * residual[i * dim + j];
+                        acc += z_slice[i * eff_rank + r] * residual[i * dim + j];
                     }
                     rhs[r] = acc;
                 }
@@ -834,23 +933,46 @@ pub fn fit_layer_translator(
                     u_flat[j * eff_rank + r] = sol[r] as f32;
                 }
             }
-            for r in 0..eff_rank {
+            if full_identity_fast_path {
                 for j in 0..dim {
-                    v_flat[j * eff_rank + r] = v_cols[r][j] as f32;
+                    v_flat[j * eff_rank + j] = 1.0;
+                }
+            } else {
+                for r in 0..eff_rank {
+                    for j in 0..dim {
+                        v_flat[j * eff_rank + r] = v_cols[r][j] as f32;
+                    }
                 }
             }
+        } else {
+            // Cholesky failed: explicitly clear low-rank factors and set rank = 0 with a warning.
+            eff_rank = 0;
+            u_flat.clear();
+            v_flat.clear();
+            u_f64.clear();
+            warnings.push(format!(
+                "tuned_lens fit {site}: Cholesky factorization of regularized Gram matrix failed; \
+                 fell back to diagonal+bias translator (rank = 0)."
+            ));
         }
     }
 
     // 4. Exact bias: b = d_mean - diag(s) * h_mean - U (V^T h_mean).
-    let mut vh_mean = vec![0.0f64; eff_rank];
-    for r in 0..eff_rank {
-        let mut acc = 0.0f64;
-        for j in 0..dim {
-            acc += v_cols[r][j] * h_mean[j];
-        }
-        vh_mean[r] = acc;
-    }
+    let vh_mean: Vec<f64> = if eff_rank == 0 {
+        Vec::new()
+    } else if full_identity_fast_path {
+        h_mean.clone()
+    } else {
+        (0..eff_rank)
+            .map(|r| {
+                let mut acc = 0.0f64;
+                for j in 0..dim {
+                    acc += v_cols[r][j] * h_mean[j];
+                }
+                acc
+            })
+            .collect()
+    };
 
     let mut bias = vec![0.0f32; dim];
     for j in 0..dim {
@@ -873,23 +995,52 @@ pub fn fit_layer_translator(
         train_mse_raw,
         train_mse_tuned: 0.0,
         n_samples: n,
+        val_mse_raw: None,
+        val_mse_tuned: None,
+        selected_ridge_lambda: Some(ridge_lambda),
+        overfit_warning: false,
+        warnings,
     };
 
     // 5. Measure post-translation training MSE in f32 (exact runtime precision).
-    let mut tuned_sq_err = 0.0f64;
+    layer.train_mse_tuned = eval_translator_mse(&layer, inputs, targets)?;
+    Ok(layer)
+}
+
+fn eval_raw_mse(inputs: &[Vec<f32>], targets: &[Vec<f32>]) -> f32 {
+    if inputs.is_empty() || inputs[0].is_empty() {
+        return 0.0;
+    }
+    let dim = inputs[0].len();
+    let mut sq = 0.0f64;
+    for (x, y) in inputs.iter().zip(targets) {
+        for j in 0..dim {
+            let d = y[j] as f64 - x[j] as f64;
+            sq += d * d;
+        }
+    }
+    (sq / (inputs.len() as f64 * dim as f64)) as f32
+}
+
+fn eval_translator_mse(layer: &TunedLensLayer, inputs: &[Vec<f32>], targets: &[Vec<f32>]) -> Result<f32, TraceError> {
+    if inputs.is_empty() || inputs[0].is_empty() {
+        return Ok(0.0);
+    }
+    let dim = inputs[0].len();
+    let mut sq = 0.0f64;
     for (x, y) in inputs.iter().zip(targets) {
         let pred = layer.translate(x)?;
         for j in 0..dim {
             let err = pred[j] as f64 - y[j] as f64;
-            tuned_sq_err += err * err;
+            sq += err * err;
         }
     }
-    layer.train_mse_tuned = (tuned_sq_err / (nf * dim as f64)) as f32;
-    Ok(layer)
+    Ok((sq / (inputs.len() as f64 * dim as f64)) as f32)
 }
 
 /// Deterministic subspace power iteration with modified Gram-Schmidt orthonormalization
 /// to extract up to `rank` dominant right singular directions of `hc` (`[n, dim]`).
+/// Runs up to 16 iterations and stops early once the Grassmannian subspace residual `< 1e-5`.
 fn compute_input_subspace(hc: &[f64], n: usize, dim: usize, rank: usize) -> Vec<Vec<f64>> {
     let mut rng_state: u64 = 0x9E37_79B9_7F4A_7C15 ^ ((n as u64) << 32) ^ (dim as u64);
     let mut basis: Vec<Vec<f64>> = Vec::with_capacity(rank);
@@ -907,9 +1058,14 @@ fn compute_input_subspace(hc: &[f64], n: usize, dim: usize, rank: usize) -> Vec<
     }
 
     orthonormalize_columns(&mut basis);
-    let power_iters = 3;
+    const MAX_POWER_ITERS: usize = 16;
+    const SUBSPACE_RESIDUAL_TOL: f64 = 1e-5;
     let mut tmp = vec![0.0f64; n];
-    for _ in 0..power_iters {
+    for _ in 0..MAX_POWER_ITERS {
+        if basis.is_empty() {
+            break;
+        }
+        let prev_basis = basis.clone();
         for col in &mut basis {
             // tmp = Hc * col
             for i in 0..n {
@@ -935,6 +1091,20 @@ fn compute_input_subspace(hc: &[f64], n: usize, dim: usize, rank: usize) -> Vec<
         orthonormalize_columns(&mut basis);
         if basis.is_empty() {
             break;
+        }
+        if basis.len() == prev_basis.len() {
+            let k = basis.len();
+            let mut frob_sq = 0.0f64;
+            for p_col in &prev_basis {
+                for c_col in &basis {
+                    let dot: f64 = p_col.iter().zip(c_col).map(|(a, b)| a * b).sum();
+                    frob_sq += dot * dot;
+                }
+            }
+            let residual = ((k as f64) - frob_sq).max(0.0).sqrt();
+            if residual < SUBSPACE_RESIDUAL_TOL {
+                break;
+            }
         }
     }
     basis
@@ -1006,7 +1176,103 @@ fn cholesky_solve(l: &[f64], k: usize, b: &[f64]) -> Vec<f64> {
     x
 }
 
+/// Deterministic SplitMix64 helper for reproducible validation splits and random-direction baselines.
+struct DeterministicRng {
+    state: u64,
+}
+
+impl DeterministicRng {
+    const fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn next_open01(&mut self) -> f64 {
+        let bits = (self.next_u64() >> 11) as f64;
+        (bits + 0.5) / ((1u64 << 53) as f64)
+    }
+
+    fn next_normal(&mut self) -> f64 {
+        let u1 = self.next_open01();
+        let u2 = self.next_open01();
+        (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+    }
+
+    fn shuffle<T>(&mut self, slice: &mut [T]) {
+        for i in (1..slice.len()).rev() {
+            let j = (self.next_u64() as usize) % (i + 1);
+            slice.swap(i, j);
+        }
+    }
+}
+
+/// Build deduplicated ascending ridge grid including `[1e-2, 1e-1, 1.0, 10.0]` and `base_lambda`.
+fn ridge_candidate_grid(base_lambda: f32) -> Vec<f32> {
+    let mut grid = vec![1e-2f32, 1e-1, 1.0, 10.0];
+    if base_lambda.is_finite() && base_lambda >= 0.0 && !grid.iter().any(|&v| (v - base_lambda).abs() <= 1e-9) {
+        grid.push(base_lambda);
+    }
+    grid.sort_by(f32::total_cmp);
+    grid
+}
+
+/// Fit one layer translator with held-out validation ridge selection and overfit detection.
+fn fit_layer_with_validation(
+    site: String,
+    layer_index: Option<usize>,
+    train_x: &[Vec<f32>],
+    train_y: &[Vec<f32>],
+    val_x: &[Vec<f32>],
+    val_y: &[Vec<f32>],
+    rank: usize,
+    base_lambda: f32,
+) -> Result<TunedLensLayer, TraceError> {
+    let val_mse_raw = eval_raw_mse(val_x, val_y);
+    let grid = ridge_candidate_grid(base_lambda);
+
+    let mut best_layer: Option<TunedLensLayer> = None;
+    let mut best_val_mse = f32::INFINITY;
+    let mut best_lambda = base_lambda;
+
+    for &cand_lambda in &grid {
+        let candidate = fit_layer_translator(site.clone(), layer_index, train_x, train_y, rank, cand_lambda)?;
+        let val_mse = eval_translator_mse(&candidate, val_x, val_y)?;
+        let better = val_mse + 1e-7 < best_val_mse
+            || ((val_mse - best_val_mse).abs() <= 1e-7 && cand_lambda > best_lambda);
+        if better || best_layer.is_none() {
+            best_val_mse = val_mse;
+            best_lambda = cand_lambda;
+            best_layer = Some(candidate);
+        }
+    }
+
+    let mut chosen = best_layer.expect("ridge grid is non-empty");
+    chosen.val_mse_raw = Some(val_mse_raw);
+    chosen.val_mse_tuned = Some(best_val_mse);
+    chosen.selected_ridge_lambda = Some(best_lambda);
+    chosen.overfit_warning = best_val_mse >= val_mse_raw;
+    if chosen.overfit_warning {
+        chosen.warnings.push(format!(
+            "tuned_lens fit {}: overfit warning — held-out val_mse_tuned ({:.5}) >= val_mse_raw ({:.5}) even at best ridge_lambda={:.3e}.",
+            chosen.site, best_val_mse, val_mse_raw, best_lambda
+        ));
+    }
+    Ok(chosen)
+}
+
 /// Fit per-layer Tuned Lens affine translators across mid-generation tokens from `sequences`.
+///
+/// Holds out a deterministic 20% sequence validation split (when `>= 2` active sequences exist)
+/// to select `ridge_lambda` over `[1e-2, 1e-1, 1.0, 10.0]` and detect overfitting, enforces
+/// minimum sample count relative to `rank`, and records training sequence hashes to flag
+/// train/eval overlap during [`run_tuned_lens`].
 pub fn fit_tuned_lens(
     model: &Arc<Model>,
     sequences: &[Vec<u32>],
@@ -1016,6 +1282,9 @@ pub fn fit_tuned_lens(
 ) -> Result<TunedLensModel, TraceError> {
     if sequences.is_empty() {
         return invalid("tuned_lens.fit: no training sequences provided");
+    }
+    if !cfg.ridge_lambda.is_finite() || cfg.ridge_lambda < 0.0 {
+        return invalid("tuned_lens.fit: ridge_lambda must be finite and >= 0");
     }
     check_top_k(model, cfg.common.top_k)?;
     for seq in sequences {
@@ -1027,6 +1296,37 @@ pub fn fit_tuned_lens(
         return invalid("tuned_lens.fit: no positions remained after MidGenFilter");
     }
 
+    // Record deterministic SHA-256 hashes of every sequence seen during fit_tuned_lens.
+    let mut seen_hashes = BTreeSet::new();
+    let mut train_sequence_hashes = Vec::with_capacity(sequences.len());
+    for seq in sequences {
+        let h = hash_token_sequence(seq);
+        if seen_hashes.insert(h.clone()) {
+            train_sequence_hashes.push(h);
+        }
+    }
+
+    // Determine sequence-level deterministic validation split (20% holdout when >= 2 active seqs).
+    let active_seq_indices: Vec<usize> = filter_report
+        .kept_positions
+        .iter()
+        .enumerate()
+        .filter(|(_, kept)| !kept.is_empty())
+        .map(|(idx, _)| idx)
+        .collect();
+    let mut val_seq_set = BTreeSet::new();
+    if active_seq_indices.len() >= 2 {
+        let mut perm = active_seq_indices.clone();
+        let mut split_rng = DeterministicRng::new(0x7AC4_1B4A_704E_0001 ^ (active_seq_indices.len() as u64));
+        split_rng.shuffle(&mut perm);
+        let n_val = ((active_seq_indices.len() as f64) * 0.20)
+            .round()
+            .clamp(1.0, (active_seq_indices.len() - 1) as f64) as usize;
+        for &idx in perm.iter().take(n_val) {
+            val_seq_set.insert(idx);
+        }
+    }
+
     let sites = lens_sites(model, cfg.include_mid);
     let last_site = Site::ResidPost(model.cfg.n_layers - 1);
     let plan = cfg.common.quant;
@@ -1035,10 +1335,12 @@ pub fn fit_tuned_lens(
     let total = total_tokens + sites.len();
     let mut done = 0usize;
 
-    let mut inputs_by_site: Vec<Vec<Vec<f32>>> = vec![Vec::with_capacity(filter_report.kept_count); sites.len()];
-    let mut targets_final: Vec<Vec<f32>> = Vec::with_capacity(filter_report.kept_count);
+    let mut train_inputs_by_site: Vec<Vec<Vec<f32>>> = vec![Vec::new(); sites.len()];
+    let mut train_targets_final: Vec<Vec<f32>> = Vec::new();
+    let mut val_inputs_by_site: Vec<Vec<Vec<f32>>> = vec![Vec::new(); sites.len()];
+    let mut val_targets_final: Vec<Vec<f32>> = Vec::new();
 
-    for (seq, kept) in sequences.iter().zip(&filter_report.kept_positions) {
+    for (seq_idx, (seq, kept)) in sequences.iter().zip(&filter_report.kept_positions).enumerate() {
         if kept.is_empty() {
             continue;
         }
@@ -1048,17 +1350,40 @@ pub fn fit_tuned_lens(
         })?;
         done += seq.len();
 
+        let is_val = val_seq_set.contains(&seq_idx);
         for &p in kept {
             let trace = &traces[p];
             let y = need(trace, last_site)?.to_vec();
-            targets_final.push(y);
-            for (si, &site) in sites.iter().enumerate() {
-                inputs_by_site[si].push(need(trace, site)?.to_vec());
+            if is_val {
+                val_targets_final.push(y);
+                for (si, &site) in sites.iter().enumerate() {
+                    val_inputs_by_site[si].push(need(trace, site)?.to_vec());
+                }
+            } else {
+                train_targets_final.push(y);
+                for (si, &site) in sites.iter().enumerate() {
+                    train_inputs_by_site[si].push(need(trace, site)?.to_vec());
+                }
             }
         }
     }
 
+    let has_val = !val_targets_final.is_empty();
+    let mut model_warnings = Vec::new();
+    if !has_val {
+        model_warnings.push(
+            "Only 1 active training sequence provided: cannot hold out a sequence-level validation split to check generalization."
+                .to_string(),
+        );
+    }
+
     let mut layers = Vec::with_capacity(sites.len());
+    let mut val_raw_sum = 0.0f64;
+    let mut val_tuned_sum = 0.0f64;
+    let mut val_layer_count = 0usize;
+    let mut any_layer_overfit = false;
+    let mut effective_max_rank = 0usize;
+
     for (si, &site) in sites.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(TraceError::Cancelled);
@@ -1067,14 +1392,76 @@ pub fn fit_tuned_lens(
         let lidx = parse_layer_index(&sname);
         let layer = if site == last_site {
             let mut id = TunedLensLayer::identity(sname.clone(), lidx, model.cfg.dim, 0);
-            id.n_samples = targets_final.len();
+            id.n_samples = train_targets_final.len();
+            if has_val {
+                id.val_mse_raw = Some(0.0);
+                id.val_mse_tuned = Some(0.0);
+            }
             id
+        } else if has_val {
+            let l = fit_layer_with_validation(
+                sname.clone(),
+                lidx,
+                &train_inputs_by_site[si],
+                &train_targets_final,
+                &val_inputs_by_site[si],
+                &val_targets_final,
+                cfg.rank,
+                cfg.ridge_lambda,
+            )?;
+            if let (Some(vr), Some(vt)) = (l.val_mse_raw, l.val_mse_tuned) {
+                val_raw_sum += vr as f64;
+                val_tuned_sum += vt as f64;
+                val_layer_count += 1;
+            }
+            if l.overfit_warning {
+                any_layer_overfit = true;
+            }
+            effective_max_rank = effective_max_rank.max(l.rank);
+            l
         } else {
-            fit_layer_translator(sname.clone(), lidx, &inputs_by_site[si], &targets_final, cfg.rank, cfg.ridge_lambda)?
+            let l = fit_layer_translator(
+                sname.clone(),
+                lidx,
+                &train_inputs_by_site[si],
+                &train_targets_final,
+                cfg.rank,
+                cfg.ridge_lambda,
+            )?;
+            effective_max_rank = effective_max_rank.max(l.rank);
+            l
         };
+        for w in &layer.warnings {
+            if !model_warnings.contains(w) {
+                model_warnings.push(w.clone());
+            }
+        }
         layers.push(layer);
         done += 1;
         progress(Progress { done, total, label: format!("fit:{sname}") });
+    }
+
+    let (val_mse_raw, val_mse_tuned) = if val_layer_count > 0 {
+        (
+            Some((val_raw_sum / val_layer_count as f64) as f32),
+            Some((val_tuned_sum / val_layer_count as f64) as f32),
+        )
+    } else {
+        (None, None)
+    };
+    let overfit_warning = match (val_mse_raw, val_mse_tuned) {
+        (Some(vr), Some(vt)) => vt >= vr || any_layer_overfit,
+        _ => any_layer_overfit,
+    };
+    if overfit_warning {
+        let summary_warn = format!(
+            "TunedLensModel overfit warning: held-out validation MSE did not improve over raw residuals \
+             (val_mse_raw={:?}, val_mse_tuned={:?}). Gather more diverse training sequences or lower rank.",
+            val_mse_raw, val_mse_tuned
+        );
+        if !model_warnings.contains(&summary_warn) {
+            model_warnings.push(summary_warn);
+        }
     }
 
     Ok(TunedLensModel {
@@ -1082,11 +1469,16 @@ pub fn fit_tuned_lens(
         model_id: model.id.clone(),
         dim: model.cfg.dim,
         n_layers: model.cfg.n_layers,
-        rank: cfg.rank.min(model.cfg.dim),
+        rank: effective_max_rank.min(cfg.rank.min(model.cfg.dim)),
         ridge_lambda: cfg.ridge_lambda,
         quant: plan,
         filter_report,
         layers,
+        val_mse_raw,
+        val_mse_tuned,
+        overfit_warning,
+        train_sequence_hashes,
+        warnings: model_warnings,
     })
 }
 
@@ -1137,6 +1529,12 @@ pub struct TunedLensReport {
     pub layer_summary: Vec<TunedLensLayerSummary>,
     pub raw_diagnostic: BasisRotationDiagnostic,
     pub tuned_diagnostic: BasisRotationDiagnostic,
+    /// `true` iff `spec.tokens` matched a sequence hash stored in `tuned_lens.train_sequence_hashes`.
+    #[serde(default)]
+    pub train_eval_overlap: bool,
+    /// Explicit evaluation warnings (e.g., train/eval overlap or translator overfit warning).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 fn top_k_tokens(lp: &[f64], k: usize) -> Vec<TopToken> {
@@ -1334,6 +1732,24 @@ pub fn run_tuned_lens(
         });
     }
 
+    let eval_hash = hash_token_sequence(&spec.tokens);
+    let train_eval_overlap = tuned_lens.train_sequence_hashes.iter().any(|h| h == &eval_hash);
+    let mut warnings = Vec::new();
+    if train_eval_overlap {
+        warnings.push(
+            "Train/eval overlap detected: evaluation token sequence matches a sequence in \
+             tuned_lens.train_sequence_hashes; tuned-lens KL gains may reflect memorization rather than generalization."
+                .to_string(),
+        );
+    }
+    if tuned_lens.overfit_warning {
+        warnings.push(
+            "Translator was flagged with overfit_warning during validation (val_mse_tuned >= val_mse_raw); \
+             treat tuned-lens outputs with caution."
+                .to_string(),
+        );
+    }
+
     Ok(TunedLensReport {
         header: Header::new(REPORT_SCHEMA, model, plan, spec.common.top_k, &sites),
         tokens: spec.tokens.iter().map(|&id| TokenId { id }).collect(),
@@ -1344,6 +1760,8 @@ pub fn run_tuned_lens(
         layer_summary,
         raw_diagnostic: finalize_basis_diagnostic(raw_metrics, &thresholds),
         tuned_diagnostic: finalize_basis_diagnostic(tuned_metrics, &thresholds),
+        train_eval_overlap,
+        warnings,
     })
 }
 
@@ -1562,6 +1980,12 @@ pub struct DepthProjectionReport {
     pub top_suppressed: Vec<ConceptTrajectory>,
     /// Mean adjacent-depth cosine drift across all consecutive depth pairs.
     pub mean_adjacent_cosine_drift: f32,
+    /// Mean `suppression_gap` of deterministic random unit directions on the same residual trajectory.
+    #[serde(default)]
+    pub null_mean_gap: f32,
+    /// 95th percentile `suppression_gap` of deterministic random unit directions on the same trajectory.
+    #[serde(default)]
+    pub null_suppression_gap_p95: f32,
 }
 
 /// Intermediate pure-math result of projecting pre-captured residual trajectories.
@@ -1571,6 +1995,90 @@ pub struct TrajectoryProjection {
     pub trajectories: Vec<ConceptTrajectory>,
     pub top_suppressed: Vec<ConceptTrajectory>,
     pub mean_adjacent_cosine_drift: f32,
+    pub null_mean_gap: f32,
+    pub null_suppression_gap_p95: f32,
+}
+
+fn compute_null_suppression_gap_baseline(
+    residuals: &[Vec<Vec<f32>>],
+    dim: usize,
+    cosine_normalize: bool,
+) -> (f32, f32) {
+    let n_depths = residuals.len();
+    if n_depths == 0 || dim == 0 {
+        return (0.0, 0.0);
+    }
+    let n_pos = residuals[0].len();
+    if n_pos == 0 {
+        return (0.0, 0.0);
+    }
+
+    // By linearity of inner products, projecting each random unit vector `u` onto the
+    // position-mean (normalized or raw) residual vector per depth is exact and O(n_depths * dim).
+    let mut mean_vecs: Vec<Vec<f64>> = Vec::with_capacity(n_depths);
+    for pos_vecs in residuals {
+        let mut acc = vec![0.0f64; dim];
+        for vec in pos_vecs {
+            let scale = if cosine_normalize {
+                let norm = l2_norm_f64(vec);
+                if norm > 1e-12 { 1.0 / norm } else { 0.0 }
+            } else {
+                1.0
+            };
+            for (dst, &x) in acc.iter_mut().zip(vec.iter()) {
+                *dst += (x as f64) * scale;
+            }
+        }
+        let inv_pos = 1.0 / (n_pos as f64);
+        for v in &mut acc {
+            *v *= inv_pos;
+        }
+        mean_vecs.push(acc);
+    }
+
+    const N_NULL_DIRS: usize = 128;
+    let mut rng = DeterministicRng::new(0x7AC4_1B4A_D397_0001 ^ ((dim as u64) << 16) ^ (n_depths as u64));
+    let surface_idx = n_depths - 1;
+    let search_end = if n_depths > 1 { surface_idx } else { 1 };
+    let mut null_gaps = Vec::with_capacity(N_NULL_DIRS);
+    let mut dir = vec![0.0f64; dim];
+
+    for _ in 0..N_NULL_DIRS {
+        let mut sq = 0.0f64;
+        for v in &mut dir {
+            let g = rng.next_normal();
+            *v = g;
+            sq += g * g;
+        }
+        let norm = sq.sqrt();
+        if norm <= 1e-12 {
+            null_gaps.push(0.0);
+            continue;
+        }
+        let inv_n = 1.0 / norm;
+        for v in &mut dir {
+            *v *= inv_n;
+        }
+
+        let surface_score: f64 = mean_vecs[surface_idx].iter().zip(&dir).map(|(a, b)| a * b).sum();
+        let mut peak = mean_vecs[0].iter().zip(&dir).map(|(a, b)| a * b).sum::<f64>();
+        for di in 1..search_end {
+            let s: f64 = mean_vecs[di].iter().zip(&dir).map(|(a, b)| a * b).sum();
+            if s > peak {
+                peak = s;
+            }
+        }
+        null_gaps.push(peak - surface_score);
+    }
+
+    let mean_gap = (null_gaps.iter().sum::<f64>() / (null_gaps.len() as f64)) as f32;
+    null_gaps.sort_by(f64::total_cmp);
+    let pos = 0.95 * ((null_gaps.len() - 1) as f64);
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    let frac = pos - (lo as f64);
+    let p95 = (null_gaps[lo] * (1.0 - frac) + null_gaps[hi] * frac) as f32;
+    (mean_gap, p95)
 }
 
 /// Project pre-captured residual vectors (`residuals[depth][position][dim]`) onto `basis`
@@ -1597,6 +2105,9 @@ pub fn project_residual_trajectory(
         for (pi, vec) in pos_vecs.iter().enumerate() {
             if vec.len() != basis.dim {
                 return invalid(format!("depth_projection: depth {di} pos {pi} len {} != basis dim {}", vec.len(), basis.dim));
+            }
+            if vec.iter().any(|x| !x.is_finite()) {
+                return invalid(format!("depth_projection: depth {di} pos {pi} contains non-finite values"));
             }
         }
     }
@@ -1699,8 +2210,17 @@ pub fn project_residual_trajectory(
     top_suppressed.sort_by(|a, b| b.suppression_gap.total_cmp(&a.suppression_gap).then(a.concept_index.cmp(&b.concept_index)));
 
     let mean_adjacent_cosine_drift = if drift_count > 0 { (drift_sum / drift_count as f64) as f32 } else { 0.0 };
+    let (null_mean_gap, null_suppression_gap_p95) =
+        compute_null_suppression_gap_baseline(residuals, basis.dim, cosine_normalize);
 
-    Ok(TrajectoryProjection { depths, trajectories, top_suppressed, mean_adjacent_cosine_drift })
+    Ok(TrajectoryProjection {
+        depths,
+        trajectories,
+        top_suppressed,
+        mean_adjacent_cosine_drift,
+        null_mean_gap,
+        null_suppression_gap_p95,
+    })
 }
 
 /// Capture residual streams across the requested depths and project onto `basis`
@@ -1741,7 +2261,12 @@ pub fn run_depth_projection(
                     return invalid(format!("depth_projection: layer {l} is outside 0..{}", model.cfg.n_layers));
                 }
             }
-            ls.clone()
+            // Sort and dedupe in ascending depth order so unsorted requests like `[7, 3, 0]`
+            // never treat layer 0 as the final surface depth.
+            let mut sorted = ls.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            sorted
         }
         None => (0..model.cfg.n_layers).collect(),
     };
@@ -1789,6 +2314,8 @@ pub fn run_depth_projection(
         trajectories: proj.trajectories,
         top_suppressed: proj.top_suppressed,
         mean_adjacent_cosine_drift: proj.mean_adjacent_cosine_drift,
+        null_mean_gap: proj.null_mean_gap,
+        null_suppression_gap_p95: proj.null_suppression_gap_p95,
     })
 }
 
@@ -1853,24 +2380,27 @@ mod tests {
     fn diagnose_raw_lens_flags_rotated_noise_vs_emergent_and_surface() {
         // Final top token is 42.
         // Layers 0, 1: high KL (>= 5.5) and final token 42 absent from top-5 -> BasisRotatedNoise.
-        // Layer 2: moderate KL (3.1), token 42 appears in top-5 -> EmergentPrecursor.
-        // Layer 3: low KL (0.3), token 42 is top-1 -> AlignedSurface.
+        // Layer 2: moderate KL (3.1), token 42 appears in top-5 -> EmergentPrecursor (NOT reliable!).
+        // Layer 3: low KL (0.8), token 42 is top-1 -> AlignedSurface (earliest reliable intermediate layer!).
+        // Layer 4: final surface depth (KL = 0.0, trivially compared to itself -> excluded from scan).
         let report = synthetic_lens_report(&[
             (9.4, 42, vec![1, 2, 3, 4, 5]),
             (6.2, 42, vec![6, 7, 8, 9, 10]),
             (3.1, 42, vec![11, 42, 12, 13, 14]),
-            (0.3, 42, vec![42, 11, 12, 13, 14]),
+            (0.8, 42, vec![42, 11, 12, 13, 14]),
+            (0.0, 42, vec![42, 11, 12, 13, 14]),
         ]);
 
         let diag = diagnose_raw_lens(&report);
-        assert_eq!(diag.layers.len(), 4);
+        assert_eq!(diag.layers.len(), 5);
         assert_eq!(diag.layers[0].state, LayerBasisState::BasisRotatedNoise);
         assert_eq!(diag.layers[1].state, LayerBasisState::BasisRotatedNoise);
         assert_eq!(diag.layers[2].state, LayerBasisState::EmergentPrecursor);
         assert_eq!(diag.layers[3].state, LayerBasisState::AlignedSurface);
-        assert_eq!(diag.first_reliable_layer, Some(2));
+        assert_eq!(diag.layers[4].state, LayerBasisState::AlignedSurface);
+        assert_eq!(diag.first_reliable_layer, Some(3));
         assert_eq!(diag.first_aligned_layer, Some(3));
-        assert!((diag.rotated_noise_fraction - 0.5).abs() < 1e-6);
+        assert!((diag.rotated_noise_fraction - 0.4).abs() < 1e-6);
         assert!(!diag.warnings.is_empty());
         assert!(diag.warnings.iter().any(|w| w.contains("Basis-rotated noise")), "expected rotation warning, got {:?}", diag.warnings);
     }
@@ -1881,7 +2411,38 @@ mod tests {
         assert_eq!(diag.first_reliable_layer, None);
         assert_eq!(diag.first_aligned_layer, None);
         assert!((diag.rotated_noise_fraction - 1.0).abs() < 1e-6);
-        assert!(diag.warnings.iter().any(|w| w.contains("No depth exited")));
+        assert!(diag.warnings.iter().any(|w| w.contains("No intermediate depth")));
+    }
+
+    #[test]
+    fn basis_diagnostic_excludes_final_surface_and_never_calls_high_kl_emergent_reliable() {
+        // Case 1: All intermediate layers are BasisRotatedNoise, final surface layer is trivially KL=0.
+        let diag_all_noise_plus_surface = diagnose_layer_stats(
+            &[
+                (9.0, 0.0, 0.0),
+                (7.2, 0.01, 0.05),
+                (6.1, 0.02, 0.10),
+                (0.0, 1.0, 1.0), // trivial final surface layer
+            ],
+            &BasisGuardThresholds::default(),
+        );
+        assert_eq!(diag_all_noise_plus_surface.first_reliable_layer, None);
+        assert_eq!(diag_all_noise_plus_surface.first_aligned_layer, None);
+        assert!(diag_all_noise_plus_surface.warnings.iter().any(|w| w.contains("No intermediate depth")));
+
+        // Case 2: Intermediate layer has KL=2.96, top1=14% (EmergentPrecursor), followed by trivial surface KL=0.
+        // Must NEVER be called reliable!
+        let diag_emergent_only = diagnose_layer_stats(
+            &[
+                (8.5, 0.0, 0.02),
+                (2.96, 0.14, 0.40), // EmergentPrecursor, NOT AlignedSurface!
+                (0.0, 1.0, 1.0),    // trivial final surface layer
+            ],
+            &BasisGuardThresholds::default(),
+        );
+        assert_eq!(diag_emergent_only.layers[1].state, LayerBasisState::EmergentPrecursor);
+        assert_eq!(diag_emergent_only.first_reliable_layer, None);
+        assert_eq!(diag_emergent_only.first_aligned_layer, None);
     }
 
     #[test]
@@ -1997,12 +2558,100 @@ mod tests {
                 .evaluate(&[vec![0, 1, 2, 3, 4, 5, 6]])
                 .expect("filter report"),
             layers: vec![translator],
+            val_mse_raw: None,
+            val_mse_tuned: None,
+            overfit_warning: false,
+            train_sequence_hashes: vec![hash_token_sequence(&[0, 1, 2, 3, 4, 5, 6])],
+            warnings: Vec::new(),
         };
         let json = artifact.to_json().expect("serialize");
         let loaded = TunedLensModel::from_json(&json).expect("deserialize");
         assert_eq!(loaded.schema, SCHEMA);
         assert_eq!(loaded.layers.len(), 1);
         assert_eq!(loaded.layers[0].dim, dim);
+        assert_eq!(loaded.train_sequence_hashes.len(), 1);
+    }
+
+    #[test]
+    fn fit_layer_translator_clamps_small_sample_rank_rejects_nan_and_handles_validation_overfit() {
+        let dim = 16usize;
+        let mut rng = DeterministicRng::new(0xABCD_EF01_2345_6789);
+
+        // 1) 12 samples with rank=32 must NOT fit a rank-32 translator with 0.0000 train MSE.
+        let mut small_x = Vec::with_capacity(12);
+        let mut small_y = Vec::with_capacity(12);
+        for _ in 0..12 {
+            small_x.push((0..dim).map(|_| rng.next_normal() as f32).collect::<Vec<_>>());
+            small_y.push((0..dim).map(|_| rng.next_normal() as f32).collect::<Vec<_>>());
+        }
+        let clamped = fit_layer_translator("resid_post.0", Some(0), &small_x, &small_y, 32, 1e-2).expect("clamped fit");
+        assert_eq!(clamped.rank, 0, "expected rank clamped to 0 for n_samples=12 < 16");
+        assert!(clamped.u.is_empty() && clamped.v.is_empty());
+        assert!(clamped.train_mse_tuned > 0.1, "diagonal-only fit on 12 random samples must not memorize to 0 MSE, got {}", clamped.train_mse_tuned);
+        assert!(clamped.warnings.iter().any(|w| w.contains("clamped rank")), "expected clamping warning, got {:?}", clamped.warnings);
+
+        // 2) NaN / Inf inputs must be rejected before fitting.
+        let mut bad_x = small_x.clone();
+        bad_x[0][3] = f32::NAN;
+        assert!(fit_layer_translator("resid_post.0", Some(0), &bad_x, &small_y, 4, 1e-2).is_err());
+        let mut bad_y = small_y.clone();
+        bad_y[1][0] = f32::INFINITY;
+        assert!(fit_layer_translator("resid_post.0", Some(0), &small_x, &bad_y, 4, 1e-2).is_err());
+
+        // 3) Validation ridge selection flags overfit when targets are uncorrelated pure noise
+        //    (raw residual h already equals y + tiny noise so fitting random offsets hurts val MSE).
+        let mut train_x = Vec::with_capacity(40);
+        let mut train_y = Vec::with_capacity(40);
+        for _ in 0..40 {
+            let x: Vec<f32> = (0..dim).map(|_| rng.next_normal() as f32).collect();
+            let y: Vec<f32> = x.iter().map(|&v| v + (rng.next_normal() * 0.5) as f32).collect();
+            train_x.push(x);
+            train_y.push(y);
+        }
+        let mut val_x = Vec::with_capacity(20);
+        let mut val_y = Vec::with_capacity(20);
+        for _ in 0..20 {
+            let x: Vec<f32> = (0..dim).map(|_| rng.next_normal() as f32).collect();
+            let y: Vec<f32> = x.iter().map(|&v| v + (rng.next_normal() * 0.5) as f32).collect();
+            val_x.push(x);
+            val_y.push(y);
+        }
+        let noise_layer = fit_layer_with_validation(
+            "resid_post.1".into(),
+            Some(1),
+            &train_x,
+            &train_y,
+            &val_x,
+            &val_y,
+            8,
+            1e-2,
+        )
+        .expect("val fit");
+        assert!(noise_layer.val_mse_raw.is_some());
+        assert!(noise_layer.val_mse_tuned.is_some());
+        assert!(
+            noise_layer.overfit_warning,
+            "pure noise delta should trigger overfit_warning (val_raw={:?}, val_tuned={:?})",
+            noise_layer.val_mse_raw,
+            noise_layer.val_mse_tuned
+        );
+        assert!(noise_layer.warnings.iter().any(|w| w.contains("overfit warning")));
+
+        // 4) Non-SPD Gram matrix triggers None in cholesky_lower, and overflow-induced Cholesky failure
+        //    in fit_layer_translator falls back cleanly to rank = 0 with empty u/v and a warning.
+        assert!(cholesky_lower(&[1.0, 2.0, 2.0, 1.0], 2).is_none());
+        let huge_x: Vec<Vec<f32>> = (0..20)
+            .map(|i| vec![if i % 2 == 0 { 1e38f32 } else { -1e38f32 }, (i as f32) * 1e36])
+            .collect();
+        let huge_y: Vec<Vec<f32>> = (0..20).map(|_| vec![0.0f32, 0.0]).collect();
+        // Even if internal Gram overflows, validate() must pass and rank must drop to 0 if Cholesky fails.
+        if let Ok(huge_layer) = fit_layer_translator("resid_post.huge", Some(0), &huge_x, &huge_y, 2, 1e-2) {
+            if huge_layer.warnings.iter().any(|w| w.contains("Cholesky")) {
+                assert_eq!(huge_layer.rank, 0);
+                assert!(huge_layer.u.is_empty());
+                assert!(huge_layer.v.is_empty());
+            }
+        }
     }
 
     #[test]
@@ -2060,6 +2709,52 @@ mod tests {
         // Emergent surface concept has negative suppression gap.
         let emergent = proj.trajectories.iter().find(|t| t.name == "emergent_surface").unwrap();
         assert!(emergent.suppression_gap < -0.5, "got {}", emergent.suppression_gap);
+
+        // Deterministic random-direction null baseline must be finite and ordered.
+        assert!(proj.null_mean_gap.is_finite());
+        assert!(proj.null_suppression_gap_p95.is_finite());
+        assert!(proj.null_suppression_gap_p95 >= proj.null_mean_gap);
+        assert!(
+            proj.top_suppressed[0].suppression_gap > proj.null_mean_gap,
+            "true suppressed concept ({}) should exceed random-direction mean gap ({})",
+            proj.top_suppressed[0].suppression_gap,
+            proj.null_mean_gap
+        );
+
+        // In higher-dimensional space (dim = 64), a strong suppressed concept cleanly beats random p95.
+        let hd_dim = 64usize;
+        let mut c_supp = vec![0.0f32; hd_dim];
+        let mut c_surf = vec![0.0f32; hd_dim];
+        c_supp[0] = 1.0;
+        c_surf[1] = 1.0;
+        let hd_basis = ConceptBasis::orthonormal(
+            hd_dim,
+            vec![("suppressed".into(), c_supp), ("surface".into(), c_surf)],
+        )
+        .expect("hd basis");
+        let mut hd_early = vec![0.0f32; hd_dim];
+        let mut hd_mid = vec![0.0f32; hd_dim];
+        let mut hd_surf = vec![0.0f32; hd_dim];
+        hd_early[0] = 0.4;
+        hd_early[2] = 0.9165151;
+        hd_mid[0] = 0.95;
+        hd_mid[2] = 0.3122499;
+        hd_surf[0] = 0.05;
+        hd_surf[1] = 0.9987492;
+        let hd_proj = project_residual_trajectory(
+            &hd_basis,
+            &labels,
+            &[vec![hd_early], vec![hd_mid], vec![hd_surf]],
+            2,
+            true,
+        )
+        .expect("hd project");
+        assert!(
+            hd_proj.top_suppressed[0].suppression_gap > hd_proj.null_suppression_gap_p95,
+            "64-D suppressed concept ({}) must exceed random-direction p95 ({})",
+            hd_proj.top_suppressed[0].suppression_gap,
+            hd_proj.null_suppression_gap_p95
+        );
     }
 
     #[test]
@@ -2092,18 +2787,36 @@ mod tests {
         assert_eq!(tuned.schema, SCHEMA);
         assert!(tuned.filter_report.passed);
         assert!(!tuned.layers.is_empty());
+        assert_eq!(tuned.train_sequence_hashes.len(), seqs.len());
+        assert!(tuned.val_mse_raw.is_some());
+        assert!(tuned.val_mse_tuned.is_some());
 
-        let eval_spec = LensSpec {
+        // Evaluating on a training sequence must flag train_eval_overlap = true with an explicit warning.
+        let overlap_spec = LensSpec {
             tokens: seqs[0].clone(),
             common: Common::default(),
             k: 5,
             positions: Some(vec![2, 5, 8]),
             include_mid: false,
         };
-        let report = run_tuned_lens(&model, &tuned, &eval_spec, &cancel, &mut |_| {}).expect("run_tuned_lens");
-        assert_eq!(report.header.schema, REPORT_SCHEMA);
-        assert_eq!(report.cells.len(), report.depth.len());
-        assert_eq!(report.layer_summary.len(), report.depth.len());
+        let overlap_report = run_tuned_lens(&model, &tuned, &overlap_spec, &cancel, &mut |_| {}).expect("run_tuned_lens");
+        assert_eq!(overlap_report.header.schema, REPORT_SCHEMA);
+        assert_eq!(overlap_report.cells.len(), overlap_report.depth.len());
+        assert_eq!(overlap_report.layer_summary.len(), overlap_report.depth.len());
+        assert!(overlap_report.train_eval_overlap);
+        assert!(overlap_report.warnings.iter().any(|w| w.contains("Train/eval overlap")));
+
+        // Evaluating on an unseen held-out sequence must report train_eval_overlap = false.
+        let unseen_seq: Vec<u32> = (0..12).map(|i| ((99 + i * 11) as u32) % vocab).collect();
+        let unseen_spec = LensSpec {
+            tokens: unseen_seq,
+            common: Common::default(),
+            k: 5,
+            positions: Some(vec![2, 5, 8]),
+            include_mid: false,
+        };
+        let unseen_report = run_tuned_lens(&model, &tuned, &unseen_spec, &cancel, &mut |_| {}).expect("run_tuned_lens unseen");
+        assert!(!unseen_report.train_eval_overlap);
 
         // End-to-end LM-head-free depth projection on orthogonal axis directions.
         let dim = model.cfg.dim;
@@ -2112,15 +2825,27 @@ mod tests {
         e0[0] = 1.0;
         e1[1 % dim] = 1.0;
         let basis = ConceptBasis::orthonormal(dim, vec![("axis_0".into(), e0), ("axis_1".into(), e1)]).expect("basis");
+        let last_layer = model.cfg.n_layers - 1;
+        let unsorted_layers = if last_layer > 0 {
+            vec![last_layer, 0, last_layer]
+        } else {
+            vec![0, 0]
+        };
         let proj_spec = DepthProjectionSpec {
             tokens: seqs[0].clone(),
             positions: Some(vec![2, 5, 8]),
+            layers: Some(unsorted_layers),
             ..DepthProjectionSpec::new(seqs[0].clone())
         };
         let proj_report = run_depth_projection(&model, &basis, &proj_spec, &cancel, &mut |_| {}).expect("run_depth_projection");
         assert_eq!(proj_report.header.schema, DEPTH_PROJECTION_SCHEMA);
-        assert_eq!(proj_report.depths.len(), model.cfg.n_layers);
         assert_eq!(proj_report.trajectories.len(), 2);
+        // Confirm layers were sorted and deduped in ascending depth order.
+        let out_layers: Vec<usize> = proj_report.depths.iter().filter_map(|d| d.layer).collect();
+        let expected_layers = if last_layer > 0 { vec![0, last_layer] } else { vec![0] };
+        assert_eq!(out_layers, expected_layers);
+        assert!(proj_report.null_mean_gap.is_finite());
+        assert!(proj_report.null_suppression_gap_p95.is_finite());
         // Confirm LM head (`logits`) was never captured.
         assert!(!proj_report.header.sites.iter().any(|s| s == "logits"));
     }

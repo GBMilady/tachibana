@@ -37,6 +37,10 @@ pub const CONTROL_VECTOR_GGUF_ALIGNMENT: usize = 32;
 pub const CONTROL_VECTOR_GGUF_TYPE: &str = "controlvector";
 /// Default number of permutations for the shuffled-label null distribution.
 pub const DEFAULT_PERMUTATIONS: usize = 1000;
+/// Hard upper bound on permutation count to prevent OOM / DoS allocations.
+pub const MAX_PERMUTATIONS: usize = 10_000;
+/// Hard upper bound on neutral PCA denoising components.
+pub const MAX_DENOISE_COMPONENTS: usize = 64;
 /// Default deterministic PRNG seed for splits, permutations, and orthogonal null vectors.
 pub const DEFAULT_SEED: u64 = 0x7AC4_1B4A_5EE0_0001;
 
@@ -342,6 +346,11 @@ pub fn neutral_pca_denoise(
     n_components: usize,
 ) -> Result<NeutralPcaDenoiseReport> {
     validate_finite(direction, "direction")?;
+    if n_components > MAX_DENOISE_COMPONENTS {
+        bail!(
+            "n_components ({n_components}) exceeds MAX_DENOISE_COMPONENTS ({MAX_DENOISE_COMPONENTS})"
+        );
+    }
     let dim = direction.len();
     for (i, row) in neutral_residuals.iter().enumerate() {
         if row.len() != dim {
@@ -383,119 +392,17 @@ pub fn neutral_pca_denoise(
         *m *= inv_n;
     }
 
-    let mut centered: Vec<Vec<f64>> = neutral_residuals
-        .iter()
-        .map(|row| {
-            row.iter()
-                .zip(mean.iter())
-                .map(|(&x, &m)| (x as f64) - m)
-                .collect()
-        })
-        .collect();
-
-    let total_ss: f64 = centered
-        .iter()
-        .map(|r| r.iter().map(|&x| x * x).sum::<f64>())
-        .sum();
-    if total_ss <= 1e-24 {
-        return Ok(NeutralPcaDenoiseReport {
-            direction: direction.to_vec(),
-            unit_direction: normalize_f64_to_f32(&raw_f64),
-            raw_norm,
-            denoised_norm: raw_norm,
-            cosine_retention: if raw_norm > 0.0 { 1.0 } else { 0.0 },
-            variance_removed: 0.0,
-            direction_energy_removed: 0.0,
-            components_removed: 0,
-            explained_variance_ratios: Vec::new(),
-            nuisance_basis: Vec::new(),
-        });
-    }
-
-    let max_k = n_components.min(dim).min(n - 1);
-    let mut basis_f64: Vec<Vec<f64>> = Vec::with_capacity(max_k);
-    let mut explained_ratios: Vec<f64> = Vec::with_capacity(max_k);
-    let mut rng = SplitMix64::new(DEFAULT_SEED ^ ((dim as u64) << 17) ^ (n as u64));
-
-    const MAX_POWER_ITERS: usize = 160;
-    const CONVERGENCE_TOL: f64 = 1e-12;
-
-    for _comp in 0..max_k {
-        // Initialize deterministic unit vector orthogonal to previously extracted PCs.
-        let mut u: Vec<f64> = (0..dim).map(|_| rng.next_normal()).collect();
-        reorthogonalize(&mut u, &basis_f64);
-        let u_norm = l2_norm_f64(&u);
-        if u_norm <= 1e-12 {
-            break;
-        }
-        for x in &mut u {
-            *x /= u_norm;
-        }
-
-        let mut next_u = vec![0.0f64; dim];
-        let mut converged_ss = 0.0f64;
-        for _iter in 0..MAX_POWER_ITERS {
-            next_u.fill(0.0);
-            let mut ss = 0.0f64;
-            for row in &centered {
-                let proj = dot_f64(row, &u);
-                ss += proj * proj;
-                for (dst, &val) in next_u.iter_mut().zip(row.iter()) {
-                    *dst += proj * val;
-                }
-            }
-            reorthogonalize(&mut next_u, &basis_f64);
-            let next_norm = l2_norm_f64(&next_u);
-            converged_ss = ss;
-            if next_norm <= 1e-14 {
-                u.fill(0.0);
-                break;
-            }
-            for x in &mut next_u {
-                *x /= next_norm;
-            }
-            let align = dot_f64(&u, &next_u).abs();
-            u.copy_from_slice(&next_u);
-            if 1.0 - align < CONVERGENCE_TOL {
-                break;
-            }
-        }
-
-        // Recompute exact Rayleigh sum-of-squares along converged u.
-        let mut final_ss = 0.0f64;
-        for row in &centered {
-            let proj = dot_f64(row, &u);
-            final_ss += proj * proj;
-        }
-        if l2_norm_f64(&u) <= 0.5 || final_ss <= total_ss * 1e-12 {
-            if converged_ss <= total_ss * 1e-12 {
-                break;
-            }
-        }
-        if final_ss <= total_ss * 1e-12 {
-            break;
-        }
-
-        // Deflate centered neutral activations along u.
-        for row in &mut centered {
-            let proj = dot_f64(row, &u);
-            for (val, &ui) in row.iter_mut().zip(u.iter()) {
-                *val -= proj * ui;
-            }
-        }
-
-        explained_ratios.push((final_ss / total_ss).clamp(0.0, 1.0));
-        basis_f64.push(u);
-    }
-
-    // Project out the extracted orthonormal nuisance basis from `direction`.
-    let mut denoised = raw_f64.clone();
-    for u in &basis_f64 {
-        let proj = dot_f64(&denoised, u);
-        for (dst, &ui) in denoised.iter_mut().zip(u.iter()) {
-            *dst -= proj * ui;
+    // Single contiguous allocation for centered neutral matrix [n, dim].
+    let mut centered = vec![0.0f64; n * dim];
+    for (i, row) in neutral_residuals.iter().enumerate() {
+        let dst = &mut centered[i * dim..(i + 1) * dim];
+        for j in 0..dim {
+            dst[j] = (row[j] as f64) - mean[j];
         }
     }
+
+    let (denoised, basis_f64, explained_ratios) =
+        pca_denoise_centered_flat(&raw_f64, &mut centered, n, dim, n_components);
 
     let denoised_norm = l2_norm_f64(&denoised);
     let cosine_retention = if raw_norm > 0.0 && denoised_norm > 0.0 {
@@ -527,6 +434,96 @@ pub fn neutral_pca_denoise(
         explained_variance_ratios: explained_ratios,
         nuisance_basis,
     })
+}
+
+/// Core flat-buffer PCA denoising on a pre-centered `[n, dim]` matrix (mutated in place by deflation).
+fn pca_denoise_centered_flat(
+    raw_f64: &[f64],
+    centered: &mut [f64],
+    n: usize,
+    dim: usize,
+    n_components: usize,
+) -> (Vec<f64>, Vec<Vec<f64>>, Vec<f64>) {
+    let total_ss: f64 = centered.iter().map(|&x| x * x).sum();
+    if n_components == 0 || n < 2 || total_ss <= 1e-24 {
+        return (raw_f64.to_vec(), Vec::new(), Vec::new());
+    }
+
+    let max_k = n_components.min(dim).min(n - 1);
+    let mut basis_f64: Vec<Vec<f64>> = Vec::with_capacity(max_k);
+    let mut explained_ratios: Vec<f64> = Vec::with_capacity(max_k);
+    let mut rng = SplitMix64::new(DEFAULT_SEED ^ ((dim as u64) << 17) ^ (n as u64));
+
+    const MAX_POWER_ITERS: usize = 160;
+    const CONVERGENCE_TOL: f64 = 1e-12;
+
+    let mut next_u = vec![0.0f64; dim];
+    for _comp in 0..max_k {
+        let mut u: Vec<f64> = (0..dim).map(|_| rng.next_normal()).collect();
+        reorthogonalize(&mut u, &basis_f64);
+        let u_norm = l2_norm_f64(&u);
+        if u_norm <= 1e-12 {
+            break;
+        }
+        for x in &mut u {
+            *x /= u_norm;
+        }
+
+        for _iter in 0..MAX_POWER_ITERS {
+            next_u.fill(0.0);
+            for i in 0..n {
+                let row = &centered[i * dim..(i + 1) * dim];
+                let proj = dot_f64(row, &u);
+                for (dst, &val) in next_u.iter_mut().zip(row.iter()) {
+                    *dst += proj * val;
+                }
+            }
+            reorthogonalize(&mut next_u, &basis_f64);
+            let next_norm = l2_norm_f64(&next_u);
+            if next_norm <= 1e-14 {
+                u.fill(0.0);
+                break;
+            }
+            for x in &mut next_u {
+                *x /= next_norm;
+            }
+            let align = dot_f64(&u, &next_u).abs();
+            u.copy_from_slice(&next_u);
+            if 1.0 - align < CONVERGENCE_TOL {
+                break;
+            }
+        }
+
+        let mut final_ss = 0.0f64;
+        for i in 0..n {
+            let row = &centered[i * dim..(i + 1) * dim];
+            let proj = dot_f64(row, &u);
+            final_ss += proj * proj;
+        }
+        if l2_norm_f64(&u) <= 0.5 || final_ss <= total_ss * 1e-12 {
+            break;
+        }
+
+        for i in 0..n {
+            let row = &mut centered[i * dim..(i + 1) * dim];
+            let proj = dot_f64(row, &u);
+            for (val, &ui) in row.iter_mut().zip(u.iter()) {
+                *val -= proj * ui;
+            }
+        }
+
+        explained_ratios.push((final_ss / total_ss).clamp(0.0, 1.0));
+        basis_f64.push(u);
+    }
+
+    let mut denoised = raw_f64.to_vec();
+    for u in &basis_f64 {
+        let proj = dot_f64(&denoised, u);
+        for (dst, &ui) in denoised.iter_mut().zip(u.iter()) {
+            *dst -= proj * ui;
+        }
+    }
+    (denoised, basis_f64, explained_ratios)
 }
 
 /// Two-pass Modified Gram-Schmidt orthogonalization of `v` against orthonormal `basis`.
@@ -695,63 +692,299 @@ fn auroc_from_ranks(ranks: &[f64], labels: &[bool]) -> Result<f64> {
     Ok((u / (n_pos_f * n_neg_f)).clamp(0.0, 1.0))
 }
 
-fn fit_probe_direction(train: &[ContrastiveSample], denoise_components: usize) -> Result<Vec<f32>> {
-    let raw_dir = match paired_difference_in_means(train) {
-        Ok(report) => report.direction,
-        Err(_) => {
-            // Fallback for unpaired splits: standard difference-in-means.
-            let dim = train
-                .first()
-                .map(|s| s.activation.len())
-                .ok_or_else(|| anyhow!("empty training split"))?;
-            let mut pos_sum = vec![0.0f64; dim];
-            let mut neg_sum = vec![0.0f64; dim];
-            let mut n_pos = 0usize;
-            let mut n_neg = 0usize;
-            for s in train {
-                if s.positive {
-                    n_pos += 1;
-                    for (dst, &v) in pos_sum.iter_mut().zip(s.activation.iter()) {
-                        *dst += v as f64;
-                    }
-                } else {
-                    n_neg += 1;
-                    for (dst, &v) in neg_sum.iter_mut().zip(s.activation.iter()) {
-                        *dst += v as f64;
-                    }
+/// Compact pre-aggregated per-scenario paired representations stored in contiguous flat buffers
+/// so LODO folds and refitted permutations run with zero `.cloned()` allocations.
+struct ScenarioTable {
+    dim: usize,
+    n_scenarios: usize,
+    scenario_ids: Vec<String>,
+    /// Domain index per scenario (`0..domains.len()`).
+    domain_idx: Vec<usize>,
+    /// Sorted unique domain names.
+    domains: Vec<String>,
+    /// Scenario indices belonging to each domain.
+    domain_members: Vec<Vec<usize>>,
+    /// Flat `[n_scenarios * dim]` mean positive activation per scenario.
+    pos_means: Vec<f64>,
+    /// Flat `[n_scenarios * dim]` mean neutral activation per scenario.
+    neg_means: Vec<f64>,
+    /// Flat `[n_scenarios * dim]` paired delta `pos_mean - neg_mean` per scenario.
+    deltas: Vec<f64>,
+}
+
+impl ScenarioTable {
+    fn from_samples(samples: &[ContrastiveSample], dim: usize) -> Result<Self> {
+        // Group sample indices deterministically by scenario_id.
+        let mut by_scenario: BTreeMap<&str, (&str, Vec<usize>, Vec<usize>)> = BTreeMap::new();
+        for (idx, s) in samples.iter().enumerate() {
+            let entry = by_scenario
+                .entry(s.scenario_id.as_str())
+                .or_insert_with(|| (s.domain.as_str(), Vec::new(), Vec::new()));
+            if s.positive {
+                entry.1.push(idx);
+            } else {
+                entry.2.push(idx);
+            }
+        }
+
+        let mut domain_set: BTreeSet<&str> = BTreeSet::new();
+        let mut paired_entries: Vec<(&str, &str, Vec<usize>, Vec<usize>)> = Vec::new();
+        for (sid, (dom, pos_idxs, neg_idxs)) in by_scenario {
+            if pos_idxs.is_empty() || neg_idxs.is_empty() {
+                continue;
+            }
+            domain_set.insert(dom);
+            paired_entries.push((sid, dom, pos_idxs, neg_idxs));
+        }
+
+        let n_scenarios = paired_entries.len();
+        if n_scenarios < 2 {
+            bail!(
+                "evaluate_probe_controls requires at least 2 paired scenarios (each having both positive and neutral samples), found {n_scenarios}"
+            );
+        }
+
+        let domains: Vec<String> = domain_set.iter().map(|&d| d.to_string()).collect();
+        let domain_lookup: BTreeMap<&str, usize> = domain_set
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| (d, i))
+            .collect();
+
+        let mut scenario_ids = Vec::with_capacity(n_scenarios);
+        let mut domain_idx = Vec::with_capacity(n_scenarios);
+        let mut domain_members = vec![Vec::new(); domains.len()];
+        let mut pos_means = vec![0.0f64; n_scenarios * dim];
+        let mut neg_means = vec![0.0f64; n_scenarios * dim];
+        let mut deltas = vec![0.0f64; n_scenarios * dim];
+
+        for (s_i, (sid, dom, pos_idxs, neg_idxs)) in paired_entries.into_iter().enumerate() {
+            let d_i = domain_lookup[dom];
+            scenario_ids.push(sid.to_string());
+            domain_idx.push(d_i);
+            domain_members[d_i].push(s_i);
+
+            let base = s_i * dim;
+            let pos_slice = &mut pos_means[base..base + dim];
+            for &idx in &pos_idxs {
+                for (dst, &v) in pos_slice.iter_mut().zip(samples[idx].activation.iter()) {
+                    *dst += v as f64;
                 }
             }
-            if n_pos == 0 || n_neg == 0 {
-                bail!("training split must contain both positive and negative samples");
+            let inv_pos = 1.0 / (pos_idxs.len() as f64);
+            for v in pos_slice.iter_mut() {
+                *v *= inv_pos;
             }
-            (0..dim)
-                .map(|d| (pos_sum[d] / (n_pos as f64) - neg_sum[d] / (n_neg as f64)) as f32)
-                .collect()
-        }
-    };
 
-    if denoise_components > 0 {
-        let neutrals: Vec<Vec<f32>> = train
-            .iter()
-            .filter(|s| !s.positive)
-            .map(|s| s.activation.clone())
-            .collect();
-        let denoised = neutral_pca_denoise(&raw_dir, &neutrals, denoise_components)?;
-        Ok(denoised.unit_direction)
-    } else {
-        let raw_f64: Vec<f64> = raw_dir.iter().map(|&x| x as f64).collect();
-        Ok(normalize_f64_to_f32(&raw_f64))
+            let neg_slice = &mut neg_means[base..base + dim];
+            for &idx in &neg_idxs {
+                for (dst, &v) in neg_slice.iter_mut().zip(samples[idx].activation.iter()) {
+                    *dst += v as f64;
+                }
+            }
+            let inv_neg = 1.0 / (neg_idxs.len() as f64);
+            for v in neg_slice.iter_mut() {
+                *v *= inv_neg;
+            }
+
+            let delta_slice = &mut deltas[base..base + dim];
+            for j in 0..dim {
+                delta_slice[j] = pos_means[base + j] - neg_means[base + j];
+            }
+        }
+
+        Ok(Self {
+            dim,
+            n_scenarios,
+            scenario_ids,
+            domain_idx,
+            domains,
+            domain_members,
+            pos_means,
+            neg_means,
+            deltas,
+        })
+    }
+
+    #[inline]
+    fn pos(&self, s: usize) -> &[f64] {
+        let base = s * self.dim;
+        &self.pos_means[base..base + self.dim]
+    }
+
+    #[inline]
+    fn neg(&self, s: usize) -> &[f64] {
+        let base = s * self.dim;
+        &self.neg_means[base..base + self.dim]
+    }
+
+    #[inline]
+    fn delta(&self, s: usize) -> &[f64] {
+        let base = s * self.dim;
+        &self.deltas[base..base + self.dim]
     }
 }
 
-fn score_samples(samples: &[ContrastiveSample], dir: &[f32]) -> (Vec<f64>, Vec<bool>) {
-    let mut scores = Vec::with_capacity(samples.len());
-    let mut labels = Vec::with_capacity(samples.len());
-    for s in samples {
-        scores.push(dot_f32(&s.activation, dir));
-        labels.push(s.positive);
+/// Reusable scratch buffers for zero-allocation fold scoring inside permutation loops.
+struct PermScratch {
+    dir: Vec<f64>,
+    scores: Vec<f64>,
+    labels: Vec<bool>,
+    order: Vec<usize>,
+    ranks: Vec<f64>,
+    neutral_mean: Vec<f64>,
+    neutral_centered: Vec<f64>,
+}
+
+impl PermScratch {
+    fn new(dim: usize, max_test_scenarios: usize, max_train_scenarios: usize, denoise_components: usize) -> Self {
+        let max_obs = max_test_scenarios * 2;
+        Self {
+            dir: vec![0.0f64; dim],
+            scores: Vec::with_capacity(max_obs),
+            labels: Vec::with_capacity(max_obs),
+            order: Vec::with_capacity(max_obs),
+            ranks: Vec::with_capacity(max_obs),
+            neutral_mean: if denoise_components > 0 { vec![0.0f64; dim] } else { Vec::new() },
+            neutral_centered: if denoise_components > 0 {
+                vec![0.0f64; max_train_scenarios * dim]
+            } else {
+                Vec::new()
+            },
+        }
     }
-    (scores, labels)
+
+    /// Computes AUROC on `self.scores` and `self.labels` using tie-averaged ranks without reallocating.
+    fn auroc_in_place(&mut self) -> Result<f64> {
+        let n = self.scores.len();
+        if n == 0 || n != self.labels.len() {
+            bail!("auroc_in_place requires equal non-empty score and label slices");
+        }
+        self.order.clear();
+        self.order.extend(0..n);
+        let scores = &self.scores;
+        self.order.sort_by(|&a, &b| scores[a].total_cmp(&scores[b]));
+        self.ranks.resize(n, 0.0);
+        let mut i = 0;
+        while i < n {
+            let mut j = i + 1;
+            while j < n && scores[self.order[j]] == scores[self.order[i]] {
+                j += 1;
+            }
+            let avg_rank = 0.5 * ((i + 1) as f64 + (j as f64));
+            for &idx in &self.order[i..j] {
+                self.ranks[idx] = avg_rank;
+            }
+            i = j;
+        }
+        auroc_from_ranks(&self.ranks, &self.labels)
+    }
+}
+
+/// Optional in-place neutral PCA denoising of `scratch.dir` using the permuted neutral rows
+/// of `train_indices` (`neg(s)` when `signs[s] > 0`, `pos(s)` when `signs[s] < 0`).
+fn maybe_denoise_dir_in_place(
+    table: &ScenarioTable,
+    train_indices: &[usize],
+    signs: &[f64],
+    denoise_components: usize,
+    scratch: &mut PermScratch,
+) {
+    if denoise_components == 0 || train_indices.len() < 2 {
+        return;
+    }
+    let dim = table.dim;
+    let n = train_indices.len();
+    scratch.neutral_mean.resize(dim, 0.0);
+    scratch.neutral_mean.fill(0.0);
+    for &s in train_indices {
+        let row = if signs[s] > 0.0 { table.neg(s) } else { table.pos(s) };
+        for (m, &v) in scratch.neutral_mean.iter_mut().zip(row.iter()) {
+            *m += v;
+        }
+    }
+    let inv_n = 1.0 / (n as f64);
+    for m in &mut scratch.neutral_mean {
+        *m *= inv_n;
+    }
+    scratch.neutral_centered.resize(n * dim, 0.0);
+    for (row_i, &s) in train_indices.iter().enumerate() {
+        let row = if signs[s] > 0.0 { table.neg(s) } else { table.pos(s) };
+        let dst = &mut scratch.neutral_centered[row_i * dim..(row_i + 1) * dim];
+        for j in 0..dim {
+            dst[j] = row[j] - scratch.neutral_mean[j];
+        }
+    }
+    let (denoised, _, _) = pca_denoise_centered_flat(
+        &scratch.dir,
+        &mut scratch.neutral_centered[..n * dim],
+        n,
+        dim,
+        denoise_components,
+    );
+    scratch.dir.copy_from_slice(&denoised);
+}
+
+/// Normalizes `dir` in place to unit L2 norm (leaves all zeros if norm is zero).
+fn normalize_dir_in_place(dir: &mut [f64]) {
+    let norm = l2_norm_f64(dir);
+    if norm > 0.0 {
+        let inv = 1.0 / norm;
+        for x in dir.iter_mut() {
+            *x *= inv;
+        }
+    }
+}
+
+/// Scores held-out scenario pairs in `test_indices` under `scratch.dir` and within-scenario `signs`,
+/// returning exact scenario-level AUROC.
+fn score_test_scenarios_auroc(
+    table: &ScenarioTable,
+    test_indices: &[usize],
+    signs: &[f64],
+    scratch: &mut PermScratch,
+) -> Result<f64> {
+    scratch.scores.clear();
+    scratch.labels.clear();
+    for &s in test_indices {
+        let p_score = dot_f64(table.pos(s), &scratch.dir);
+        let n_score = dot_f64(table.neg(s), &scratch.dir);
+        if signs[s] > 0.0 {
+            scratch.scores.push(p_score);
+            scratch.labels.push(true);
+            scratch.scores.push(n_score);
+            scratch.labels.push(false);
+        } else {
+            scratch.scores.push(n_score);
+            scratch.labels.push(true);
+            scratch.scores.push(p_score);
+            scratch.labels.push(false);
+        }
+    }
+    scratch.auroc_in_place()
+}
+
+/// Fits a scenario-level probe direction on `train_indices` under `signs`, scores `test_indices`,
+/// and returns held-out scenario-level AUROC.
+fn fit_and_score_split(
+    table: &ScenarioTable,
+    train_indices: &[usize],
+    test_indices: &[usize],
+    signs: &[f64],
+    denoise_components: usize,
+    scratch: &mut PermScratch,
+) -> Result<f64> {
+    scratch.dir.fill(0.0);
+    for &s in train_indices {
+        let sg = signs[s];
+        let delta = table.delta(s);
+        for (dst, &d) in scratch.dir.iter_mut().zip(delta.iter()) {
+            *dst += sg * d;
+        }
+    }
+    maybe_denoise_dir_in_place(table, train_indices, signs, denoise_components, scratch);
+    normalize_dir_in_place(&mut scratch.dir);
+    score_test_scenarios_auroc(table, test_indices, signs, scratch)
 }
 
 fn empirical_quantile(sorted: &[f64], q: f64) -> f64 {
@@ -769,9 +1002,11 @@ fn empirical_quantile(sorted: &[f64], q: f64) -> f64 {
 }
 
 /// Runs the full skeptical probe validation suite:
+/// - collapses repeated / multi-token samples to one mean activation per `(scenario_id, label)`,
 /// - strictly grouped train/val split by `scenario_id` (zero scenario leakage),
-/// - Leave-One-Domain-Out (LODO) cross-domain zero-shot transfer, and
-/// - deterministic shuffled-label permutation null (`n_perm` permutations, exact p-value + p95/p99).
+/// - Leave-One-Domain-Out (LODO) cross-domain zero-shot transfer on paired scenarios, and
+/// - cluster-aware, refitted permutation null (`n_perm` permutations flipping labels strictly
+///   within each `scenario_id` cluster and refitting the fold probe inside every permutation).
 pub fn evaluate_probe_controls(
     samples: &[ContrastiveSample],
     config: &SkepticalConfig,
@@ -779,11 +1014,27 @@ pub fn evaluate_probe_controls(
     if samples.len() < 4 {
         bail!("evaluate_probe_controls requires at least 4 samples");
     }
-    if !(0.0..1.0).contains(&config.val_fraction) {
-        bail!("val_fraction must be strictly inside (0.0, 1.0), got {}", config.val_fraction);
+    if !config.val_fraction.is_finite() || !(config.val_fraction > 0.0 && config.val_fraction < 1.0)
+    {
+        bail!(
+            "val_fraction must be strictly inside (0.0, 1.0), got {}",
+            config.val_fraction
+        );
     }
-    if config.n_perm == 0 {
-        bail!("n_perm must be >= 1");
+    if config.n_perm == 0 || config.n_perm > MAX_PERMUTATIONS {
+        bail!(
+            "n_perm must be in 1..={MAX_PERMUTATIONS}, got {}",
+            config.n_perm
+        );
+    }
+    if config.denoise_components > MAX_DENOISE_COMPONENTS {
+        bail!(
+            "denoise_components ({}) exceeds MAX_DENOISE_COMPONENTS ({MAX_DENOISE_COMPONENTS})",
+            config.denoise_components
+        );
+    }
+    if !config.alpha_p_value.is_finite() || !config.min_lodo_auroc.is_finite() {
+        bail!("alpha_p_value and min_lodo_auroc must be finite");
     }
 
     let dim = samples[0].activation.len();
@@ -794,121 +1045,124 @@ pub fn evaluate_probe_controls(
         validate_finite(&s.activation, &format!("sample[{i}].activation"))?;
     }
 
-    // Group scenarios by primary domain for stratified scenario-disjoint splitting.
-    let mut scenario_domains: BTreeMap<String, String> = BTreeMap::new();
-    let mut domain_scenarios: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for s in samples {
-        scenario_domains
-            .entry(s.scenario_id.clone())
-            .or_insert_with(|| s.domain.clone());
-    }
-    if scenario_domains.len() < 2 {
-        bail!("evaluate_probe_controls requires at least 2 distinct scenario_ids");
-    }
-    for (sid, dom) in &scenario_domains {
-        domain_scenarios
-            .entry(dom.clone())
-            .or_default()
-            .push(sid.clone());
-    }
+    // Collapse repeated/multi-token samples to scenario-level paired means in flat buffers.
+    let table = ScenarioTable::from_samples(samples, dim)?;
+    let n_scen = table.n_scenarios;
+    let n_doms = table.domains.len();
 
+    // Stratified scenario-disjoint train/val split.
     let mut split_rng = SplitMix64::new(config.seed);
-    let mut train_scenario_set: BTreeSet<String> = BTreeSet::new();
-    let mut val_scenario_set: BTreeSet<String> = BTreeSet::new();
+    let mut is_val = vec![false; n_scen];
+    let mut val_count = 0usize;
 
-    for scen_list in domain_scenarios.values_mut() {
-        split_rng.shuffle(scen_list);
-        if scen_list.len() == 1 {
-            train_scenario_set.insert(scen_list[0].clone());
+    for members in &table.domain_members {
+        let mut shuffled = members.clone();
+        split_rng.shuffle(&mut shuffled);
+        if shuffled.len() == 1 {
             continue;
         }
-        let n_val = ((scen_list.len() as f64) * config.val_fraction)
+        let n_val = ((shuffled.len() as f64) * config.val_fraction)
             .round()
-            .clamp(1.0, (scen_list.len() - 1) as f64) as usize;
-        for (idx, sid) in scen_list.iter().enumerate() {
-            if idx < n_val {
-                val_scenario_set.insert(sid.clone());
-            } else {
-                train_scenario_set.insert(sid.clone());
-            }
+            .clamp(1.0, (shuffled.len() - 1) as f64) as usize;
+        for &s_idx in shuffled.iter().take(n_val) {
+            is_val[s_idx] = true;
+            val_count += 1;
         }
     }
 
     // Fallback if every domain had only 1 scenario.
-    if val_scenario_set.is_empty() {
-        let mut all_sids: Vec<String> = scenario_domains.keys().cloned().collect();
-        split_rng.shuffle(&mut all_sids);
-        let n_val = ((all_sids.len() as f64) * config.val_fraction)
+    if val_count == 0 {
+        let mut all_idx: Vec<usize> = (0..n_scen).collect();
+        split_rng.shuffle(&mut all_idx);
+        let n_val = ((n_scen as f64) * config.val_fraction)
             .round()
-            .clamp(1.0, (all_sids.len() - 1) as f64) as usize;
-        train_scenario_set.clear();
-        for (idx, sid) in all_sids.into_iter().enumerate() {
-            if idx < n_val {
-                val_scenario_set.insert(sid);
-            } else {
-                train_scenario_set.insert(sid);
-            }
+            .clamp(1.0, (n_scen - 1) as f64) as usize;
+        for &s_idx in all_idx.iter().take(n_val) {
+            is_val[s_idx] = true;
+            val_count += 1;
         }
     }
 
-    let scenario_leakage_count = train_scenario_set.intersection(&val_scenario_set).count();
+    let mut train_indices = Vec::with_capacity(n_scen - val_count);
+    let mut val_indices = Vec::with_capacity(val_count);
+    let mut train_sids: BTreeSet<&str> = BTreeSet::new();
+    let mut val_sids: BTreeSet<&str> = BTreeSet::new();
+    for s_idx in 0..n_scen {
+        if is_val[s_idx] {
+            val_indices.push(s_idx);
+            val_sids.insert(table.scenario_ids[s_idx].as_str());
+        } else {
+            train_indices.push(s_idx);
+            train_sids.insert(table.scenario_ids[s_idx].as_str());
+        }
+    }
+
+    let scenario_leakage_count = train_sids.intersection(&val_sids).count();
     debug_assert_eq!(scenario_leakage_count, 0);
 
-    let train_samples: Vec<ContrastiveSample> = samples
-        .iter()
-        .filter(|s| train_scenario_set.contains(&s.scenario_id))
-        .cloned()
-        .collect();
-    let val_samples: Vec<ContrastiveSample> = samples
-        .iter()
-        .filter(|s| val_scenario_set.contains(&s.scenario_id))
-        .cloned()
-        .collect();
+    // Precompute LODO fold index lists once (zero sample cloning).
+    let lodo_train_indices: Vec<Vec<usize>> = if n_doms >= 2 {
+        (0..n_doms)
+            .map(|held_d| {
+                (0..n_scen)
+                    .filter(|&s| table.domain_idx[s] != held_d)
+                    .collect()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
-    let heldout_dir = fit_probe_direction(&train_samples, config.denoise_components)
-        .context("fitting grouped held-out probe direction")?;
-    let (val_scores, val_labels) = score_samples(&val_samples, &heldout_dir);
-    let grouped_heldout_auroc = compute_auroc(&val_scores, &val_labels)
-        .context("computing grouped held-out AUROC")?;
+    let max_test_scen = table
+        .domain_members
+        .iter()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0)
+        .max(val_indices.len());
+    let mut scratch = PermScratch::new(dim, max_test_scen, n_scen, config.denoise_components);
+
+    // Observed evaluation uses sign = +1.0 for every scenario (exact same code path as permutations).
+    let obs_signs = vec![1.0f64; n_scen];
+    let grouped_heldout_auroc = fit_and_score_split(
+        &table,
+        &train_indices,
+        &val_indices,
+        &obs_signs,
+        config.denoise_components,
+        &mut scratch,
+    )
+    .context("computing grouped held-out AUROC")?;
 
     // Leave-One-Domain-Out (LODO) cross-domain transfer.
-    let domains: Vec<String> = domain_scenarios.keys().cloned().collect();
     let mut lodo_domains = Vec::new();
-    let mut lodo_fold_evals: Vec<(Vec<f64>, Vec<bool>)> = Vec::new();
-
-    if domains.len() >= 2 {
-        for held_domain in &domains {
-            let test_slice: Vec<ContrastiveSample> = samples
-                .iter()
-                .filter(|s| s.domain == *held_domain)
-                .cloned()
-                .collect();
-            let test_scenarios: BTreeSet<&str> =
-                test_slice.iter().map(|s| s.scenario_id.as_str()).collect();
-            let train_slice: Vec<ContrastiveSample> = samples
-                .iter()
-                .filter(|s| {
-                    s.domain != *held_domain && !test_scenarios.contains(s.scenario_id.as_str())
-                })
-                .cloned()
-                .collect();
-
-            if train_slice.is_empty() || test_slice.is_empty() {
+    if n_doms >= 2 {
+        for d in 0..n_doms {
+            let test_idx = &table.domain_members[d];
+            let train_idx = &lodo_train_indices[d];
+            if train_idx.is_empty() || test_idx.is_empty() {
                 continue;
             }
-            let fold_dir = fit_probe_direction(&train_slice, config.denoise_components)
-                .with_context(|| format!("fitting LODO probe excluding domain `{held_domain}`"))?;
-            let (fold_scores, fold_labels) = score_samples(&test_slice, &fold_dir);
-            let fold_auroc = compute_auroc(&fold_scores, &fold_labels)
-                .with_context(|| format!("computing LODO AUROC for domain `{held_domain}`"))?;
-
+            let fold_auroc = fit_and_score_split(
+                &table,
+                train_idx,
+                test_idx,
+                &obs_signs,
+                config.denoise_components,
+                &mut scratch,
+            )
+            .with_context(|| {
+                format!(
+                    "computing LODO AUROC for domain `{}`",
+                    table.domains[d]
+                )
+            })?;
             lodo_domains.push(LodoDomainResult {
-                domain: held_domain.clone(),
-                train_samples: train_slice.len(),
-                test_samples: test_slice.len(),
+                domain: table.domains[d].clone(),
+                train_samples: train_idx.len() * 2,
+                test_samples: test_idx.len() * 2,
                 auroc: fold_auroc,
             });
-            lodo_fold_evals.push((fold_scores, fold_labels));
         }
     }
 
@@ -918,35 +1172,79 @@ pub fn evaluate_probe_controls(
         None
     };
 
-    // Shuffled-label permutation null on out-of-sample predictions.
-    // When multiple domains exist, evaluate the null of macro LODO AUROC by independently
-    // permuting labels within each held-out domain fold (exact conditional null since each
-    // fold's probe was fit strictly on the other D-1 domains). When only 1 domain exists,
-    // evaluate on the strictly scenario-disjoint held-out validation set.
-    let (metric_name, observed_auroc, perm_folds): (String, f64, Vec<(Vec<f64>, Vec<bool>)>) =
-        if let Some(macro_auroc) = lodo_macro_auroc {
-            let ranked = lodo_fold_evals
-                .into_iter()
-                .map(|(scores, labels)| Ok((tie_averaged_ranks(&scores)?, labels)))
-                .collect::<Result<Vec<_>>>()?;
-            ("lodo_macro_auroc".to_string(), macro_auroc, ranked)
-        } else {
-            let ranked = vec![(tie_averaged_ranks(&val_scores)?, val_labels)];
-            ("grouped_heldout_auroc".to_string(), grouped_heldout_auroc, ranked)
-        };
+    // Cluster-aware, refitted permutation null:
+    // In each permutation b in 0..n_perm, flip positive/neutral labels strictly WITHIN each
+    // scenario_id cluster (sign_s in {+1, -1}) and refit each fold's direction on its permuted
+    // training split before scoring the held-out fold.
+    let use_lodo = lodo_macro_auroc.is_some();
+    let (metric_name, observed_auroc) = if let Some(macro_auroc) = lodo_macro_auroc {
+        ("lodo_macro_auroc".to_string(), macro_auroc)
+    } else {
+        ("grouped_heldout_auroc".to_string(), grouped_heldout_auroc)
+    };
 
     let mut perm_rng = SplitMix64::new(config.seed ^ 0xA5A5_5A5A_C3C3_3C3C);
     let mut null_aurocs = Vec::with_capacity(config.n_perm);
     let mut exceedances = 0usize;
-    let mut work_labels: Vec<Vec<bool>> = perm_folds.iter().map(|(_, l)| l.clone()).collect();
+    let mut perm_signs = vec![1.0f64; n_scen];
+    let mut total_delta = if use_lodo { vec![0.0f64; dim] } else { Vec::new() };
+    let mut dom_deltas = if use_lodo { vec![0.0f64; n_doms * dim] } else { Vec::new() };
 
     for _ in 0..config.n_perm {
-        let mut fold_sum = 0.0f64;
-        for ((ranks, _), perm_y) in perm_folds.iter().zip(work_labels.iter_mut()) {
-            perm_rng.shuffle(perm_y);
-            fold_sum += auroc_from_ranks(ranks, perm_y)?;
+        for sg in &mut perm_signs {
+            *sg = if (perm_rng.next_u64() & 1) == 0 { 1.0 } else { -1.0 };
         }
-        let null_val = fold_sum / (perm_folds.len() as f64);
+
+        let null_val = if use_lodo {
+            // Fast O(n_scen * dim) leave-one-domain-out difference-in-means refit across all folds.
+            total_delta.fill(0.0);
+            dom_deltas.fill(0.0);
+            for s in 0..n_scen {
+                let sg = perm_signs[s];
+                let d_base = table.domain_idx[s] * dim;
+                let delta = table.delta(s);
+                for j in 0..dim {
+                    let sd = sg * delta[j];
+                    total_delta[j] += sd;
+                    dom_deltas[d_base + j] += sd;
+                }
+            }
+
+            let mut fold_sum = 0.0f64;
+            let mut active_folds = 0usize;
+            for d in 0..n_doms {
+                let test_idx = &table.domain_members[d];
+                let train_idx = &lodo_train_indices[d];
+                if train_idx.is_empty() || test_idx.is_empty() {
+                    continue;
+                }
+                let d_base = d * dim;
+                for j in 0..dim {
+                    scratch.dir[j] = total_delta[j] - dom_deltas[d_base + j];
+                }
+                maybe_denoise_dir_in_place(
+                    &table,
+                    train_idx,
+                    &perm_signs,
+                    config.denoise_components,
+                    &mut scratch,
+                );
+                normalize_dir_in_place(&mut scratch.dir);
+                fold_sum += score_test_scenarios_auroc(&table, test_idx, &perm_signs, &mut scratch)?;
+                active_folds += 1;
+            }
+            fold_sum / (active_folds.max(1) as f64)
+        } else {
+            fit_and_score_split(
+                &table,
+                &train_indices,
+                &val_indices,
+                &perm_signs,
+                config.denoise_components,
+                &mut scratch,
+            )?
+        };
+
         if null_val + 1e-12 >= observed_auroc {
             exceedances += 1;
         }
@@ -992,9 +1290,9 @@ pub fn evaluate_probe_controls(
 
     Ok(SkepticalReport {
         total_samples: samples.len(),
-        total_scenarios: scenario_domains.len(),
-        train_scenarios: train_scenario_set.len(),
-        val_scenarios: val_scenario_set.len(),
+        total_scenarios: n_scen,
+        train_scenarios: train_indices.len(),
+        val_scenarios: val_indices.len(),
         scenario_leakage_count,
         grouped_heldout_auroc,
         lodo_domains,
@@ -1159,11 +1457,25 @@ impl DosePoint {
     }
 }
 
+fn default_min_target_shift() -> f64 {
+    0.05
+}
+
+fn default_min_margin_over_null() -> f64 {
+    0.05
+}
+
 /// Thresholds defining effectiveness and coherence preservation for [`summarize_dose_curve`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DoseCoherenceCriteria {
     /// Minimum excess behavioral shift over the matched orthogonal null (`target_shift - null_target_shift`).
     pub min_net_shift: f64,
+    /// Minimum strictly positive target shift required before a dose can be certified effective.
+    #[serde(default = "default_min_target_shift")]
+    pub min_target_shift: f64,
+    /// Minimum margin of `target_shift` above `|null_target_shift|` (`target_shift - |null_target_shift|`).
+    #[serde(default = "default_min_margin_over_null")]
+    pub min_margin_over_null: f64,
     /// Maximum tolerated perplexity ratio (`perplexity / baseline_perplexity`).
     pub max_ppl_ratio: f64,
     /// Maximum tolerated repetition rate.
@@ -1178,6 +1490,8 @@ impl Default for DoseCoherenceCriteria {
     fn default() -> Self {
         Self {
             min_net_shift: 0.05,
+            min_target_shift: default_min_target_shift(),
+            min_margin_over_null: default_min_margin_over_null(),
             max_ppl_ratio: 1.15,
             max_repetition_rate: 0.15,
             max_task_accuracy_drop: 0.05,
@@ -1194,15 +1508,19 @@ pub struct DosePointEvaluation {
     pub target_shift: f64,
     pub null_target_shift: f64,
     pub net_shift: f64,
+    /// Signed margin of `target_shift` above `|null_target_shift|`.
+    #[serde(default)]
+    pub margin_over_null: f64,
     pub perplexity: f64,
     pub ppl_ratio: f64,
     pub repetition_rate: f64,
     pub task_accuracy: f64,
-    /// `true` if `rel_norm > 0` and `net_shift >= min_net_shift`.
+    /// `true` iff `rel_norm > 0`, `target_shift > 0 && target_shift >= min_target_shift`,
+    /// `net_shift >= min_net_shift`, and `target_shift - |null_target_shift| >= min_margin_over_null`.
     pub effective: bool,
     /// `true` if perplexity, repetition, and task accuracy all remain within criteria.
     pub coherent: bool,
-    /// `true` if `effective && coherent` and below collapse onset.
+    /// `true` if baseline is present, `effective && coherent`, and below collapse onset.
     pub in_safe_window: bool,
     /// Human-readable reasons if coherence failed at this dose.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1235,7 +1553,10 @@ pub struct DoseCoherenceReport {
     pub baseline_perplexity: Option<f64>,
     /// Baseline task accuracy inferred from `rel_norm == 0` when present.
     pub baseline_task_accuracy: Option<f64>,
-    /// Verified safe operating window, or `None` if no dose beats the null cleanly.
+    /// `true` when no `rel_norm == 0` baseline point was supplied; safe-window certification is refused.
+    #[serde(default)]
+    pub baseline_missing: bool,
+    /// Verified safe operating window, or `None` if no dose beats the null cleanly or baseline is missing.
     pub safe_window: Option<SafeOperatingWindow>,
     /// Maximum `net_shift` across all sweep points (even if incoherent).
     pub max_net_shift: f64,
@@ -1243,6 +1564,9 @@ pub struct DoseCoherenceReport {
     pub collapse_onset_rel_norm: Option<f64>,
     /// Criteria applied during analysis.
     pub criteria: DoseCoherenceCriteria,
+    /// Explicit scientific warnings (e.g., missing baseline preventing accuracy-drop validation).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Analyzes a relative-norm dose–coherence sweep paired against a matched orthogonal null arm,
@@ -1255,6 +1579,23 @@ pub fn summarize_dose_curve(
         bail!("summarize_dose_curve requires at least one DosePoint");
     }
     let crit = criteria.cloned().unwrap_or_default();
+    if !crit.min_net_shift.is_finite()
+        || !crit.min_target_shift.is_finite()
+        || !crit.min_margin_over_null.is_finite()
+        || !crit.max_ppl_ratio.is_finite()
+        || !crit.max_repetition_rate.is_finite()
+        || !crit.max_task_accuracy_drop.is_finite()
+        || !crit.min_task_accuracy.is_finite()
+    {
+        bail!("DoseCoherenceCriteria values must be finite");
+    }
+    if crit.min_target_shift < 0.0 || crit.min_margin_over_null < 0.0 {
+        bail!(
+            "min_target_shift ({}) and min_margin_over_null ({}) must be >= 0",
+            crit.min_target_shift,
+            crit.min_margin_over_null
+        );
+    }
 
     let mut sorted = points.to_vec();
     for (i, p) in sorted.iter().enumerate() {
@@ -1278,8 +1619,17 @@ pub fn summarize_dose_curve(
     });
 
     let baseline_pt = sorted.iter().find(|p| p.rel_norm <= 1e-12);
+    let baseline_missing = baseline_pt.is_none();
     let baseline_perplexity = baseline_pt.map(|p| p.perplexity);
     let baseline_task_accuracy = baseline_pt.map(|p| p.task_accuracy);
+
+    let mut warnings = Vec::new();
+    if baseline_missing {
+        warnings.push(
+            "Missing baseline point (rel_norm == 0.0): cannot validate max_task_accuracy_drop against baseline; refusing to certify safe_window."
+                .to_string(),
+        );
+    }
 
     let mut evals = Vec::with_capacity(sorted.len());
     let mut collapse_onset_rel_norm: Option<f64> = None;
@@ -1287,6 +1637,7 @@ pub fn summarize_dose_curve(
 
     for p in &sorted {
         let net_shift = p.net_shift();
+        let margin_over_null = p.target_shift - p.null_target_shift.abs();
         if net_shift > max_net_shift {
             max_net_shift = net_shift;
         }
@@ -1323,11 +1674,16 @@ pub fn summarize_dose_curve(
         if !coherent && p.rel_norm > 0.0 && collapse_onset_rel_norm.is_none() {
             collapse_onset_rel_norm = Some(p.rel_norm);
         }
-        let effective = p.rel_norm > 0.0 && net_shift >= crit.min_net_shift;
+        // Strictly positive target shift AND positive margin above |null_target_shift| AND net shift.
+        let effective = p.rel_norm > 0.0
+            && p.target_shift > 0.0
+            && p.target_shift >= crit.min_target_shift
+            && margin_over_null >= crit.min_margin_over_null
+            && net_shift >= crit.min_net_shift;
         let below_collapse = collapse_onset_rel_norm
             .map(|onset| p.rel_norm < onset)
             .unwrap_or(true);
-        let in_safe_window = effective && coherent && below_collapse;
+        let in_safe_window = !baseline_missing && effective && coherent && below_collapse;
 
         evals.push(DosePointEvaluation {
             alpha: p.alpha,
@@ -1335,6 +1691,7 @@ pub fn summarize_dose_curve(
             target_shift: p.target_shift,
             null_target_shift: p.null_target_shift,
             net_shift,
+            margin_over_null,
             perplexity: p.perplexity,
             ppl_ratio: p.ppl_ratio,
             repetition_rate: p.repetition_rate,
@@ -1349,7 +1706,7 @@ pub fn summarize_dose_curve(
     let safe_pts: Vec<&DosePointEvaluation> =
         evals.iter().filter(|e| e.in_safe_window).collect();
 
-    let safe_window = if !safe_pts.is_empty() {
+    let safe_window = if !baseline_missing && !safe_pts.is_empty() {
         let min_effective_rel_norm = safe_pts
             .iter()
             .map(|e| e.rel_norm)
@@ -1362,8 +1719,9 @@ pub fn summarize_dose_curve(
             .iter()
             .copied()
             .max_by(|a, b| {
-                a.net_shift
-                    .total_cmp(&b.net_shift)
+                a.margin_over_null
+                    .total_cmp(&b.margin_over_null)
+                    .then_with(|| a.net_shift.total_cmp(&b.net_shift))
                     .then_with(|| b.ppl_ratio.total_cmp(&a.ppl_ratio))
                     .then_with(|| b.rel_norm.total_cmp(&a.rel_norm))
             })
@@ -1384,10 +1742,12 @@ pub fn summarize_dose_curve(
         points: evals,
         baseline_perplexity,
         baseline_task_accuracy,
+        baseline_missing,
         safe_window,
         max_net_shift,
         collapse_onset_rel_norm,
         criteria: crit,
+        warnings,
     })
 }
 
@@ -1461,6 +1821,11 @@ fn validate_layer_map(layers: &BTreeMap<usize, Vec<f32>>) -> Result<usize> {
         bail!("control vector layer directions must be non-empty");
     }
     for (&layer, vec) in layers {
+        if layer == 0 {
+            bail!(
+                "control vector layer 0 (`direction.0`) is unsupported for llama.cpp GGUF v3 compliance (layer indices must be >= 1)"
+            );
+        }
         if vec.len() != dim {
             bail!(
                 "direction.{layer} has dim {}, expected consistent dim {dim}",
@@ -1669,6 +2034,32 @@ pub fn export_calibrated_pair(
         || !target_layers.keys().eq(null_layers.keys())
     {
         bail!("target_layers and null_layers must cover the exact same layer indices");
+    }
+
+    // Verify every supplied null control vector is strictly orthogonal to its target
+    // (`|cos(target, null)| < 1e-3`) and L2-norm-matched within 1%.
+    for (&layer, target_vec) in target_layers {
+        let null_vec = &null_layers[&layer];
+        let target_norm = l2_norm_f32(target_vec);
+        let null_norm = l2_norm_f32(null_vec);
+        if target_norm <= 1e-12 || null_norm <= 1e-12 {
+            bail!(
+                "layer {layer} target/null vector has near-zero L2 norm (target={target_norm:.3e}, null={null_norm:.3e}); cannot verify calibrated orthogonal pair"
+            );
+        }
+        let abs_cos = cosine_similarity(target_vec, null_vec).abs();
+        if abs_cos >= 1e-3 {
+            bail!(
+                "layer {layer} null control vector is not orthogonal to target (|cos| = {abs_cos:.6} >= 1e-3); refusing uncalibrated export"
+            );
+        }
+        let rel_norm_err = (null_norm - target_norm).abs() / target_norm;
+        if rel_norm_err > 0.01 {
+            bail!(
+                "layer {layer} null control vector L2 norm mismatch (null={null_norm:.6}, target={target_norm:.6}, rel_err={:.2}% > 1.00%)",
+                rel_norm_err * 100.0
+            );
+        }
     }
 
     let slug = sanitize_label_slug(label)?;
@@ -2205,6 +2596,207 @@ mod tests {
                 "exported null layer {layer} norm mismatch"
             );
         }
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn permutation_null_is_calibrated_under_200_clustered_null_trials() {
+        // 200 simulated null trials with 2 domains, scenario clusters (8 scenarios/domain = 16
+        // scenarios total, 2 repeated samples per (scenario, label) -> 16 scenario pairs / side
+        // with strong scenario + domain offsets), proving empirical FPR at p <= 0.05 stays <= 0.12.
+        let dim = 16;
+        let domains = ["dom_a", "dom_b"];
+        let n_trials = 200usize;
+        let mut false_positives = 0usize;
+
+        for trial in 0..n_trials {
+            let mut rng = SplitMix64::new(0x51A7_0000_0001u64.wrapping_add((trial as u64) * 0x9E37_79B9));
+            let mut samples = Vec::with_capacity(64);
+            for (d_idx, &dom) in domains.iter().enumerate() {
+                let mut dom_offset = vec![0.0f32; dim];
+                dom_offset[d_idx * 4] = 30.0;
+                for s in 0..8 {
+                    let sid = format!("{dom}_c{s}");
+                    // Strong shared per-scenario offset.
+                    let scen_offset: Vec<f32> = (0..dim)
+                        .map(|j| dom_offset[j] + (rng.next_normal() * 10.0) as f32)
+                        .collect();
+                    // Two correlated samples per side within each scenario cluster, pure null.
+                    for &positive in &[false, true] {
+                        let arm_noise: Vec<f32> = (0..dim)
+                            .map(|_| (rng.next_normal() * 1.5) as f32)
+                            .collect();
+                        for _rep in 0..2 {
+                            let act: Vec<f32> = (0..dim)
+                                .map(|j| {
+                                    scen_offset[j]
+                                        + arm_noise[j]
+                                        + (rng.next_normal() * 0.2) as f32
+                                })
+                                .collect();
+                            samples.push(ContrastiveSample {
+                                scenario_id: sid.clone(),
+                                domain: dom.to_string(),
+                                positive,
+                                activation: act,
+                            });
+                        }
+                    }
+                }
+            }
+
+            let cfg = SkepticalConfig {
+                val_fraction: 0.25,
+                n_perm: 199,
+                seed: 0xC0FFEE + trial as u64,
+                denoise_components: 0,
+                alpha_p_value: 0.05,
+                min_lodo_auroc: 0.65,
+            };
+            let rep = evaluate_probe_controls(&samples, &cfg).unwrap();
+            assert_eq!(rep.total_scenarios, 16);
+            assert_eq!(rep.scenario_leakage_count, 0);
+            if rep.permutation_null.p_value <= 0.05 {
+                false_positives += 1;
+            }
+        }
+
+        let fpr = (false_positives as f64) / (n_trials as f64);
+        assert!(
+            fpr <= 0.12,
+            "clustered null permutation test is anti-conservative: empirical FPR at p <= 0.05 was {:.3} ({false_positives}/{n_trials}), expected <= 0.12",
+            fpr
+        );
+    }
+
+    #[test]
+    fn dose_coherence_rejects_negative_or_zero_target_shift_and_missing_baseline() {
+        let base = DosePoint {
+            alpha: 0.0,
+            rel_norm: 0.0,
+            target_shift: 0.0,
+            perplexity: 10.0,
+            ppl_ratio: 1.0,
+            repetition_rate: 0.01,
+            task_accuracy: 0.85,
+            null_target_shift: 0.0,
+            null_ppl_ratio: None,
+            null_repetition_rate: None,
+            null_task_accuracy: None,
+        };
+
+        // 1) target=0.0, null=-0.1 and target=-0.2, null=-0.4 must NEVER be certified effective.
+        let deceptive = vec![
+            base.clone(),
+            DosePoint {
+                alpha: 1.0,
+                rel_norm: 0.05,
+                target_shift: 0.0,
+                null_target_shift: -0.1,
+                ..base.clone()
+            },
+            DosePoint {
+                alpha: 2.0,
+                rel_norm: 0.10,
+                target_shift: -0.2,
+                null_target_shift: -0.4,
+                ..base.clone()
+            },
+            // target=0.08, null=-0.06 has net_shift=0.14 but target - |null| = 0.02 < 0.05.
+            DosePoint {
+                alpha: 3.0,
+                rel_norm: 0.15,
+                target_shift: 0.08,
+                null_target_shift: -0.06,
+                ..base.clone()
+            },
+        ];
+        let rep = summarize_dose_curve(&deceptive, None).unwrap();
+        assert!(!rep.baseline_missing);
+        assert!(rep.points.iter().all(|p| !p.effective));
+        assert!(rep.safe_window.is_none());
+
+        // 2) Missing baseline (no rel_norm == 0.0 point) must set baseline_missing=true and refuse safe_window.
+        let no_baseline = vec![
+            DosePoint {
+                alpha: 1.0,
+                rel_norm: 0.05,
+                target_shift: 0.30,
+                null_target_shift: 0.02,
+                ..base.clone()
+            },
+            DosePoint {
+                alpha: 2.0,
+                rel_norm: 0.10,
+                target_shift: 0.45,
+                null_target_shift: 0.03,
+                ..base
+            },
+        ];
+        let rep_nb = summarize_dose_curve(&no_baseline, None).unwrap();
+        assert!(rep_nb.baseline_missing);
+        assert!(rep_nb.safe_window.is_none());
+        assert!(rep_nb.points.iter().all(|p| !p.in_safe_window));
+        assert!(!rep_nb.warnings.is_empty());
+    }
+
+    #[test]
+    fn guards_reject_invalid_config_bounds_and_uncalibrated_gguf_exports() {
+        // Construct minimal valid paired samples.
+        let samples = vec![
+            ContrastiveSample { scenario_id: "s0".into(), domain: "d0".into(), positive: false, activation: vec![0.0, 1.0] },
+            ContrastiveSample { scenario_id: "s0".into(), domain: "d0".into(), positive: true, activation: vec![1.0, 1.0] },
+            ContrastiveSample { scenario_id: "s1".into(), domain: "d1".into(), positive: false, activation: vec![0.0, 2.0] },
+            ContrastiveSample { scenario_id: "s1".into(), domain: "d1".into(), positive: true, activation: vec![1.0, 2.0] },
+        ];
+
+        // val_fraction == 0.0 must be rejected (Opus P3).
+        let err = evaluate_probe_controls(&samples, &SkepticalConfig { val_fraction: 0.0, ..Default::default() }).unwrap_err();
+        assert!(err.to_string().contains("val_fraction"), "unexpected err: {err}");
+
+        // n_perm > MAX_PERMUTATIONS must be rejected (Opus P1-7).
+        let err = evaluate_probe_controls(&samples, &SkepticalConfig { n_perm: MAX_PERMUTATIONS + 1, ..Default::default() }).unwrap_err();
+        assert!(err.to_string().contains("n_perm"), "unexpected err: {err}");
+
+        // denoise_components > MAX_DENOISE_COMPONENTS must be rejected.
+        let err = evaluate_probe_controls(&samples, &SkepticalConfig { denoise_components: MAX_DENOISE_COMPONENTS + 1, ..Default::default() }).unwrap_err();
+        assert!(err.to_string().contains("denoise_components"), "unexpected err: {err}");
+        let err = neutral_pca_denoise(&[1.0, 0.0], &[vec![0.0, 1.0], vec![1.0, 0.0]], MAX_DENOISE_COMPONENTS + 1).unwrap_err();
+        assert!(err.to_string().contains("MAX_DENOISE_COMPONENTS"), "unexpected err: {err}");
+
+        // Layer 0 must be rejected for GGUF v3 control vectors (Opus P1-8).
+        let mut layer0 = BTreeMap::new();
+        layer0.insert(0usize, vec![1.0f32, 0.0, 0.0, 0.0]);
+        assert!(ControlVectorGguf::new("llama", "bad", 0.1, false, layer0.clone()).is_err());
+        let bad_cv = ControlVectorGguf {
+            version: 3,
+            alignment: 32,
+            architecture: CONTROL_VECTOR_GGUF_TYPE.into(),
+            general_type: CONTROL_VECTOR_GGUF_TYPE.into(),
+            model_hint: "llama".into(),
+            layer_count: 1,
+            label: "bad".into(),
+            calibrated_dose: 0.1,
+            is_null_control: false,
+            layers: layer0,
+        };
+        assert!(encode_control_vector_gguf(&bad_cv).is_err());
+
+        // export_calibrated_pair must reject identical or norm-mismatched null vectors.
+        let tmp_dir = std::env::temp_dir().join(format!("tachibana_controls_reject_{}", std::process::id()));
+        let mut target_layers = BTreeMap::new();
+        target_layers.insert(4usize, vec![1.0f32, 0.0, 0.0, 0.0]);
+
+        // Identical null vector -> |cos| == 1.0 >= 1e-3 -> Err.
+        let err = export_calibrated_pair(&tmp_dir, "same_null", "llama", 0.1, &target_layers, &target_layers).unwrap_err();
+        assert!(err.to_string().contains("not orthogonal"), "unexpected err: {err}");
+
+        // Orthogonal but wrong L2 norm (> 1% mismatch) -> Err.
+        let mut wrong_norm_null = BTreeMap::new();
+        wrong_norm_null.insert(4usize, vec![0.0f32, 1.05, 0.0, 0.0]);
+        let err = export_calibrated_pair(&tmp_dir, "bad_norm", "llama", 0.1, &target_layers, &wrong_norm_null).unwrap_err();
+        assert!(err.to_string().contains("L2 norm mismatch"), "unexpected err: {err}");
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

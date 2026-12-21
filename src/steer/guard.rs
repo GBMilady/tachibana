@@ -71,7 +71,7 @@ pub struct GuardPolicy {
     pub allow_offline_eval: bool,
     /// Whether negative `alpha` values are permitted (bidirectional steering).
     pub allow_negative_alpha: bool,
-    /// When `true` and an audit log is attached, any audit write/fsync failure aborts `engage`.
+    /// When `true`, fail-closed operations require an attached audit log and any write/fsync failure aborts them.
     pub fail_closed_audit: bool,
 }
 
@@ -249,14 +249,65 @@ impl SteeringGuard {
         self
     }
 
+    /// Attaches (or replaces) the hash-chained JSONL audit log in place.
+    pub fn attach_audit_log(&mut self, audit_log: HashChainAuditLog) {
+        self.audit_log = Some(audit_log);
+    }
+
+    /// Returns `true` when a hash-chained JSONL audit log is attached.
+    pub fn is_audit_attached(&self) -> bool {
+        self.audit_log.is_some()
+    }
+
     /// Returns the policy governing this guard.
     pub fn policy(&self) -> &GuardPolicy {
         &self.policy
     }
 
     /// Enables or disables steering mutations (kill-switch).
+    /// Prefer [`Self::set_mutation_enabled_audited`] for audited admin state transitions.
     pub fn set_mutation_enabled(&mut self, enabled: bool) {
+        let prev = self.steering_mutation_enabled;
         self.steering_mutation_enabled = enabled;
+        self.record_audit_best_effort(
+            "set_mutation_enabled",
+            self.steering_epoch,
+            serde_json::json!({
+                "previous_enabled": prev,
+                "enabled": enabled,
+            }),
+            Utc::now(),
+        );
+    }
+
+    /// Enables or disables steering mutations (kill-switch) with fail-closed hash-chain
+    /// audit logging and monotonic epoch advancement.
+    pub fn set_mutation_enabled_audited(
+        &mut self,
+        enabled: bool,
+        admin_id: &str,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        if admin_id.trim().is_empty() {
+            bail!("admin_id must be non-empty to change steering_mutation_enabled");
+        }
+        let prev = self.steering_mutation_enabled;
+        let next_epoch = self.steering_epoch.saturating_add(1);
+        self.record_audit_fail_closed(
+            "set_mutation_enabled",
+            next_epoch,
+            serde_json::json!({
+                "admin_id": admin_id,
+                "previous_enabled": prev,
+                "enabled": enabled,
+                "reason": reason,
+            }),
+            now,
+        )?;
+        self.steering_mutation_enabled = enabled;
+        self.steering_epoch = next_epoch;
+        Ok(())
     }
 
     /// Returns the monotonic steering epoch counter.
@@ -755,16 +806,27 @@ impl SteeringGuard {
         payload: serde_json::Value,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        if let Some(log) = self.audit_log.as_mut() {
-            let fail_closed = self.policy.fail_closed_audit || log.fail_closed;
-            if let Err(err) = log.append_at(action, epoch, payload, now) {
-                self.audit_errors += 1;
-                if fail_closed {
-                    return Err(err).context("fail-closed audit write aborted operation");
+        match self.audit_log.as_mut() {
+            Some(log) => {
+                let fail_closed = self.policy.fail_closed_audit || log.fail_closed;
+                if let Err(err) = log.append_at(action, epoch, payload, now) {
+                    self.audit_errors += 1;
+                    if fail_closed {
+                        return Err(err).context("fail-closed audit write aborted operation");
+                    }
                 }
+                Ok(())
+            }
+            None => {
+                if self.policy.fail_closed_audit {
+                    self.audit_errors += 1;
+                    bail!(
+                        "fail-closed audit required for {action:?}, but no HashChainAuditLog is attached to SteeringGuard"
+                    );
+                }
+                Ok(())
             }
         }
-        Ok(())
     }
 
     fn record_audit_best_effort(
@@ -1820,13 +1882,20 @@ mod tests {
         }
     }
 
+    fn policy_no_audit() -> GuardPolicy {
+        GuardPolicy {
+            fail_closed_audit: false,
+            ..GuardPolicy::default()
+        }
+    }
+
     // ------------------------------------------------------------------------
     // Policy enforcement, sparse layer mask, TTL, cooldown, CAS, Tier-4 latch
     // ------------------------------------------------------------------------
 
     #[test]
     fn guard_sparse_layer_mask_and_zero_op_when_disarmed() {
-        let mut guard = SteeringGuard::new(GuardPolicy::default());
+        let mut guard = SteeringGuard::new(policy_no_audit());
         let t0 = base_time();
 
         // Disarmed -> empty layer mask, 0.0 alpha, 0 extra ops.
@@ -1852,7 +1921,7 @@ mod tests {
 
     #[test]
     fn guard_rejects_missing_consent_and_allows_offline_eval() {
-        let mut guard = SteeringGuard::new(GuardPolicy::default());
+        let mut guard = SteeringGuard::new(policy_no_audit());
         let t0 = base_time();
 
         let mut req = valid_request();
@@ -1870,7 +1939,7 @@ mod tests {
         assert!(guard.engage_at(eval_req, t0).is_ok());
 
         // When allow_offline_eval == false, offline_eval alone is rejected.
-        let mut strict_policy = GuardPolicy::default();
+        let mut strict_policy = policy_no_audit();
         strict_policy.allow_offline_eval = false;
         let mut strict_guard = SteeringGuard::new(strict_policy);
         let mut eval_req2 = valid_request();
@@ -1887,6 +1956,7 @@ mod tests {
             max_cumulative_dose: 0.25,
             cooldown_secs: 30,
             max_lease_secs: 180,
+            fail_closed_audit: false,
             ..GuardPolicy::default()
         };
         let mut guard = SteeringGuard::new(policy);
@@ -1942,6 +2012,7 @@ mod tests {
     fn guard_enforces_mutation_killswitch_epoch_cas_and_tier4_latch() {
         let mut guard = SteeringGuard::new(GuardPolicy {
             cooldown_secs: 0,
+            fail_closed_audit: false,
             ..GuardPolicy::default()
         });
         let t0 = base_time();
@@ -1982,6 +2053,65 @@ mod tests {
         assert!(guard
             .engage_at(valid_request(), t0 + Duration::seconds(4))
             .is_ok());
+    }
+
+    #[test]
+    fn guard_fail_closed_audit_refuses_when_no_log_attached() {
+        let mut guard = SteeringGuard::new(GuardPolicy::default());
+        assert!(guard.policy().fail_closed_audit);
+        assert!(!guard.is_audit_attached());
+        let t0 = base_time();
+
+        let err = guard.engage_at(valid_request(), t0).unwrap_err();
+        assert!(err.to_string().contains("fail-closed audit"));
+        assert_eq!(guard.steering_epoch(), 0);
+        assert_eq!(guard.cumulative_dose, 0.0);
+        assert!(guard.active_lease().is_none());
+        assert_eq!(guard.audit_errors(), 1);
+
+        // Audited mutation kill-switch also fails closed when no audit log is attached.
+        let err_mut = guard
+            .set_mutation_enabled_audited(false, "user:admin", "incident", t0)
+            .unwrap_err();
+        assert!(err_mut.to_string().contains("fail-closed audit"));
+        assert!(guard.steering_mutation_enabled);
+        assert_eq!(guard.steering_epoch(), 0);
+
+        // Tier-4 admin reset also fails closed when no audit log is attached.
+        guard.latch_tier4("emergency", t0).unwrap();
+        let err_reset = guard
+            .admin_reset_tier4_latch("user:admin", "reviewed", t0)
+            .unwrap_err();
+        assert!(err_reset.to_string().contains("fail-closed audit"));
+        assert!(guard.session_latched_tier4);
+    }
+
+    #[test]
+    fn guard_set_mutation_enabled_audited_writes_hash_chain_entry() {
+        let path = temp_path("mutation_audit");
+        let _ = fs::remove_file(&path);
+        let log = HashChainAuditLog::open(&path, true).unwrap();
+        let mut guard = SteeringGuard::new(GuardPolicy::default()).with_audit_log(log);
+        assert!(guard.is_audit_attached());
+        let t0 = base_time();
+
+        guard
+            .set_mutation_enabled_audited(false, "user:alice", "maintenance", t0)
+            .unwrap();
+        assert!(!guard.steering_mutation_enabled);
+        assert_eq!(guard.steering_epoch(), 1);
+
+        guard
+            .set_mutation_enabled_audited(true, "user:alice", "resume", t0 + Duration::seconds(2))
+            .unwrap();
+        assert!(guard.steering_mutation_enabled);
+        assert_eq!(guard.steering_epoch(), 2);
+
+        assert_eq!(verify_chain(&path).unwrap(), 2);
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"action\":\"set_mutation_enabled\""));
+        assert!(raw.contains("\"admin_id\":\"user:alice\""));
+        let _ = fs::remove_file(&path);
     }
 
     #[test]
@@ -2043,6 +2173,7 @@ mod tests {
     fn relief_valve_4_tier_escalation_and_loop_triggers() {
         let mut guard = SteeringGuard::new(GuardPolicy {
             cooldown_secs: 0,
+            fail_closed_audit: false,
             ..GuardPolicy::default()
         });
         let mut valve = ReliefValve::new(ReliefConfig::default());

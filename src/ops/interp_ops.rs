@@ -750,7 +750,19 @@ pub fn steer_apply_schema() -> Value {
     schema(&[p_model(), v, vp, p_texts("prompt_texts", "fill `spec.prompts`."), sc::spec("docs/steer.md, `ApplySpec`", body)], &["model", "spec"])
 }
 
+/// Enforces `ctx.steer_guard` kill-switch and Tier-4 session latch before live steering.
+fn enforce_steer_guard(ctx: &Ctx) -> Result<()> {
+    let guard = ctx.steer_guard.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.session_latched_tier4 || !guard.steering_mutation_enabled {
+        return Err(super::forbidden(
+            "steering blocked by steer_guard (Tier-4 session latch or mutation kill-switch active)",
+        ));
+    }
+    Ok(())
+}
+
 pub fn steer_apply(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
+    enforce_steer_guard(ctx)?;
     let mut l = Lab::new("steer_apply", a, &["model", "vector", "vector_path", "prompt_texts", "spec"])?;
     let mut sv = l.spec_value()?;
     texts_into(ctx, &mut l, &mut sv, "prompt_texts", "prompts")?;
@@ -793,6 +805,7 @@ pub fn steer_sweep_schema() -> Value {
 }
 
 pub fn steer_sweep(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
+    enforce_steer_guard(ctx)?;
     let mut l = Lab::new("steer_sweep", a, &["model", "vector", "vector_path", "prompt_texts", "pos_texts", "neg_texts", "spec", "out_dir"])?;
     let mut sv = l.spec_value()?;
     texts_into(ctx, &mut l, &mut sv, "prompt_texts", "prompts")?;
@@ -1221,5 +1234,114 @@ mod tests {
         // a spec the library refuses books nothing: the library reports it
         spec.sites = vec!["no_such_site".into()];
         assert_eq!(latent_capture_bytes(&m, &spec, &docs), 0);
+    }
+
+    #[test]
+    fn steer_apply_and_sweep_respect_steer_guard_latch_and_killswitch() {
+        use crate::bus::Caller;
+        use crate::resources::{FixedProbe, Governor};
+
+        let root = fixtures().join("root_tiny");
+        let probe = Arc::new(FixedProbe::machine(64 << 30, 32 << 30, 8));
+        let gov = Governor::new(probe, Default::default(), None);
+        let ctx = Ctx::open_with(root, gov).expect("open root_tiny Ctx");
+        let admin = Caller::cli();
+
+        // Fit a valid steering vector on tiny-dense.
+        let fit = ctx
+            .call(
+                &admin,
+                "steer-guard-fit",
+                "steer_fit",
+                json!({
+                    "model": "tiny-dense",
+                    "pos_docs": [[1, 2, 3, 4]],
+                    "neg_docs": [[1, 5, 6, 7]],
+                    "spec": {"site": "resid_post.0", "quant": "fp32"}
+                }),
+            )
+            .expect("steer_fit");
+        let vec_report = fit["report"].clone();
+
+        let apply_args = json!({
+            "model": "tiny-dense",
+            "vector": vec_report,
+            "spec": {
+                "scale": 0.25,
+                "norm_matched": false,
+                "quants": ["fp32"],
+                "prompts": [[1, 2, 3]],
+                "generate": {"max_tokens": 2, "temperature": 0.0, "seed": 1}
+            }
+        });
+        let sweep_args = json!({
+            "model": "tiny-dense",
+            "vector": fit["report"].clone(),
+            "spec": {
+                "scales": [0.0, 0.25],
+                "norm_matched": false,
+                "quants": ["fp32"],
+                "prompts": [[1, 2, 3]],
+                "generate": {"max_tokens": 2, "temperature": 0.0, "seed": 1}
+            }
+        });
+
+        // Baseline: steering succeeds when guard is unlatched and mutation is enabled.
+        ctx.call(&admin, "steer-apply-ok", "steer_apply", apply_args.clone())
+            .expect("baseline steer_apply should succeed");
+
+        // 1. Disabling steering_mutation_enabled via steer_guard blocks steer_apply and steer_sweep.
+        ctx.call(
+            &admin,
+            "steer-kill-off",
+            "steer_guard",
+            json!({"action": "set_mutation_enabled", "enabled": false, "reason": "test kill-switch"}),
+        )
+        .expect("set_mutation_enabled false");
+        let err_apply = ctx
+            .call(&admin, "steer-apply-killed", "steer_apply", apply_args.clone())
+            .unwrap_err();
+        assert!(crate::ops::is_forbidden(&err_apply), "expected Forbidden, got: {err_apply:#}");
+        let err_sweep = steer_sweep(&ctx, sweep_args.clone(), &JobCtl::new("sweep-killed")).unwrap_err();
+        assert!(crate::ops::is_forbidden(&err_sweep), "expected Forbidden, got: {err_sweep:#}");
+
+        // Re-enable mutation kill-switch.
+        ctx.call(
+            &admin,
+            "steer-kill-on",
+            "steer_guard",
+            json!({"action": "set_mutation_enabled", "enabled": true, "reason": "restore"}),
+        )
+        .expect("set_mutation_enabled true");
+
+        // 2. Activating Tier-4 session latch blocks steer_apply and steer_sweep.
+        {
+            let mut g = ctx.steer_guard.lock().unwrap();
+            g.latch_tier4("test latch", chrono::Utc::now()).unwrap();
+        }
+        let err_latched_apply = ctx
+            .call(&admin, "steer-apply-latched", "steer_apply", apply_args.clone())
+            .unwrap_err();
+        assert!(
+            crate::ops::is_forbidden(&err_latched_apply),
+            "expected Forbidden when Tier-4 latched, got: {err_latched_apply:#}"
+        );
+        let err_latched_sweep =
+            steer_sweep(&ctx, sweep_args.clone(), &JobCtl::new("sweep-latched")).unwrap_err();
+        assert!(
+            crate::ops::is_forbidden(&err_latched_sweep),
+            "expected Forbidden when Tier-4 latched, got: {err_latched_sweep:#}"
+        );
+
+        // Admin reset clears Tier-4 latch and steer_apply works again.
+        ctx.call(
+            &admin,
+            "steer-reset-t4",
+            "steer_guard",
+            json!({"action": "admin_reset_tier4", "reason": "reviewed"}),
+        )
+        .expect("admin_reset_tier4");
+        ctx.call(&admin, "steer-apply-restored", "steer_apply", apply_args)
+            .expect("steer_apply after admin_reset_tier4");
     }
 }

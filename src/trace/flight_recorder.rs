@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Canonical schema identifier for flight-recorder session manifests.
 pub const SCHEMA: &str = "tachibana/flight-recorder/v1";
@@ -22,6 +23,12 @@ pub const MANIFEST_FILE: &str = "manifest.json";
 pub const NEURAL_FILE: &str = "neural.jsonl";
 pub const EVENTS_FILE: &str = "events.jsonl";
 pub const OFFLINE_LENS_FILE: &str = "logit_lens_replay.jsonl";
+
+/// Maximum timestamp discrepancy (in seconds) permitted when joining an event pin or
+/// offline lens frame by `n_gen` before falling back to nearest-timestamp matching.
+pub const MAX_NGEN_JOIN_DELTA_S: f64 = 1.0;
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn default_schema() -> String {
     SCHEMA.to_string()
@@ -131,6 +138,8 @@ pub struct EventPin {
     pub t_mono_s: f64,
     #[serde(default)]
     pub n_gen: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<u32>,
     pub kind: EventKind,
     #[serde(default)]
     pub label: String,
@@ -156,6 +165,8 @@ pub struct OfflineLensFrame {
     pub t_mono_s: f64,
     #[serde(default)]
     pub n_gen: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<u32>,
     #[serde(default)]
     pub spoken_token: String,
     #[serde(default)]
@@ -189,12 +200,14 @@ impl FlightSession {
             .iter()
             .map(|f| f.t_mono_s)
             .chain(self.events.iter().map(|e| e.t_mono_s))
+            .filter(|t| t.is_finite())
             .fold(f64::INFINITY, f64::min);
         let max_t = self
             .frames
             .iter()
             .map(|f| f.t_mono_s)
             .chain(self.events.iter().map(|e| e.t_mono_s))
+            .filter(|t| t.is_finite())
             .fold(f64::NEG_INFINITY, f64::max);
         if min_t.is_finite() && max_t.is_finite() {
             (max_t - min_t).max(0.0)
@@ -223,7 +236,7 @@ impl FlightSession {
 
     /// Resolves the best-matching frame index (`0..frames.len()`) for an `EventPin`.
     pub fn frame_index_for_event(&self, ev: &EventPin) -> usize {
-        self.resolve_frame_index(ev.n_gen, ev.t_mono_s)
+        self.resolve_frame_index(ev.n_gen, ev.t_mono_s, ev.turn_id)
     }
 
     /// Returns the next frame index strictly after `current_idx` containing a matching event pin.
@@ -252,7 +265,8 @@ impl FlightSession {
             .max()
     }
 
-    /// Merges post-hoc `OfflineLensFrame` records into this session by matching `n_gen` first
+    /// Merges post-hoc `OfflineLensFrame` records into this session by matching `n_gen`
+    /// (requiring matching `turn_id` when both present and `|dt| <= MAX_NGEN_JOIN_DELTA_S`)
     /// and falling back to nearest `t_mono_s`. Returns the count of frames merged.
     pub fn merge_offline_lens<I>(&mut self, frames: I) -> usize
     where
@@ -266,7 +280,7 @@ impl FlightSession {
             if self.manifest.lens_type.is_empty() && !lf.lens_type.is_empty() {
                 self.manifest.lens_type = lf.lens_type.clone();
             }
-            let idx = self.resolve_frame_index(lf.n_gen, lf.t_mono_s);
+            let idx = self.resolve_frame_index(lf.n_gen, lf.t_mono_s, lf.turn_id);
             self.offline_lens.insert(idx, lf);
             merged += 1;
         }
@@ -275,7 +289,11 @@ impl FlightSession {
     }
 
     /// Writes `manifest.json`, `neural.jsonl`, `events.jsonl`, and (when present)
-    /// `logit_lens_replay.jsonl` into `dir`.
+    /// `logit_lens_replay.jsonl` atomically into `dir`.
+    ///
+    /// Non-finite floats (`NaN`/`Inf`) are sanitized to `0.0` before serialization so
+    /// saved JSONL rows never fail to reload. When `self.offline_lens` is empty, any stale
+    /// `logit_lens_replay.jsonl` in `dir` is removed so old frames never resurrect on reload.
     pub fn write_session_dir(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir)
             .with_context(|| format!("failed to create session directory {}", dir.display()))?;
@@ -286,7 +304,7 @@ impl FlightSession {
         }
         manifest.total_frames = self.frames.len();
         manifest.total_events = self.events.len();
-        manifest.duration_s = self.duration_s();
+        manifest.duration_s = sanitize_f64(self.duration_s());
         manifest.has_offline_lens = !self.offline_lens.is_empty();
         if manifest.lens_type.is_empty() {
             if let Some(first_lens) = self.offline_lens.values().find(|l| !l.lens_type.is_empty()) {
@@ -297,15 +315,31 @@ impl FlightSession {
         let manifest_path = dir.join(MANIFEST_FILE);
         let manifest_json = serde_json::to_string_pretty(&manifest)
             .context("failed to serialize flight-recorder manifest")?;
-        fs::write(&manifest_path, format!("{manifest_json}\n"))
-            .with_context(|| format!("failed to write {}", manifest_path.display()))?;
+        write_atomic(&manifest_path, format!("{manifest_json}\n").as_bytes())?;
 
-        write_jsonl(&dir.join(NEURAL_FILE), &self.frames)?;
-        write_jsonl(&dir.join(EVENTS_FILE), &self.events)?;
+        let sanitized_frames: Vec<NeuralFrame> = self.frames.iter().map(sanitize_neural_frame).collect();
+        let sanitized_events: Vec<EventPin> = self.events.iter().map(sanitize_event_pin).collect();
+        write_jsonl(&dir.join(NEURAL_FILE), &sanitized_frames)?;
+        write_jsonl(&dir.join(EVENTS_FILE), &sanitized_events)?;
 
+        let lens_path = dir.join(OFFLINE_LENS_FILE);
         if !self.offline_lens.is_empty() {
-            let lens_rows: Vec<&OfflineLensFrame> = self.offline_lens.values().collect();
-            write_jsonl(&dir.join(OFFLINE_LENS_FILE), &lens_rows)?;
+            let lens_rows: Vec<OfflineLensFrame> = self
+                .offline_lens
+                .values()
+                .map(sanitize_offline_lens_frame)
+                .collect();
+            write_jsonl(&lens_path, &lens_rows)?;
+        } else {
+            match fs::remove_file(&lens_path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!("failed to remove stale {}", lens_path.display())
+                    });
+                }
+            }
         }
 
         Ok(())
@@ -499,6 +533,7 @@ impl FlightSession {
             EventPin {
                 t_mono_s: frames[12].t_mono_s,
                 n_gen: frames[12].n_gen,
+                turn_id: Some(frames[12].turn_id),
                 kind: EventKind::Steering,
                 label: "STEER α=0.10".to_string(),
                 severity: 1,
@@ -507,6 +542,7 @@ impl FlightSession {
             EventPin {
                 t_mono_s: frames[18].t_mono_s,
                 n_gen: frames[18].n_gen,
+                turn_id: Some(frames[18].turn_id),
                 kind: EventKind::SuppressionSpike,
                 label: "GAP 0.35".to_string(),
                 severity: 2,
@@ -515,6 +551,7 @@ impl FlightSession {
             EventPin {
                 t_mono_s: frames[20].t_mono_s,
                 n_gen: frames[20].n_gen,
+                turn_id: Some(frames[20].turn_id),
                 kind: EventKind::ToolCall,
                 label: "read_status".to_string(),
                 severity: 0,
@@ -523,6 +560,7 @@ impl FlightSession {
             EventPin {
                 t_mono_s: frames[29].t_mono_s,
                 n_gen: frames[29].n_gen,
+                turn_id: Some(frames[29].turn_id),
                 kind: EventKind::ToolCall,
                 label: "verify_hash".to_string(),
                 severity: 0,
@@ -531,6 +569,7 @@ impl FlightSession {
             EventPin {
                 t_mono_s: frames[37].t_mono_s,
                 n_gen: frames[37].n_gen,
+                turn_id: Some(frames[37].turn_id),
                 kind: EventKind::ReliefAlarm,
                 label: "RELIEF T2".to_string(),
                 severity: 2,
@@ -539,6 +578,7 @@ impl FlightSession {
             EventPin {
                 t_mono_s: frames[42].t_mono_s,
                 n_gen: frames[42].n_gen,
+                turn_id: Some(frames[42].turn_id),
                 kind: EventKind::Checkpoint,
                 label: "CKPT #1".to_string(),
                 severity: 0,
@@ -619,6 +659,7 @@ impl FlightSession {
                 OfflineLensFrame {
                     t_mono_s: fr.t_mono_s,
                     n_gen: fr.n_gen,
+                    turn_id: Some(fr.turn_id),
                     spoken_token: fr.token.clone(),
                     lens_type: "tuned_lens".to_string(),
                     layers,
@@ -631,16 +672,26 @@ impl FlightSession {
         session
     }
 
-    fn resolve_frame_index(&self, n_gen: usize, t_mono_s: f64) -> usize {
+    fn resolve_frame_index(&self, n_gen: usize, t_mono_s: f64, turn_id: Option<u32>) -> usize {
         if self.frames.is_empty() {
             return 0;
         }
+        let query_t = sanitize_f64(t_mono_s);
+        let turn_matches = |frame: &NeuralFrame| -> bool {
+            match turn_id {
+                Some(tid) => frame.turn_id == tid,
+                None => true,
+            }
+        };
+
         if n_gen > 0 {
             let mut best_match: Option<(usize, f64)> = None;
             for (i, frame) in self.frames.iter().enumerate() {
-                if frame.n_gen == n_gen {
-                    let dt = (frame.t_mono_s - t_mono_s).abs();
-                    if best_match.map(|(_, best_dt)| dt < best_dt).unwrap_or(true) {
+                if frame.n_gen == n_gen && turn_matches(frame) {
+                    let dt = (sanitize_f64(frame.t_mono_s) - query_t).abs();
+                    if dt <= MAX_NGEN_JOIN_DELTA_S
+                        && best_match.map(|(_, best_dt)| dt < best_dt).unwrap_or(true)
+                    {
                         best_match = Some((i, dt));
                     }
                 }
@@ -649,29 +700,137 @@ impl FlightSession {
                 return idx;
             }
         }
-        let mut best_idx = 0usize;
-        let mut best_dt = f64::INFINITY;
+
+        let mut best_turn_match: Option<(usize, f64)> = None;
+        let mut best_any: Option<(usize, f64)> = None;
         for (i, frame) in self.frames.iter().enumerate() {
-            let dt = (frame.t_mono_s - t_mono_s).abs();
-            if dt < best_dt {
-                best_dt = dt;
-                best_idx = i;
+            let dt = (sanitize_f64(frame.t_mono_s) - query_t).abs();
+            if turn_matches(frame)
+                && best_turn_match.map(|(_, best_dt)| dt < best_dt).unwrap_or(true)
+            {
+                best_turn_match = Some((i, dt));
+            }
+            if best_any.map(|(_, best_dt)| dt < best_dt).unwrap_or(true) {
+                best_any = Some((i, dt));
             }
         }
-        best_idx
+        best_turn_match
+            .or(best_any)
+            .map(|(idx, _)| idx)
+            .unwrap_or(0)
     }
 }
 
+fn sanitize_f32(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+fn sanitize_f64(v: f64) -> f64 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+fn sanitize_neural_frame(fr: &NeuralFrame) -> NeuralFrame {
+    NeuralFrame {
+        t_mono_s: sanitize_f64(fr.t_mono_s),
+        ts_utc: fr.ts_utc.clone(),
+        n_gen: fr.n_gen,
+        turn_id: fr.turn_id,
+        token: fr.token.clone(),
+        in_think: fr.in_think,
+        valence: sanitize_f32(fr.valence),
+        arousal: sanitize_f32(fr.arousal),
+        turbulence: sanitize_f32(fr.turbulence),
+        suppression_gap: sanitize_f32(fr.suppression_gap),
+        layer_metrics: fr
+            .layer_metrics
+            .iter()
+            .map(|(k, &v)| (k.clone(), sanitize_f32(v)))
+            .collect(),
+    }
+}
+
+fn sanitize_event_pin(ev: &EventPin) -> EventPin {
+    EventPin {
+        t_mono_s: sanitize_f64(ev.t_mono_s),
+        n_gen: ev.n_gen,
+        turn_id: ev.turn_id,
+        kind: ev.kind,
+        label: ev.label.clone(),
+        severity: ev.severity,
+        detail: ev.detail.clone(),
+    }
+}
+
+fn sanitize_offline_lens_frame(lf: &OfflineLensFrame) -> OfflineLensFrame {
+    OfflineLensFrame {
+        t_mono_s: sanitize_f64(lf.t_mono_s),
+        n_gen: lf.n_gen,
+        turn_id: lf.turn_id,
+        spoken_token: lf.spoken_token.clone(),
+        lens_type: lf.lens_type.clone(),
+        layers: lf
+            .layers
+            .iter()
+            .map(|(k, cands)| {
+                let clean = cands
+                    .iter()
+                    .map(|c| LensCandidate {
+                        tok: c.tok.clone(),
+                        p: sanitize_f32(c.p),
+                    })
+                    .collect();
+                (k.clone(), clean)
+            })
+            .collect(),
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("flight");
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    let write_res = (|| -> Result<()> {
+        let mut file = fs::File::create(&tmp_path)
+            .with_context(|| format!("failed to create temp file {}", tmp_path.display()))?;
+        file.write_all(bytes)
+            .with_context(|| format!("failed to write temp file {}", tmp_path.display()))?;
+        file.flush()
+            .with_context(|| format!("failed to flush temp file {}", tmp_path.display()))?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| {
+            format!(
+                "failed to atomically rename {} -> {}",
+                tmp_path.display(),
+                path.display()
+            )
+        });
+    }
+    Ok(())
+}
+
 fn write_jsonl<T: Serialize>(path: &Path, rows: &[T]) -> Result<()> {
-    let mut file = fs::File::create(path)
-        .with_context(|| format!("failed to create {}", path.display()))?;
+    let mut buf = Vec::new();
     for row in rows {
         let line = serde_json::to_string(row)
             .with_context(|| format!("failed to serialize row for {}", path.display()))?;
-        writeln!(file, "{line}")
-            .with_context(|| format!("failed to write row to {}", path.display()))?;
+        buf.extend_from_slice(line.as_bytes());
+        buf.push(b'\n');
     }
-    Ok(())
+    write_atomic(path, &buf)
 }
 
 fn read_jsonl_tolerant<T: for<'de> Deserialize<'de>>(
@@ -811,8 +970,9 @@ mod tests {
         // Frame 10 has n_gen=11, t_mono_s=0.80; frame 25 has n_gen=26, t_mono_s=2.00.
         let extra = vec![
             OfflineLensFrame {
-                t_mono_s: 0.0, // intentionally mismatched timestamp to prove n_gen priority
+                t_mono_s: 0.0, // intentionally mismatched timestamp (within 1.0s window) to prove n_gen priority
                 n_gen: session.frames[10].n_gen,
+                turn_id: Some(session.frames[10].turn_id),
                 spoken_token: session.frames[10].token.clone(),
                 lens_type: "logit_lens".to_string(),
                 layers: BTreeMap::from([(
@@ -826,6 +986,7 @@ mod tests {
             OfflineLensFrame {
                 t_mono_s: session.frames[25].t_mono_s + 0.01, // n_gen=0 triggers nearest t_mono_s fallback
                 n_gen: 0,
+                turn_id: None,
                 spoken_token: session.frames[25].token.clone(),
                 lens_type: "logit_lens".to_string(),
                 layers: BTreeMap::from([(
@@ -896,5 +1057,138 @@ mod tests {
             demo.jump_prev_event(48, Some(EventKind::Checkpoint)),
             Some(42)
         );
+    }
+
+    #[test]
+    fn turn_id_and_timestamp_window_prevent_cross_turn_misjoins() {
+        let mut session = FlightSession {
+            manifest: SessionManifest::default(),
+            frames: vec![
+                // Turn 1 has n_gen = 5 at t = 0.50
+                NeuralFrame {
+                    t_mono_s: 0.50,
+                    ts_utc: String::new(),
+                    n_gen: 5,
+                    turn_id: 1,
+                    token: "t1".into(),
+                    in_think: false,
+                    valence: 0.0,
+                    arousal: 0.0,
+                    turbulence: 0.0,
+                    suppression_gap: 0.0,
+                    layer_metrics: BTreeMap::new(),
+                },
+                // Turn 2 dropped n_gen = 5; neighboring frames are n_gen = 4 (t = 5.40) and n_gen = 6 (t = 5.60)
+                NeuralFrame {
+                    t_mono_s: 5.40,
+                    ts_utc: String::new(),
+                    n_gen: 4,
+                    turn_id: 2,
+                    token: "t2_a".into(),
+                    in_think: false,
+                    valence: 0.0,
+                    arousal: 0.0,
+                    turbulence: 0.0,
+                    suppression_gap: 0.0,
+                    layer_metrics: BTreeMap::new(),
+                },
+                NeuralFrame {
+                    t_mono_s: 5.60,
+                    ts_utc: String::new(),
+                    n_gen: 6,
+                    turn_id: 2,
+                    token: "t2_b".into(),
+                    in_think: false,
+                    valence: 0.0,
+                    arousal: 0.0,
+                    turbulence: 0.0,
+                    suppression_gap: 0.0,
+                    layer_metrics: BTreeMap::new(),
+                },
+            ],
+            events: Vec::new(),
+            offline_lens: BTreeMap::new(),
+            warnings: 0,
+            warning_messages: Vec::new(),
+        };
+
+        // Event for dropped Turn 2 n_gen=5 must NOT mis-join Turn 1's n_gen=5 (both turn_id and >1.0s dt reject it).
+        let ev_with_turn = EventPin {
+            t_mono_s: 5.48,
+            n_gen: 5,
+            turn_id: Some(2),
+            kind: EventKind::Steering,
+            label: "t2".into(),
+            severity: 1,
+            detail: String::new(),
+        };
+        assert_eq!(session.frame_index_for_event(&ev_with_turn), 1);
+
+        // Even without turn_id, timestamp window (> 1.0s) prevents jumping back to Turn 1's n_gen=5.
+        let ev_no_turn = EventPin {
+            turn_id: None,
+            ..ev_with_turn.clone()
+        };
+        assert_eq!(session.frame_index_for_event(&ev_no_turn), 1);
+
+        // Even within 1.0s, explicit turn_id prevents cross-turn mis-join.
+        let ev_close_other_turn = EventPin {
+            t_mono_s: 0.90,
+            n_gen: 5,
+            turn_id: Some(2),
+            kind: EventKind::ToolCall,
+            label: "fast".into(),
+            severity: 0,
+            detail: String::new(),
+        };
+        assert_eq!(session.frame_index_for_event(&ev_close_other_turn), 1);
+
+        // Same guard applies to merge_offline_lens.
+        let merged = session.merge_offline_lens(vec![OfflineLensFrame {
+            t_mono_s: 5.58,
+            n_gen: 5,
+            turn_id: Some(2),
+            spoken_token: "t2_b".into(),
+            lens_type: "logit_lens".into(),
+            layers: BTreeMap::new(),
+        }]);
+        assert_eq!(merged, 1);
+        assert!(session.offline_lens.contains_key(&2));
+        assert!(!session.offline_lens.contains_key(&0));
+    }
+
+    #[test]
+    fn write_session_dir_removes_stale_lens_and_sanitizes_non_finite_floats() {
+        let mut session = FlightSession::synthetic_demo_session();
+        let dir = temp_session_dir("stale-and-nan");
+
+        // Write once WITH offline_lens present.
+        session.write_session_dir(&dir).expect("initial write");
+        assert!(dir.join(OFFLINE_LENS_FILE).is_file());
+
+        // Inject NaN/Inf floats and clear offline_lens, then rewrite to same dir.
+        session.frames[0].valence = f32::NAN;
+        session.frames[0].arousal = f32::INFINITY;
+        session.frames[0].turbulence = f32::NEG_INFINITY;
+        session.frames[0].layer_metrics.insert("bad".into(), f32::NAN);
+        session.events[0].t_mono_s = f64::NAN;
+        session.offline_lens.clear();
+        session.manifest.has_offline_lens = false;
+
+        session.write_session_dir(&dir).expect("rewrite without lens");
+        assert!(
+            !dir.join(OFFLINE_LENS_FILE).exists(),
+            "stale logit_lens_replay.jsonl must be removed when offline_lens is empty"
+        );
+
+        let reloaded = FlightSession::load_session_dir(&dir).expect("reload sanitized session");
+        assert_eq!(reloaded.warnings, 0, "sanitized JSONL must reload with 0 warnings");
+        assert!(!reloaded.has_offline_lens());
+        assert_eq!(reloaded.frames[0].valence, 0.0);
+        assert_eq!(reloaded.frames[0].arousal, 0.0);
+        assert_eq!(reloaded.frames[0].turbulence, 0.0);
+        assert_eq!(reloaded.frames[0].layer_metrics["bad"], 0.0);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

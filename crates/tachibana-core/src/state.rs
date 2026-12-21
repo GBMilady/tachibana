@@ -15,6 +15,121 @@ use crate::tensor::{f16_to_f32, f32_to_f16};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 
+/// Stack-buffered 4 KiB chunk writer for safe, zero-allocation serialization of KV/recurrent pages.
+struct ChunkFeeder<'a, F: FnMut(&[u8])> {
+    buf: [u8; 4096],
+    used: usize,
+    feed: &'a mut F,
+}
+
+impl<'a, F: FnMut(&[u8])> ChunkFeeder<'a, F> {
+    #[inline]
+    fn new(feed: &'a mut F) -> Self {
+        Self {
+            buf: [0u8; 4096],
+            used: 0,
+            feed,
+        }
+    }
+
+    #[inline]
+    fn flush(&mut self) {
+        if self.used > 0 {
+            (self.feed)(&self.buf[..self.used]);
+            self.used = 0;
+        }
+    }
+
+    #[inline]
+    fn push_bytes(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let space = self.buf.len() - self.used;
+            if space == 0 {
+                self.flush();
+                continue;
+            }
+            let take = space.min(bytes.len());
+            self.buf[self.used..self.used + take].copy_from_slice(&bytes[..take]);
+            self.used += take;
+            bytes = &bytes[take..];
+        }
+    }
+
+    #[inline]
+    fn push_u8(&mut self, b: u8) {
+        if self.used == self.buf.len() {
+            self.flush();
+        }
+        self.buf[self.used] = b;
+        self.used += 1;
+    }
+
+    #[inline]
+    fn push_u64(&mut self, v: u64) {
+        self.push_bytes(&v.to_le_bytes());
+    }
+
+    #[inline]
+    fn push_f32_slice(&mut self, mut xs: &[f32]) {
+        while !xs.is_empty() {
+            let space_elems = (self.buf.len() - self.used) / 4;
+            if space_elems == 0 {
+                self.flush();
+                continue;
+            }
+            let take = space_elems.min(xs.len());
+            let mut off = self.used;
+            for &x in &xs[..take] {
+                self.buf[off..off + 4].copy_from_slice(&x.to_bits().to_le_bytes());
+                off += 4;
+            }
+            self.used = off;
+            xs = &xs[take..];
+        }
+    }
+
+    #[inline]
+    fn push_u16_slice(&mut self, mut xs: &[u16]) {
+        while !xs.is_empty() {
+            let space_elems = (self.buf.len() - self.used) / 2;
+            if space_elems == 0 {
+                self.flush();
+                continue;
+            }
+            let take = space_elems.min(xs.len());
+            let mut off = self.used;
+            for &x in &xs[..take] {
+                self.buf[off..off + 2].copy_from_slice(&x.to_le_bytes());
+                off += 2;
+            }
+            self.used = off;
+            xs = &xs[take..];
+        }
+    }
+
+    #[inline]
+    fn push_i8_slice(&mut self, mut xs: &[i8]) {
+        while !xs.is_empty() {
+            let space = self.buf.len() - self.used;
+            if space == 0 {
+                self.flush();
+                continue;
+            }
+            let take = space.min(xs.len());
+            for (dst, &src) in self.buf[self.used..self.used + take].iter_mut().zip(&xs[..take]) {
+                *dst = src as u8;
+            }
+            self.used += take;
+            xs = &xs[take..];
+        }
+    }
+
+    #[inline]
+    fn finish(mut self) {
+        self.flush();
+    }
+}
+
 /// Number of token positions stored per copy-on-write KV page.
 ///
 /// 32 tokens per page keeps every head's page L1-cache-resident (`32 * head_dim * 4 B`)
@@ -733,6 +848,83 @@ impl PagedKvLayer {
         (&flat[kv_head].0, &flat[kv_head].1)
     }
 
+    /// Returns `true` if the legacy contiguous `diag_flat` buffer has been materialized.
+    #[inline]
+    pub fn is_diag_flat_initialized(&self) -> bool {
+        self.diag_flat.get().is_some()
+    }
+
+    /// Lightweight `(Arc::as_ptr, active_len)` identities for every resident `Arc<KvPage>`.
+    ///
+    /// Comparing snapshots takes O(pages) time and verifies without touching `diag_flat`
+    /// that no shared page was replaced, appended to, or truncated.
+    pub fn kv_page_identity(&self) -> Vec<(usize, usize)> {
+        self.pages
+            .iter()
+            .map(|p| (Arc::as_ptr(p) as usize, p.len))
+            .collect()
+    }
+
+    /// Streams raw little-endian bytes of all resident KV pages in 4 KiB stack-buffered chunks
+    /// directly from `Arc<KvPage>` storage WITHOUT ever touching `diag_flat`.
+    pub fn visit_raw_pages(&self, mut feed: impl FnMut(&[u8])) {
+        let mut w = ChunkFeeder::new(&mut feed);
+        w.push_u64(self.n_kv_heads as u64);
+        w.push_u64(self.head_dim as u64);
+        w.push_u64(self.len as u64);
+        let dtype_label = self.dtype.label().as_bytes();
+        w.push_u64(dtype_label.len() as u64);
+        w.push_bytes(dtype_label);
+        w.push_u64(self.pages.len() as u64);
+
+        for page in &self.pages {
+            w.push_u64(page.len as u64);
+            let active = page.len * self.head_dim;
+            match &page.storage {
+                KvPageStorage::F32 { k, v } => {
+                    w.push_u8(0);
+                    for g in 0..self.n_kv_heads {
+                        let ks = &k[g][..active.min(k[g].len())];
+                        w.push_u64(ks.len() as u64);
+                        w.push_f32_slice(ks);
+                        let vs = &v[g][..active.min(v[g].len())];
+                        w.push_u64(vs.len() as u64);
+                        w.push_f32_slice(vs);
+                    }
+                }
+                KvPageStorage::F16 { k, v } => {
+                    w.push_u8(1);
+                    for g in 0..self.n_kv_heads {
+                        let ks = &k[g][..active.min(k[g].len())];
+                        w.push_u64(ks.len() as u64);
+                        w.push_u16_slice(ks);
+                        let vs = &v[g][..active.min(v[g].len())];
+                        w.push_u64(vs.len() as u64);
+                        w.push_u16_slice(vs);
+                    }
+                }
+                KvPageStorage::Q8_0 { k, k_scales, v, v_scales } => {
+                    w.push_u8(2);
+                    for g in 0..self.n_kv_heads {
+                        let ks = &k[g][..active.min(k[g].len())];
+                        w.push_u64(ks.len() as u64);
+                        w.push_i8_slice(ks);
+                        let ksc = &k_scales[g][..page.len.min(k_scales[g].len())];
+                        w.push_u64(ksc.len() as u64);
+                        w.push_f32_slice(ksc);
+                        let vs = &v[g][..active.min(v[g].len())];
+                        w.push_u64(vs.len() as u64);
+                        w.push_i8_slice(vs);
+                        let vsc = &v_scales[g][..page.len.min(v_scales[g].len())];
+                        w.push_u64(vsc.len() as u64);
+                        w.push_f32_slice(vsc);
+                    }
+                }
+            }
+        }
+        w.finish();
+    }
+
     /// Total page capacity bytes referenced by this layer (counting shared pages).
     pub fn resident_bytes(&self) -> usize {
         self.pages.iter().map(|p| p.resident_bytes()).sum()
@@ -775,6 +967,28 @@ impl RecurrentLayerState {
         let c = if Arc::strong_count(&self.conv_state) == 1 { self.conv_state.capacity() * 4 } else { 0 };
         let s = if Arc::strong_count(&self.ssm_state) == 1 { self.ssm_state.capacity() * 4 } else { 0 };
         c + s
+    }
+
+    /// Lightweight identity `(conv_ptr, conv_len, ssm_ptr, ssm_len, step)` for O(1) CoW checks.
+    pub fn state_identity(&self) -> (usize, usize, usize, usize, usize) {
+        (
+            Arc::as_ptr(&self.conv_state) as usize,
+            self.conv_state.len(),
+            Arc::as_ptr(&self.ssm_state) as usize,
+            self.ssm_state.len(),
+            self.step,
+        )
+    }
+
+    /// Streams raw little-endian bytes of recurrent buffers in 4 KiB stack-buffered chunks.
+    pub fn visit_raw_bytes(&self, mut feed: impl FnMut(&[u8])) {
+        let mut w = ChunkFeeder::new(&mut feed);
+        w.push_u64(self.step as u64);
+        w.push_u64(self.conv_state.len() as u64);
+        w.push_f32_slice(&self.conv_state);
+        w.push_u64(self.ssm_state.len() as u64);
+        w.push_f32_slice(&self.ssm_state);
+        w.finish();
     }
 }
 
@@ -898,6 +1112,39 @@ impl LayerState {
             LayerState::Kv(kv) | LayerState::Hybrid { kv, .. } => (kv.page_count(), kv.shared_page_count()),
             LayerState::Recurrent(_) => (0, 0),
         }
+    }
+
+    /// Streams raw layer state bytes in 4 KiB chunks directly from paged/recurrent storage
+    /// without ever materializing `PagedKvLayer::diag_flat`.
+    pub fn visit_raw_pages(&self, mut feed: impl FnMut(&[u8])) {
+        match self {
+            LayerState::Kv(kv) => {
+                feed(&[0u8]);
+                kv.visit_raw_pages(feed);
+            }
+            LayerState::Recurrent(rec) => {
+                feed(&[1u8]);
+                rec.visit_raw_bytes(feed);
+            }
+            LayerState::Hybrid { kv, recurrent } => {
+                feed(&[2u8]);
+                kv.visit_raw_pages(&mut feed);
+                recurrent.visit_raw_bytes(feed);
+            }
+        }
+    }
+
+    /// Lightweight `(Arc::as_ptr, active_len)` KV page identities (empty for pure recurrent layers).
+    pub fn kv_page_identity(&self) -> Vec<(usize, usize)> {
+        match self {
+            LayerState::Kv(kv) | LayerState::Hybrid { kv, .. } => kv.kv_page_identity(),
+            LayerState::Recurrent(_) => Vec::new(),
+        }
+    }
+
+    /// Returns `true` if this layer has materialized the legacy contiguous `diag_flat` buffer.
+    pub fn is_diag_flat_initialized(&self) -> bool {
+        self.as_kv().is_some_and(PagedKvLayer::is_diag_flat_initialized)
     }
 }
 
@@ -1079,5 +1326,62 @@ mod tests {
         assert_eq!(r.step, 0);
         assert!(r.conv_state.iter().all(|&x| x == 0.0));
         assert!(r.ssm_state.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn visit_raw_pages_and_identity_never_initialize_diag_flat() {
+        for dtype in [KvDtype::F32, KvDtype::F16, KvDtype::Q8_0] {
+            let mut parent = PagedKvLayer::new_with_dtype(2, 4, dtype);
+            let n_init = KV_PAGE_TOKENS + 9;
+            for t in 0..n_init {
+                let k: Vec<f32> = (0..8).map(|i| (t * 7 + i) as f32 * 0.25).collect();
+                let v: Vec<f32> = (0..8).map(|i| -((t * 5 + i) as f32 * 0.5)).collect();
+                parent.push(&k, &v);
+            }
+            assert_eq!(parent.page_count(), 2);
+            assert!(!parent.is_diag_flat_initialized());
+
+            let parent_id = parent.kv_page_identity();
+            assert_eq!(parent_id.len(), 2);
+            assert_eq!(parent_id[0].1, KV_PAGE_TOKENS);
+            assert_eq!(parent_id[1].1, 9);
+
+            let mut bytes_a = Vec::new();
+            parent.visit_raw_pages(|chunk| bytes_a.extend_from_slice(chunk));
+            assert!(!bytes_a.is_empty());
+            assert!(!parent.is_diag_flat_initialized(), "visit_raw_pages must never touch diag_flat ({dtype:?})");
+
+            let mut child = parent.clone();
+            assert_eq!(child.kv_page_identity(), parent_id);
+            child.push(&[42.0; 8], &[-42.0; 8]);
+
+            // Page 0 stays shared (same ptr + len); tail page 1 forked to a new Arc address.
+            let child_id = child.kv_page_identity();
+            assert_eq!(child_id[0], parent_id[0]);
+            assert_ne!(child_id[1].0, parent_id[1].0);
+            assert_eq!(child_id[1].1, 10);
+            assert_eq!(parent.kv_page_identity(), parent_id);
+
+            let mut bytes_b = Vec::new();
+            child.visit_raw_pages(|chunk| bytes_b.extend_from_slice(chunk));
+            assert_ne!(bytes_a, bytes_b);
+            assert!(!parent.is_diag_flat_initialized());
+            assert!(!child.is_diag_flat_initialized());
+        }
+
+        // LayerState::Hybrid delegates both KV and recurrent bytes without touching diag_flat.
+        let mut kv = PagedKvLayer::new(1, 4);
+        for t in 0..(KV_PAGE_TOKENS + 2) {
+            kv.push(&[t as f32; 4], &[-(t as f32); 4]);
+        }
+        let hybrid = LayerState::Hybrid {
+            kv,
+            recurrent: RecurrentLayerState::new(3, 5),
+        };
+        let mut h_bytes = Vec::new();
+        hybrid.visit_raw_pages(|c| h_bytes.extend_from_slice(c));
+        assert!(!h_bytes.is_empty());
+        assert!(!hybrid.is_diag_flat_initialized());
+        assert_eq!(hybrid.kv_page_identity().len(), 2);
     }
 }

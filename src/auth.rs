@@ -633,6 +633,12 @@ impl Principal {
     }
 }
 
+/// Returns the authenticated principal for the active bus call on this thread, or `None`
+/// when invoked directly in-process outside `Ctx::call`.
+pub fn current_principal() -> Option<Principal> {
+    crate::bus::caller().map(|c| c.principal)
+}
+
 // ---- persistent records --------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

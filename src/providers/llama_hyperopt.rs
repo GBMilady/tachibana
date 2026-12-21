@@ -28,17 +28,27 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Hard cap on accumulated streaming completion response bytes (16 MiB) to prevent OOM.
+pub const MAX_STREAM_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const HEADER_SHADOW_TOKEN: &str = "X-Shadow-Token";
 const HEADER_STEERING_TOKEN: &str = "X-Steering-Token";
 
 fn default_timeout_secs() -> u64 {
     300
+}
+
+fn default_stream_read_timeout_ms() -> u64 {
+    15_000
+}
+
+fn default_stream_max_idle_ms() -> u64 {
+    300_000
 }
 
 fn default_top_logprobs_max_k() -> usize {
@@ -67,6 +77,12 @@ pub struct LlamaHyperoptConfig {
     /// HTTP request timeout in seconds for non-streaming requests.
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
+    /// Socket read timeout in milliseconds for streaming SSE clients (default: 15,000 ms).
+    #[serde(default = "default_stream_read_timeout_ms")]
+    pub stream_read_timeout_ms: u64,
+    /// Maximum cumulative idle budget in milliseconds for `/shadow/stream` before exiting cleanly (default: 300,000 ms).
+    #[serde(default = "default_stream_max_idle_ms")]
+    pub stream_max_idle_ms: u64,
     /// Optional fallback model identifier when `/v1/models` returns an empty list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
@@ -84,6 +100,8 @@ impl fmt::Debug for LlamaHyperoptConfig {
             .field("shadow_token", &self.shadow_token.as_ref().map(|_| "[REDACTED]"))
             .field("steering_token", &self.steering_token.as_ref().map(|_| "[REDACTED]"))
             .field("timeout_secs", &self.timeout_secs)
+            .field("stream_read_timeout_ms", &self.stream_read_timeout_ms)
+            .field("stream_max_idle_ms", &self.stream_max_idle_ms)
             .field("default_model", &self.default_model)
             .field("top_logprobs_max_k", &self.top_logprobs_max_k)
             .finish()
@@ -99,6 +117,8 @@ impl LlamaHyperoptConfig {
             shadow_token: None,
             steering_token: None,
             timeout_secs: default_timeout_secs(),
+            stream_read_timeout_ms: default_stream_read_timeout_ms(),
+            stream_max_idle_ms: default_stream_max_idle_ms(),
             default_model: None,
             top_logprobs_max_k: default_top_logprobs_max_k(),
         }
@@ -121,6 +141,16 @@ impl LlamaHyperoptConfig {
 
     pub fn with_timeout_secs(mut self, secs: u64) -> Self {
         self.timeout_secs = secs.max(1);
+        self
+    }
+
+    pub fn with_stream_read_timeout(mut self, timeout: Duration) -> Self {
+        self.stream_read_timeout_ms = (timeout.as_millis() as u64).max(1);
+        self
+    }
+
+    pub fn with_stream_max_idle(mut self, max_idle: Duration) -> Self {
+        self.stream_max_idle_ms = (max_idle.as_millis() as u64).max(1);
         self
     }
 
@@ -872,8 +902,8 @@ pub fn extract_speculative_stats(root: &Value) -> Option<SpeculativeStats> {
 pub struct LlamaHyperoptProvider {
     cfg: LlamaHyperoptConfig,
     client: reqwest::blocking::Client,
-    /// Separate HTTP client without a fixed read timeout for long-lived `/shadow/stream` SSE.
-    stream_client: reqwest::blocking::Client,
+    /// Separate async HTTP client with an explicit `read_timeout` for `/shadow/stream` SSE.
+    stream_client: reqwest::Client,
     cached_descriptors: RwLock<HashMap<String, ModelDescriptor>>,
 }
 
@@ -886,9 +916,13 @@ impl LlamaHyperoptProvider {
             .timeout(Duration::from_secs(cfg.timeout_secs.max(1)))
             .build()
             .context("building llama_hyperopt HTTP client")?;
-        let stream_client = reqwest::blocking::Client::builder()
+        let stream_read_timeout = Duration::from_millis(cfg.stream_read_timeout_ms.max(1));
+        let stream_max_idle = Duration::from_millis(cfg.stream_max_idle_ms.max(1));
+        let transport_read_timeout = stream_read_timeout.max(stream_max_idle);
+        let stream_client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(cfg.timeout_secs.clamp(1, 30)))
+            .read_timeout(transport_read_timeout)
             .build()
             .context("building llama_hyperopt SSE client")?;
         Ok(Self {
@@ -1183,7 +1217,7 @@ impl LlamaHyperoptProvider {
     /// [`ShadowEvent`] frames to `on_event`.
     ///
     /// Stops cleanly when `cancel` becomes `true`, `on_event` returns `false`, `data: [DONE]`
-    /// is received, or the server closes the stream.
+    /// is received, the cumulative idle budget is exceeded, or the server closes the stream.
     pub fn stream_shadow<F>(&self, cancel: &AtomicBool, mut on_event: F) -> Result<ShadowStreamSummary>
     where
         F: FnMut(ShadowEvent) -> bool,
@@ -1197,62 +1231,160 @@ impl LlamaHyperoptProvider {
             });
         }
         let url = self.root_endpoint("/shadow/stream");
+        let read_timeout = Duration::from_millis(self.cfg.stream_read_timeout_ms.max(1));
+        let max_idle = Duration::from_millis(self.cfg.stream_max_idle_ms.max(1));
+
         let mut req = self
-            .with_api_key(self.stream_client.get(&url))
+            .stream_client
+            .get(&url)
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .header(reqwest::header::CACHE_CONTROL, "no-cache");
+        if let Some(ref k) = self.cfg.api_key {
+            req = req.bearer_auth(k);
+        }
         if let Some(ref tok) = self.cfg.shadow_token {
             req = req.header(HEADER_SHADOW_TOKEN, tok);
         }
-        let resp = req.send().with_context(|| format!("GET {url}"))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let err_text = resp.text().unwrap_or_default();
-            bail!("GET {url} failed with HTTP {status}: {err_text}");
-        }
 
-        let mut reader = BufReader::new(resp);
-        let mut line_buf = Vec::new();
-        let mut current_event_name: Option<String> = None;
-        let mut summary = ShadowStreamSummary::default();
+        let fut = async move {
+            let mut summary = ShadowStreamSummary::default();
+            let mut last_activity = Instant::now();
 
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                summary.cancelled = true;
-                break;
-            }
-            let Some(line) = read_bounded_sse_line(&mut reader, &mut line_buf)? else {
-                break;
+            // Wait for initial response headers with bounded timeout polling so a stalled
+            // server that never sends headers cannot pin the thread past `read_timeout`.
+            let send_fut = req.send();
+            tokio::pin!(send_fut);
+            let mut resp = loop {
+                if cancel.load(Ordering::Relaxed) {
+                    summary.cancelled = true;
+                    return Ok(summary);
+                }
+                match tokio::time::timeout(read_timeout, &mut send_fut).await {
+                    Ok(Ok(r)) => break r,
+                    Ok(Err(err)) if err.is_timeout() => {
+                        if cancel.load(Ordering::Relaxed) {
+                            summary.cancelled = true;
+                            return Ok(summary);
+                        }
+                        if last_activity.elapsed() >= max_idle {
+                            return Ok(summary);
+                        }
+                        return Err(err).with_context(|| format!("GET {url}"));
+                    }
+                    Ok(Err(err)) => return Err(err).with_context(|| format!("GET {url}")),
+                    Err(_elapsed) => {
+                        if cancel.load(Ordering::Relaxed) {
+                            summary.cancelled = true;
+                            return Ok(summary);
+                        }
+                        if last_activity.elapsed() >= max_idle {
+                            return Ok(summary);
+                        }
+                    }
+                }
             };
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                current_event_name = None;
-                continue;
+
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let err_text = resp.text().await.unwrap_or_default();
+                bail!("GET {url} failed with HTTP {status}: {err_text}");
             }
-            if let Some(ev_name) = trimmed.strip_prefix("event:") {
-                let name = ev_name.trim();
-                current_event_name = (!name.is_empty()).then(|| name.to_string());
-                continue;
-            }
-            if let Some(event) = parse_shadow_sse_line_with_event(current_event_name.as_deref(), trimmed)? {
-                let is_done = matches!(event, ShadowEvent::Done);
-                if matches!(event, ShadowEvent::Token(_)) {
-                    summary.tokens_seen += 1;
-                }
-                summary.events_received += 1;
-                let keep_going = on_event(event);
-                if is_done {
-                    summary.saw_done = true;
-                    break;
-                }
-                if !keep_going || cancel.load(Ordering::Relaxed) {
+
+            let mut pending = Vec::<u8>::new();
+            let mut current_event_name: Option<String> = None;
+            last_activity = Instant::now();
+
+            'stream: loop {
+                if cancel.load(Ordering::Relaxed) {
                     summary.cancelled = true;
                     break;
                 }
-            }
-        }
+                let chunk_opt = match tokio::time::timeout(read_timeout, resp.chunk()).await {
+                    Ok(Ok(opt)) => opt,
+                    Ok(Err(err)) if is_reqwest_timeout_or_wouldblock(&err) => {
+                        if cancel.load(Ordering::Relaxed) {
+                            summary.cancelled = true;
+                        }
+                        break;
+                    }
+                    Ok(Err(err)) => return Err(err).with_context(|| format!("reading SSE chunk from {url}")),
+                    Err(_elapsed) => {
+                        if cancel.load(Ordering::Relaxed) {
+                            summary.cancelled = true;
+                            break;
+                        }
+                        if last_activity.elapsed() >= max_idle {
+                            break;
+                        }
+                        continue;
+                    }
+                };
 
-        Ok(summary)
+                let Some(chunk) = chunk_opt else {
+                    if !pending.is_empty() {
+                        let line = String::from_utf8_lossy(&pending).into_owned();
+                        pending.clear();
+                        if !process_shadow_sse_line(
+                            &line,
+                            &mut current_event_name,
+                            &mut summary,
+                            cancel,
+                            &mut on_event,
+                        )? {
+                            break;
+                        }
+                    }
+                    break;
+                };
+
+                if chunk.is_empty() {
+                    continue;
+                }
+                last_activity = Instant::now();
+
+                let mut start = 0usize;
+                for (i, &b) in chunk.iter().enumerate() {
+                    if b == b'\n' {
+                        let seg = &chunk[start..=i];
+                        if pending.len() + seg.len() > MAX_SSE_LINE_BYTES {
+                            bail!("SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit");
+                        }
+                        pending.extend_from_slice(seg);
+                        let line = String::from_utf8_lossy(&pending).into_owned();
+                        pending.clear();
+                        start = i + 1;
+                        if !process_shadow_sse_line(
+                            &line,
+                            &mut current_event_name,
+                            &mut summary,
+                            cancel,
+                            &mut on_event,
+                        )? {
+                            break 'stream;
+                        }
+                    }
+                }
+                if start < chunk.len() {
+                    let rem = &chunk[start..];
+                    if pending.len() + rem.len() > MAX_SSE_LINE_BYTES {
+                        bail!("SSE line exceeded {MAX_SSE_LINE_BYTES} byte limit");
+                    }
+                    pending.extend_from_slice(rem);
+                }
+            }
+
+            Ok(summary)
+        };
+
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.block_on(fut)
+        } else {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("building tokio runtime for shadow SSE stream")?;
+            rt.block_on(fut)
+        }
     }
 
     /// Loads a typed [`LlamaHyperoptModel`] handle directly.
@@ -1580,11 +1712,18 @@ impl ProviderModel for LlamaHyperoptModel {
             let mut completion_tokens = None;
             let mut timings = None;
             let mut spec_stats: Option<SpeculativeStats> = None;
+            let mut stream_bytes: usize = 0;
 
             loop {
                 let Some(line) = read_bounded_sse_line(&mut reader, &mut line_buf)? else {
                     break;
                 };
+                stream_bytes = stream_bytes.saturating_add(line.len());
+                if stream_bytes > MAX_STREAM_RESPONSE_BYTES {
+                    bail!(
+                        "SSE streaming response from {url} exceeded {MAX_STREAM_RESPONSE_BYTES} byte limit"
+                    );
+                }
                 let trimmed = line.trim();
                 let Some(data) = trimmed.strip_prefix("data:") else { continue };
                 let data = data.trim();
@@ -1640,6 +1779,16 @@ impl ProviderModel for LlamaHyperoptModel {
                 let mut lps = Self::parse_logprobs(choice);
                 let first_lp = lps.first().cloned();
                 logprobs.append(&mut lps);
+                let next_accumulated = text
+                    .len()
+                    .saturating_add(reasoning.len())
+                    .saturating_add(delta_text.len())
+                    .saturating_add(delta_reasoning.len());
+                if next_accumulated > MAX_STREAM_RESPONSE_BYTES {
+                    bail!(
+                        "SSE streaming completion body from {url} exceeded {MAX_STREAM_RESPONSE_BYTES} byte limit"
+                    );
+                }
                 if !delta_text.is_empty() {
                     text.push_str(delta_text);
                 }
@@ -1851,10 +2000,70 @@ fn parse_optional_json_body(resp: reqwest::blocking::Response, url: &str) -> Res
     serde_json::from_str(&text).with_context(|| format!("parsing JSON from {url}"))
 }
 
+fn is_reqwest_timeout_or_wouldblock(err: &reqwest::Error) -> bool {
+    if err.is_timeout() {
+        return true;
+    }
+    let mut source = std::error::Error::source(err);
+    while let Some(s) = source {
+        if let Some(io_err) = s.downcast_ref::<io::Error>() {
+            if matches!(io_err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) {
+                return true;
+            }
+        }
+        source = s.source();
+    }
+    false
+}
+
+/// Processes one decoded SSE line for `stream_shadow`; returns `Ok(false)` when the stream should stop.
+fn process_shadow_sse_line<F>(
+    line: &str,
+    current_event_name: &mut Option<String>,
+    summary: &mut ShadowStreamSummary,
+    cancel: &AtomicBool,
+    on_event: &mut F,
+) -> Result<bool>
+where
+    F: FnMut(ShadowEvent) -> bool,
+{
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        *current_event_name = None;
+        return Ok(true);
+    }
+    if let Some(ev_name) = trimmed.strip_prefix("event:") {
+        let name = ev_name.trim();
+        *current_event_name = (!name.is_empty()).then(|| name.to_string());
+        return Ok(true);
+    }
+    if let Some(event) = parse_shadow_sse_line_with_event(current_event_name.as_deref(), trimmed)? {
+        let is_done = matches!(event, ShadowEvent::Done);
+        if matches!(event, ShadowEvent::Token(_)) {
+            summary.tokens_seen += 1;
+        }
+        summary.events_received += 1;
+        let keep_going = on_event(event);
+        if is_done {
+            summary.saw_done = true;
+            return Ok(false);
+        }
+        if !keep_going || cancel.load(Ordering::Relaxed) {
+            summary.cancelled = true;
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn read_bounded_sse_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> Result<Option<String>> {
     buf.clear();
     loop {
-        let chunk = reader.fill_buf()?;
+        let chunk = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err.into()),
+        };
         if chunk.is_empty() {
             if buf.is_empty() {
                 return Ok(None);
@@ -2531,5 +2740,180 @@ mod tests {
         assert_eq!(comp_resp.text, "world!");
         assert_eq!(comp_resp.timings.as_ref().unwrap().draft_n_accepted, Some(3));
         assert!((model.last_speculative_stats().unwrap().mean_len.unwrap() - 3.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shadow_stream_exits_cleanly_on_cancel_when_server_stalls() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let release_server = Arc::new(AtomicBool::new(false));
+        let release_bg = Arc::clone(&release_server);
+
+        let server_thread = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = read_http_request(&mut stream);
+                // Send SSE response headers and one token, then stall silently without closing.
+                let initial = concat!(
+                    "HTTP/1.1 200 OK\r\n",
+                    "Content-Type: text/event-stream\r\n",
+                    "Cache-Control: no-cache\r\n",
+                    "\r\n",
+                    "data: {\"type\":\"token\",\"token\":\"Hi\"}\n\n"
+                );
+                let _ = stream.write_all(initial.as_bytes());
+                let _ = stream.flush();
+                let start = Instant::now();
+                while !release_bg.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(10) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
+
+        let cfg = LlamaHyperoptConfig::new("stalled", format!("http://127.0.0.1:{}", addr.port()))
+            .with_stream_read_timeout(Duration::from_millis(150))
+            .with_stream_max_idle(Duration::from_secs(30));
+        let provider = LlamaHyperoptProvider::new(cfg).unwrap();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        let cancel_thread = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            cancel_bg.store(true, Ordering::Relaxed);
+        });
+
+        let t0 = Instant::now();
+        let mut received = Vec::new();
+        let summary = provider
+            .stream_shadow(&cancel, |ev| {
+                received.push(ev);
+                true
+            })
+            .expect("stalled shadow stream should exit cleanly on cancel");
+        let elapsed = t0.elapsed();
+
+        release_server.store(true, Ordering::Relaxed);
+        let _ = cancel_thread.join();
+        let _ = server_thread.join();
+
+        assert!(summary.cancelled, "expected cancelled=true, got {summary:?}");
+        assert!(!summary.saw_done);
+        assert_eq!(summary.tokens_seen, 1);
+        assert_eq!(received.len(), 1);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "stream_shadow took too long to exit on cancel: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn shadow_stream_exits_cleanly_when_idle_budget_exceeded() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let release_server = Arc::new(AtomicBool::new(false));
+        let release_bg = Arc::clone(&release_server);
+
+        let server_thread = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = read_http_request(&mut stream);
+                let headers = concat!(
+                    "HTTP/1.1 200 OK\r\n",
+                    "Content-Type: text/event-stream\r\n",
+                    "Cache-Control: no-cache\r\n",
+                    "\r\n"
+                );
+                let _ = stream.write_all(headers.as_bytes());
+                let _ = stream.flush();
+                let start = Instant::now();
+                while !release_bg.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(10) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        });
+
+        let cfg = LlamaHyperoptConfig::new("idle-stalled", format!("http://127.0.0.1:{}", addr.port()))
+            .with_stream_read_timeout(Duration::from_millis(80))
+            .with_stream_max_idle(Duration::from_millis(220));
+        let provider = LlamaHyperoptProvider::new(cfg).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let t0 = Instant::now();
+        let summary = provider
+            .stream_shadow(&cancel, |_| true)
+            .expect("silent shadow stream should exit cleanly at max_idle");
+        let elapsed = t0.elapsed();
+
+        release_server.store(true, Ordering::Relaxed);
+        let _ = server_thread.join();
+
+        assert!(!summary.cancelled);
+        assert!(!summary.saw_done);
+        assert_eq!(summary.events_received, 0);
+        assert!(
+            elapsed >= Duration::from_millis(180) && elapsed < Duration::from_secs(2),
+            "unexpected idle exit duration: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn streaming_completion_enforces_max_stream_response_bytes_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop_server);
+
+        let server_thread = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = read_http_request(&mut stream);
+                let headers = concat!(
+                    "HTTP/1.1 200 OK\r\n",
+                    "Content-Type: text/event-stream\r\n",
+                    "Connection: close\r\n",
+                    "\r\n"
+                );
+                let _ = stream.write_all(headers.as_bytes());
+                let chunk_text = "A".repeat(64 * 1024);
+                let frame = format!(
+                    "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{chunk_text}\"}},\"finish_reason\":null}}]}}\n\n"
+                );
+                // Stream > MAX_STREAM_RESPONSE_BYTES until client closes or cap exceeded.
+                for _ in 0..320 {
+                    if stop_bg.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if stream.write_all(frame.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        let provider = LlamaHyperoptProvider::new(LlamaHyperoptConfig::new(
+            "oom-guard",
+            format!("http://127.0.0.1:{}", addr.port()),
+        ))
+        .unwrap();
+        let model = provider.load_hyperopt("test-model").unwrap();
+        let req = GenerateRequest {
+            messages: vec![ChatMessage {
+                role: "user".into(),
+                content: "go".into(),
+            }],
+            ..Default::default()
+        };
+        let mut cb = |_chunk: GenerateChunk| {};
+        let err = model
+            .generate(&req, Some(&mut cb))
+            .expect_err("oversized streaming completion must fail closed");
+        stop_server.store(true, Ordering::Relaxed);
+        let _ = server_thread.join();
+
+        assert!(
+            err.to_string().contains("byte limit"),
+            "unexpected error message: {err}"
+        );
     }
 }

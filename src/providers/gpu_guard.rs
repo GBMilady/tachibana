@@ -25,11 +25,13 @@
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 /// Environment variable enabling concurrent GPU usage without exclusivity enforcement.
 pub const ENV_ALLOW_CONCURRENT_GPU: &str = "TACHIBANA_ALLOW_CONCURRENT_GPU";
@@ -58,25 +60,90 @@ mod sys_flock {
         fn flock(fd: c_int, operation: c_int) -> c_int;
     }
 
-    /// Attempt a non-blocking exclusive advisory lock on `file`.
+    /// Attempt a non-blocking exclusive advisory lock on `file`, retrying on `EINTR`.
     pub fn try_lock_exclusive(file: &File) -> io::Result<()> {
-        // SAFETY: `file.as_raw_fd()` is a valid open file descriptor for the duration of this call.
-        let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
+        loop {
+            // SAFETY: `file.as_raw_fd()` is a valid open file descriptor for the duration of this call.
+            let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+            if rc == 0 {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
         }
     }
 
-    /// Release an advisory lock on `file`.
+    /// Release an advisory lock on `file`, retrying on `EINTR`.
     pub fn unlock(file: &File) -> io::Result<()> {
-        // SAFETY: `file.as_raw_fd()` is a valid open file descriptor for the duration of this call.
-        let rc = unsafe { flock(file.as_raw_fd(), LOCK_UN) };
-        if rc == 0 {
-            Ok(())
+        loop {
+            // SAFETY: `file.as_raw_fd()` is a valid open file descriptor for the duration of this call.
+            let rc = unsafe { flock(file.as_raw_fd(), LOCK_UN) };
+            if rc == 0 {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+    }
+}
+
+/// Process-local lock registry placed in front of `flock` so concurrent lock attempts within
+/// the same process fail closed cleanly even across separate open file descriptions.
+fn process_local_locks() -> &'static Mutex<HashSet<PathBuf>> {
+    static LOCKS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    LOCKS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Normalize a lock path to a stable canonical key for the process-local lock table.
+fn canonical_lock_key(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    if let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) {
+        if !parent.as_os_str().is_empty() {
+            if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+                return canon_parent.join(file_name);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+/// RAII rollback guard for a process-local lock reservation until transferred to [`GpuLockHandle`].
+struct LocalLockReservation {
+    key: Option<PathBuf>,
+}
+
+impl LocalLockReservation {
+    fn try_acquire(key: PathBuf) -> Result<Self, ()> {
+        let mut held = process_local_locks()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if held.insert(key.clone()) {
+            Ok(Self { key: Some(key) })
         } else {
-            Err(io::Error::last_os_error())
+            Err(())
+        }
+    }
+
+    fn take_key(mut self) -> Option<PathBuf> {
+        self.key.take()
+    }
+}
+
+impl Drop for LocalLockReservation {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            let mut held = process_local_locks()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            held.remove(&key);
         }
     }
 }
@@ -481,19 +548,26 @@ pub struct GpuGuardStatus {
     pub conflicting_processes: Vec<GpuProcess>,
     /// True if any conflicting process is in a kernel-exiting (`?E`) or zombie (`Z`) state.
     pub reboot_required: bool,
-    /// Overall verdict: whether acquiring GPU memory is permitted right now.
+    /// True when OS process scanning was actually performed for this status snapshot.
+    #[serde(default)]
+    pub process_scan_performed: bool,
+    /// Optional diagnostic note when process scanning was skipped or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_note: Option<String>,
+    /// Overall verdict: whether acquiring GPU memory is verified safe right now.
     pub safe_to_acquire: bool,
 }
 
 /// RAII handle representing acquired GPU/UMA exclusivity.
 ///
 /// Dropping this handle clears its PID/timestamp record while holding the lock, releases the
-/// Unix `flock(LOCK_UN)`, and closes the file descriptor. (The lock file path itself is kept
-/// intact on Unix to avoid the classic `flock` + `unlink` inode-split race between concurrent
-/// acquirers.)
+/// Unix `flock(LOCK_UN)`, closes the file descriptor, and releases the process-local lock
+/// reservation. (The lock file path itself is kept intact on Unix to avoid the classic
+/// `flock` + `unlink` inode-split race between concurrent acquirers.)
 #[derive(Debug)]
 pub struct GpuLockHandle {
     file: Option<File>,
+    local_lock_key: Option<PathBuf>,
     status: GpuGuardStatus,
 }
 
@@ -534,6 +608,12 @@ impl Drop for GpuLockHandle {
                 drop(file);
                 let _ = std::fs::remove_file(&self.status.lock_path);
             }
+        }
+        if let Some(key) = self.local_lock_key.take() {
+            let mut held = process_local_locks()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            held.remove(&key);
         }
     }
 }
@@ -605,20 +685,37 @@ pub fn check_process_conflicts(processes: &[GpuProcess]) -> Result<(), GpuGuardE
 /// Acquire the fail-closed GPU/UMA exclusivity lock.
 ///
 /// Order of operations when override is inactive:
-/// 1. Scan live + `?E` kernel-zombie GPU processes via [`scan_gpu_processes`] (excluding self).
+/// 1. Pre-scan live + `?E` kernel-zombie GPU processes via [`scan_gpu_processes`] (excluding self).
 ///    Fail closed immediately with exact PIDs and reboot guidance if any conflict is found.
-/// 2. Open `config.lock_path` and acquire a non-blocking `flock(LOCK_EX | LOCK_NB)`.
+/// 2. Acquire the process-local lock guard for `config.lock_path`, open `config.lock_path`, and
+///    acquire a non-blocking `flock(LOCK_EX | LOCK_NB)` (retrying on `EINTR`).
 ///    Fail closed with [`GpuGuardError::WouldBlock`] if another holder already owns it.
-/// 3. Truncate and write current `pid` + RFC-3339 timestamp safely, returning [`GpuLockHandle`].
+/// 3. Re-scan conflicting GPU processes AFTER acquiring the `flock` to close the TOCTOU window
+///    where an external engine spawns between the pre-scan and lock acquisition; if a conflict
+///    appeared, unlock and fail closed.
+/// 4. Truncate and write current `pid` + RFC-3339 timestamp safely, returning [`GpuLockHandle`].
 pub fn acquire_gpu_lock(config: &GpuGuardConfig) -> Result<GpuLockHandle, GpuGuardError> {
+    acquire_gpu_lock_with_scanner(config, scan_gpu_processes)
+}
+
+fn acquire_gpu_lock_with_scanner<F>(
+    config: &GpuGuardConfig,
+    mut scanner: F,
+) -> Result<GpuLockHandle, GpuGuardError>
+where
+    F: FnMut(&[&str]) -> Result<Vec<GpuProcess>, GpuGuardError>,
+{
     let (override_active, override_reason) = config.override_state();
     let watched = config.watched_refs();
 
     if override_active {
-        let conflicting_processes = if config.scan_processes {
-            scan_gpu_processes(&watched).unwrap_or_default()
+        let (conflicting_processes, process_scan_performed) = if config.scan_processes {
+            match scanner(&watched) {
+                Ok(procs) => (procs, true),
+                Err(_) => (Vec::new(), false),
+            }
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
         let reboot_required = conflicting_processes.iter().any(|p| p.is_kernel_zombie);
         tracing::warn!(
@@ -630,6 +727,7 @@ pub fn acquire_gpu_lock(config: &GpuGuardConfig) -> Result<GpuLockHandle, GpuGua
         );
         return Ok(GpuLockHandle {
             file: None,
+            local_lock_key: None,
             status: GpuGuardStatus {
                 lock_path: config.lock_path.clone(),
                 lock_held: false,
@@ -639,18 +737,20 @@ pub fn acquire_gpu_lock(config: &GpuGuardConfig) -> Result<GpuLockHandle, GpuGua
                 override_reason,
                 conflicting_processes,
                 reboot_required,
+                process_scan_performed,
+                safety_note: None,
                 safe_to_acquire: true,
             },
         });
     }
 
-    // Step 1: Live + kernel-exiting (?E/Z) process scan.
+    // Step 1: Pre-scan live + kernel-exiting (?E/Z) processes.
     if config.scan_processes {
-        let conflicts = scan_gpu_processes(&watched)?;
+        let conflicts = scanner(&watched)?;
         check_process_conflicts(&conflicts)?;
     }
 
-    // Step 2: Open lock file and acquire non-blocking exclusive flock.
+    // Step 2: Ensure lock directory exists, acquire process-local guard, then flock.
     if let Some(parent) = config.lock_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|err| GpuGuardError::Io {
@@ -662,6 +762,25 @@ pub fn acquire_gpu_lock(config: &GpuGuardConfig) -> Result<GpuLockHandle, GpuGua
             })?;
         }
     }
+
+    let lock_key = canonical_lock_key(&config.lock_path);
+    let local_reservation = LocalLockReservation::try_acquire(lock_key).map_err(|()| {
+        let holder = File::open(&config.lock_path)
+            .ok()
+            .and_then(|mut f| read_lock_holder_safe(&mut f))
+            .or_else(|| Some(format!("pid={} (in-process)", std::process::id())));
+        let message = format!(
+            "refusing to acquire GPU memory: lock {} is already held in this process ({}). \
+             Stop the other instance first, or set {ENV_ALLOW_CONCURRENT_GPU}=1 to override.",
+            config.lock_path.display(),
+            holder.as_deref().unwrap_or("unknown")
+        );
+        GpuGuardError::WouldBlock {
+            lock_path: config.lock_path.clone(),
+            holder,
+            message,
+        }
+    })?;
 
     #[cfg(unix)]
     let mut file = {
@@ -740,7 +859,21 @@ pub fn acquire_gpu_lock(config: &GpuGuardConfig) -> Result<GpuLockHandle, GpuGua
         }
     };
 
-    // Step 3: Write current PID + timestamp safely.
+    // Step 3: Re-scan conflicting processes AFTER acquiring the flock to close TOCTOU window.
+    if config.scan_processes {
+        if let Err(err) = scanner(&watched).and_then(|conflicts| check_process_conflicts(&conflicts)) {
+            #[cfg(unix)]
+            let _ = sys_flock::unlock(&file);
+            #[cfg(not(unix))]
+            {
+                drop(file);
+                let _ = std::fs::remove_file(&config.lock_path);
+            }
+            return Err(err);
+        }
+    }
+
+    // Step 4: Write current PID + timestamp safely.
     let pid = std::process::id();
     let timestamp = Utc::now().to_rfc3339();
     let payload = format_lock_payload(pid, &timestamp);
@@ -761,8 +894,13 @@ pub fn acquire_gpu_lock(config: &GpuGuardConfig) -> Result<GpuLockHandle, GpuGua
         })?;
 
     let lock_holder = normalize_holder_text(&payload);
+    let safety_note = (!config.scan_processes).then(|| {
+        "process scan skipped (scan_processes=false); lock acquired without process verification"
+            .to_string()
+    });
     Ok(GpuLockHandle {
         file: Some(file),
+        local_lock_key: local_reservation.take_key(),
         status: GpuGuardStatus {
             lock_path: config.lock_path.clone(),
             lock_held: true,
@@ -772,7 +910,9 @@ pub fn acquire_gpu_lock(config: &GpuGuardConfig) -> Result<GpuLockHandle, GpuGua
             override_reason: None,
             conflicting_processes: Vec::new(),
             reboot_required: false,
-            safe_to_acquire: true,
+            process_scan_performed: config.scan_processes,
+            safety_note,
+            safe_to_acquire: config.scan_processes,
         },
     })
 }
@@ -782,20 +922,33 @@ pub fn probe_gpu_guard(config: &GpuGuardConfig) -> GpuGuardStatus {
     let (override_active, override_reason) = config.override_state();
     let watched = config.watched_refs();
 
-    let (conflicting_processes, scan_ok) = if config.scan_processes {
-        match scan_gpu_processes(&watched) {
-            Ok(procs) => (procs, true),
-            Err(_) => (Vec::new(), false),
-        }
-    } else {
-        (Vec::new(), true)
-    };
+    let (conflicting_processes, process_scan_performed, scan_ok, safety_note) =
+        if config.scan_processes {
+            match scan_gpu_processes(&watched) {
+                Ok(procs) => (procs, true, true, None),
+                Err(err) => (
+                    Vec::new(),
+                    false,
+                    false,
+                    Some(format!("process scan failed; safety unknown: {err}")),
+                ),
+            }
+        } else {
+            (
+                Vec::new(),
+                false,
+                false,
+                Some(
+                    "process scan skipped (scan_processes=false); safety unverified".to_string(),
+                ),
+            )
+        };
     let reboot_required = conflicting_processes.iter().any(|p| p.is_kernel_zombie);
 
     let (lock_contended, lock_holder) = probe_lock_file(&config.lock_path);
 
-    let safe_to_acquire =
-        override_active || (scan_ok && !lock_contended && conflicting_processes.is_empty());
+    let safe_to_acquire = override_active
+        || (process_scan_performed && scan_ok && !lock_contended && conflicting_processes.is_empty());
 
     GpuGuardStatus {
         lock_path: config.lock_path.clone(),
@@ -806,11 +959,28 @@ pub fn probe_gpu_guard(config: &GpuGuardConfig) -> GpuGuardStatus {
         override_reason,
         conflicting_processes,
         reboot_required,
+        process_scan_performed,
+        safety_note,
         safe_to_acquire,
     }
 }
 
 fn probe_lock_file(lock_path: &Path) -> (bool, Option<String>) {
+    let lock_key = canonical_lock_key(lock_path);
+    let held_in_process = {
+        let held = process_local_locks()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.contains(&lock_key)
+    };
+    if held_in_process {
+        let holder = File::open(lock_path)
+            .ok()
+            .and_then(|mut f| read_lock_holder_safe(&mut f))
+            .or_else(|| Some(format!("pid={} (in-process)", std::process::id())));
+        return (true, holder);
+    }
+
     let Ok(mut file) = File::open(lock_path) else {
         return (false, None);
     };
@@ -1358,12 +1528,13 @@ mod tests {
             watched_processes: Vec::new(),
             allow_concurrent: false,
             respect_env_override: false,
-            scan_processes: false,
+            scan_processes: true,
         };
 
-        // Initial probe sees uncontended, safe state.
+        // Initial probe sees uncontended, verified-safe state.
         let initial_probe = probe_gpu_guard(&base_cfg);
         assert!(!initial_probe.lock_contended);
+        assert!(initial_probe.process_scan_performed);
         assert!(initial_probe.safe_to_acquire);
 
         // First acquisition succeeds.
@@ -1387,7 +1558,7 @@ mod tests {
             .unwrap_or("")
             .contains(&format!("pid={}", std::process::id())));
 
-        // Second concurrent acquisition fails closed with WouldBlock.
+        // Second concurrent acquisition fails closed with WouldBlock (caught by process-local guard).
         let err = acquire_gpu_lock(&base_cfg).expect_err("second acquisition must block");
         assert!(err.is_would_block(), "expected WouldBlock, got: {err:?}");
         assert!(
@@ -1410,7 +1581,7 @@ mod tests {
         // Dropping override handle must NOT disturb handle1's active lock.
         assert!(acquire_gpu_lock(&base_cfg).is_err());
 
-        // Dropping handle1 releases the lock immediately; re-acquisition succeeds.
+        // Dropping handle1 releases both flock and process-local lock; re-acquisition succeeds.
         drop(handle1);
         let post_drop_probe = probe_gpu_guard(&base_cfg);
         assert!(!post_drop_probe.lock_contended);
@@ -1421,6 +1592,80 @@ mod tests {
         assert!(handle2.is_lock_held());
         drop(handle2);
 
+        let _ = std::fs::remove_file(&lock_path);
+    }
+
+    #[test]
+    fn probe_gpu_guard_fails_closed_when_process_scan_disabled() {
+        let lock_path = unique_test_lock_path("no-scan");
+        let cfg = GpuGuardConfig {
+            lock_path: lock_path.clone(),
+            watched_processes: Vec::new(),
+            allow_concurrent: false,
+            respect_env_override: false,
+            scan_processes: false,
+        };
+        let status = probe_gpu_guard(&cfg);
+        assert!(!status.process_scan_performed);
+        assert!(!status.safe_to_acquire);
+        assert!(status
+            .safety_note
+            .as_deref()
+            .unwrap_or("")
+            .contains("scan_processes=false"));
+
+        // Override still explicitly reports safe_to_acquire = true.
+        let override_cfg = GpuGuardConfig {
+            allow_concurrent: true,
+            ..cfg
+        };
+        let override_status = probe_gpu_guard(&override_cfg);
+        assert!(override_status.override_active);
+        assert!(override_status.safe_to_acquire);
+        let _ = std::fs::remove_file(&lock_path);
+    }
+
+    #[test]
+    fn acquire_gpu_lock_rescans_after_flock_and_releases_on_toctou_conflict() {
+        let lock_path = unique_test_lock_path("toctou");
+        let cfg = GpuGuardConfig {
+            lock_path: lock_path.clone(),
+            watched_processes: vec!["llama-server".to_string()],
+            allow_concurrent: false,
+            respect_env_override: false,
+            scan_processes: true,
+        };
+
+        let mut scan_calls = 0usize;
+        let err = acquire_gpu_lock_with_scanner(&cfg, |_watched| {
+            scan_calls += 1;
+            if scan_calls == 1 {
+                // Pre-scan sees no conflict.
+                Ok(Vec::new())
+            } else {
+                // Post-flock re-scan catches a concurrent engine spawned in the TOCTOU window.
+                Ok(vec![GpuProcess {
+                    pid: 55555,
+                    state: "S".to_string(),
+                    command: "llama-server".to_string(),
+                    matched_engine: "llama-server".to_string(),
+                    is_kernel_zombie: false,
+                }])
+            }
+        })
+        .expect_err("post-flock TOCTOU conflict must fail closed");
+
+        assert_eq!(scan_calls, 2, "must scan both before and after flock");
+        assert!(
+            matches!(err, GpuGuardError::ConflictingProcesses { .. }),
+            "expected ConflictingProcesses, got {err:?}"
+        );
+
+        // Both the flock and the process-local lock must be cleanly released after rollback.
+        let clean_handle = acquire_gpu_lock_with_scanner(&cfg, |_| Ok(Vec::new()))
+            .expect("lock must be released after TOCTOU rollback");
+        assert!(clean_handle.is_lock_held());
+        drop(clean_handle);
         let _ = std::fs::remove_file(&lock_path);
     }
 

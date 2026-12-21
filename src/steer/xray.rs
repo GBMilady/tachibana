@@ -9,9 +9,11 @@
 //!   gates (`router_w` / `router.weight` / `gate.weight` / `ffn_gate_inp`), and optional
 //!   routed MoE expert down-projections (`experts.*.w2` / `ffn_down_exps`) are streamed
 //!   row-by-row with `O(hidden * n_axes)` scratch memory.
-//! - A deterministic Gram-Schmidt orthogonalized random null axis (`null_direction`) is
-//!   evaluated identically across every scanned unit class to report empirical false-positive
-//!   rates and enrichment ratios.
+//! - A calibrated empirical null ensemble (`n_null_axes`, default 8) drawn as matched random
+//!   token-set contrasts from the unembedding matrix (or mutually orthogonalized random
+//!   directions for explicit vector axes) is evaluated identically across every scanned unit
+//!   class to report per-axis empirical null means, one-sided p-values, and Laplace-smoothed
+//!   enrichment ratios.
 
 use super::site_name;
 use crate::gguf::{GgmlType, GgufFile};
@@ -34,6 +36,10 @@ const GGUF_MAGIC: &[u8; 4] = b"GGUF";
 const GGUF_DEFAULT_ALIGNMENT: usize = 32;
 const IO_BUF_CAPACITY: usize = 256 * 1024;
 const MAX_ST_HEADER_BYTES: usize = 128 << 20;
+const MAX_GGUF_TENSORS: usize = 131_072;
+const MAX_GGUF_KV: usize = 65_536;
+const MAX_GGUF_ARRAY_LEN: u64 = 16_777_216;
+const MAX_GGUF_STRING_LEN: usize = 16_777_216;
 
 // ---- Public spec & report types ---------------------------------------------------------
 
@@ -79,9 +85,12 @@ pub struct XraySpec {
     /// Maximum top hits retained per unit class (`top_shared`, `top_routers`, `top_routed`).
     #[serde(default = "default_top_k")]
     pub top_k: usize,
-    /// Deterministic PRNG seed for the matched orthogonal random null axis.
+    /// Deterministic PRNG seed for the calibrated null ensemble.
     #[serde(default = "default_seed")]
     pub seed: u64,
+    /// Number of calibrated null axes evaluated per concept axis signature (default `8`).
+    #[serde(default = "default_n_null_axes")]
+    pub n_null_axes: usize,
     /// Also stream routed MoE expert FFN down-projections (`experts.*.w2` / `ffn_down_exps`).
     #[serde(default)]
     pub include_routed_experts: bool,
@@ -102,6 +111,10 @@ fn default_seed() -> u64 {
     20261220
 }
 
+fn default_n_null_axes() -> usize {
+    8
+}
+
 impl Default for XraySpec {
     fn default() -> Self {
         Self {
@@ -109,6 +122,7 @@ impl Default for XraySpec {
             threshold: default_threshold(),
             top_k: default_top_k(),
             seed: default_seed(),
+            n_null_axes: default_n_null_axes(),
             include_routed_experts: false,
             layers: None,
         }
@@ -138,7 +152,7 @@ pub struct XrayUnitHit {
     pub site: String,
 }
 
-/// Per-axis aggregate hit counts, matched orthogonal null counts, and layer distribution.
+/// Per-axis aggregate hit counts, calibrated empirical null ensemble statistics, and layer distribution.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct XrayAxisSummary {
     pub name: String,
@@ -149,8 +163,19 @@ pub struct XrayAxisSummary {
     pub null_shared_hits: usize,
     pub null_router_hits: usize,
     pub null_routed_hits: usize,
-    /// `total_hits / null_total_hits` when `null_total_hits > 0`, or `total_hits as f64`
-    /// when `null_total_hits == 0` (always finite for JSON portability).
+    /// Mean shared FFN hits across the calibrated null ensemble for this axis.
+    #[serde(default)]
+    pub null_shared_mean: f64,
+    /// Mean MoE router hits across the calibrated null ensemble for this axis.
+    #[serde(default)]
+    pub null_router_mean: f64,
+    /// Mean routed MoE expert hits across the calibrated null ensemble for this axis.
+    #[serde(default)]
+    pub null_routed_mean: f64,
+    /// One-sided empirical p-value `(1 + count(null_hits >= obs_hits)) / (n_null + 1)`.
+    #[serde(default)]
+    pub empirical_p_value: f64,
+    /// Laplace-smoothed enrichment ratio `(obs_hits + 0.5) / (null_mean + 0.5)`.
     pub enrichment_ratio: f64,
     pub layer_histogram: Vec<usize>,
     pub max_abs_score: f32,
@@ -188,6 +213,9 @@ fn validate_spec(spec: &XraySpec) -> Result<()> {
     }
     if !spec.threshold.is_finite() || spec.threshold < 0.0 {
         bail!("xray threshold must be finite and >= 0, got {}", spec.threshold);
+    }
+    if spec.n_null_axes == 0 {
+        bail!("xray n_null_axes must be >= 1");
     }
     for (idx, axis) in spec.axes.iter().enumerate() {
         if axis.name.trim().is_empty() {
@@ -323,72 +351,256 @@ pub fn make_orthogonal_null(axes: &[Vec<f32>], seed: u64) -> Result<Vec<f32>> {
     bail!("failed to sample a non-degenerate orthogonal null vector after 8 attempts")
 }
 
-/// Resolves all `ConceptAxis` specs into unit-L2 `[d_model]` vectors using `fetch_row` only for
-/// token-defined axes.
-fn resolve_axes<F>(axes: &[ConceptAxis], d_model: usize, mut fetch_row: F) -> Result<Vec<Vec<f32>>>
+fn valid_final_norm(norm: &[f32], d_model: usize) -> Option<&[f32]> {
+    if norm.len() == d_model && norm.iter().all(|x| x.is_finite()) && norm.iter().any(|&x| x != 0.0) {
+        Some(norm)
+    } else {
+        None
+    }
+}
+
+fn apply_final_norm(row: &mut [f32], final_norm: Option<&[f32]>) {
+    if let Some(norm) = final_norm {
+        if norm.len() == row.len() {
+            for (x, &g) in row.iter_mut().zip(norm.iter()) {
+                *x *= g;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum NullSignature {
+    TokenContrast { n_pos: usize, n_neg: usize },
+    OrthogonalRandom,
+}
+
+struct ResolvedAxesAndNulls {
+    concept_dirs: Vec<Vec<f32>>,
+    null_dirs: Vec<Vec<f32>>,
+    axis_null_ranges: Vec<(usize, usize)>,
+}
+
+fn sample_distinct_tokens(
+    rng: &mut SplitMix64,
+    vocab_size: usize,
+    excluded: &BTreeSet<u32>,
+    use_excl: bool,
+    count: usize,
+) -> Vec<u32> {
+    let avail = if use_excl { vocab_size.saturating_sub(excluded.len()) } else { vocab_size };
+    if count * 4 <= avail {
+        let mut chosen = Vec::with_capacity(count);
+        while chosen.len() < count {
+            let tid = (rng.next_u64() % (vocab_size as u64)) as u32;
+            if use_excl && excluded.contains(&tid) {
+                continue;
+            }
+            if !chosen.contains(&tid) {
+                chosen.push(tid);
+            }
+        }
+        chosen
+    } else {
+        let mut pool: Vec<u32> = (0..vocab_size as u32)
+            .filter(|t| !use_excl || !excluded.contains(t))
+            .collect();
+        for i in 0..count {
+            let j = i + (rng.next_u64() as usize % (pool.len() - i));
+            pool.swap(i, j);
+        }
+        pool.truncate(count);
+        pool
+    }
+}
+
+fn build_token_contrast_from_cache<F>(
+    pos_tokens: &[u32],
+    neg_tokens: &[u32],
+    d_model: usize,
+    final_norm: Option<&[f32]>,
+    cache: &mut BTreeMap<u32, Vec<f32>>,
+    fetch_raw_row: &mut F,
+    label: &str,
+) -> Result<Vec<f32>>
+where
+    F: FnMut(u32) -> Result<Vec<f32>>,
+{
+    let mut acc = vec![0.0f64; d_model];
+    if !pos_tokens.is_empty() {
+        let scale = 1.0 / (pos_tokens.len() as f64);
+        for &tid in pos_tokens {
+            if !cache.contains_key(&tid) {
+                let mut row = fetch_raw_row(tid)?;
+                if row.len() != d_model {
+                    bail!("unembedding row for token {tid} has len {}, expected {d_model}", row.len());
+                }
+                apply_final_norm(&mut row, final_norm);
+                cache.insert(tid, row);
+            }
+            unit_add_scaled(&mut acc, &cache[&tid], scale)?;
+        }
+    }
+    if !neg_tokens.is_empty() {
+        let scale = -1.0 / (neg_tokens.len() as f64);
+        for &tid in neg_tokens {
+            if !cache.contains_key(&tid) {
+                let mut row = fetch_raw_row(tid)?;
+                if row.len() != d_model {
+                    bail!("unembedding row for token {tid} has len {}, expected {d_model}", row.len());
+                }
+                apply_final_norm(&mut row, final_norm);
+                cache.insert(tid, row);
+            }
+            unit_add_scaled(&mut acc, &cache[&tid], scale)?;
+        }
+    }
+    normalize_f64_to_f32(&acc, label)
+}
+
+/// Resolves all `ConceptAxis` specs into unit-L2 `[d_model]` vectors (multiplying unembedding
+/// rows by `final_norm` when present) and builds a calibrated empirical null ensemble of size
+/// `spec.n_null_axes` per distinct axis signature.
+fn resolve_axes_and_nulls<F>(
+    spec: &XraySpec,
+    d_model: usize,
+    vocab_size: Option<usize>,
+    final_norm: Option<&[f32]>,
+    mut fetch_raw_row: F,
+) -> Result<ResolvedAxesAndNulls>
 where
     F: FnMut(u32) -> Result<Vec<f32>>,
 {
     if d_model == 0 {
         bail!("cannot resolve concept axes with d_model == 0");
     }
+    let norm = final_norm.and_then(|n| valid_final_norm(n, d_model));
     let mut cache: BTreeMap<u32, Vec<f32>> = BTreeMap::new();
-    let mut resolved = Vec::with_capacity(axes.len());
+    let mut concept_dirs = Vec::with_capacity(spec.axes.len());
 
-    for axis in axes {
+    for axis in &spec.axes {
         if let Some(dir) = &axis.direction {
             if !dir.is_empty() {
                 if dir.len() != d_model {
                     bail!("concept axis {:?} direction length {} != d_model {d_model}", axis.name, dir.len());
                 }
                 let dir64: Vec<f64> = dir.iter().map(|&x| x as f64).collect();
-                resolved.push(normalize_f64_to_f32(&dir64, &format!("concept axis {:?}", axis.name))?);
+                concept_dirs.push(normalize_f64_to_f32(&dir64, &format!("concept axis {:?}", axis.name))?);
                 continue;
             }
         }
-
-        let mut acc = vec![0.0f64; d_model];
-        if !axis.positive_tokens.is_empty() {
-            let scale = 1.0 / (axis.positive_tokens.len() as f64);
-            for &tid in &axis.positive_tokens {
-                if !cache.contains_key(&tid) {
-                    let row = fetch_row(tid)?;
-                    if row.len() != d_model {
-                        bail!("unembedding row for token {tid} has len {}, expected {d_model}", row.len());
-                    }
-                    cache.insert(tid, row);
-                }
-                unit_add_scaled(&mut acc, &cache[&tid], scale)?;
-            }
-        }
-        if !axis.negative_tokens.is_empty() {
-            let scale = -1.0 / (axis.negative_tokens.len() as f64);
-            for &tid in &axis.negative_tokens {
-                if !cache.contains_key(&tid) {
-                    let row = fetch_row(tid)?;
-                    if row.len() != d_model {
-                        bail!("unembedding row for token {tid} has len {}, expected {d_model}", row.len());
-                    }
-                    cache.insert(tid, row);
-                }
-                unit_add_scaled(&mut acc, &cache[&tid], scale)?;
-            }
-        }
-        resolved.push(normalize_f64_to_f32(&acc, &format!("concept axis {:?}", axis.name))?);
+        concept_dirs.push(build_token_contrast_from_cache(
+            &axis.positive_tokens,
+            &axis.negative_tokens,
+            d_model,
+            norm,
+            &mut cache,
+            &mut fetch_raw_row,
+            &format!("concept axis {:?}", axis.name),
+        )?);
     }
 
-    Ok(resolved)
-}
-
-fn needed_token_ids(axes: &[ConceptAxis]) -> Vec<u32> {
-    let mut ids = BTreeSet::new();
-    for axis in axes {
+    let mut excluded = BTreeSet::new();
+    for axis in &spec.axes {
         if !axis.has_explicit_direction() {
-            ids.extend(axis.positive_tokens.iter().copied());
-            ids.extend(axis.negative_tokens.iter().copied());
+            excluded.extend(axis.positive_tokens.iter().copied());
+            excluded.extend(axis.negative_tokens.iter().copied());
         }
     }
-    ids.into_iter().collect()
+
+    let n_null = spec.n_null_axes;
+    let mut null_dirs: Vec<Vec<f32>> = Vec::new();
+    let mut sig_ranges: BTreeMap<NullSignature, (usize, usize)> = BTreeMap::new();
+    let mut axis_null_ranges = Vec::with_capacity(spec.axes.len());
+
+    for axis in &spec.axes {
+        let sig = if !axis.has_explicit_direction() {
+            if let Some(v) = vocab_size {
+                let n_pos = axis.positive_tokens.len();
+                let n_neg = axis.negative_tokens.len();
+                if n_pos.checked_add(n_neg).is_some_and(|tot| tot > 0 && tot <= v) {
+                    NullSignature::TokenContrast { n_pos, n_neg }
+                } else {
+                    NullSignature::OrthogonalRandom
+                }
+            } else {
+                NullSignature::OrthogonalRandom
+            }
+        } else {
+            NullSignature::OrthogonalRandom
+        };
+
+        if let Some(&range) = sig_ranges.get(&sig) {
+            axis_null_ranges.push(range);
+            continue;
+        }
+
+        let start = null_dirs.len();
+        match sig {
+            NullSignature::TokenContrast { n_pos, n_neg } => {
+                let v = vocab_size.unwrap();
+                let total_needed = n_pos + n_neg;
+                let use_excl = v.saturating_sub(excluded.len()) >= total_needed;
+                let sig_seed = spec
+                    .seed
+                    ^ (n_pos as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ (n_neg as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+                    ^ 0x517C_C1B7_2722_0A95;
+                let mut rng = SplitMix64::new(sig_seed);
+                for k in 0..n_null {
+                    let mut built: Option<Vec<f32>> = None;
+                    for _attempt in 0..16 {
+                        let chosen = sample_distinct_tokens(&mut rng, v, &excluded, use_excl, total_needed);
+                        let (pos, neg) = chosen.split_at(n_pos);
+                        match build_token_contrast_from_cache(
+                            pos,
+                            neg,
+                            d_model,
+                            norm,
+                            &mut cache,
+                            &mut fetch_raw_row,
+                            &format!("calibrated null contrast {k}"),
+                        ) {
+                            Ok(vec) => {
+                                built = Some(vec);
+                                break;
+                            }
+                            Err(_) => continue,
+                        }
+                    }
+                    let dir = match built {
+                        Some(v) => v,
+                        None => make_orthogonal_null(&concept_dirs, rng.next_u64())?,
+                    };
+                    null_dirs.push(dir);
+                }
+            }
+            NullSignature::OrthogonalRandom => {
+                let mut rng = SplitMix64::new(spec.seed ^ 0xA076_1D64_78BD_642F);
+                let mut ortho_basis = concept_dirs.clone();
+                for k in 0..n_null {
+                    let s = if k == 0 { spec.seed } else { rng.next_u64() };
+                    let dir = if ortho_basis.len() < d_model {
+                        match make_orthogonal_null(&ortho_basis, s) {
+                            Ok(v) => {
+                                ortho_basis.push(v.clone());
+                                v
+                            }
+                            Err(_) => make_orthogonal_null(&concept_dirs, s)?,
+                        }
+                    } else {
+                        make_orthogonal_null(&concept_dirs, s)?
+                    };
+                    null_dirs.push(dir);
+                }
+            }
+        }
+        let range = (start, n_null);
+        sig_ranges.insert(sig, range);
+        axis_null_ranges.push(range);
+    }
+
+    Ok(ResolvedAxesAndNulls { concept_dirs, null_dirs, axis_null_ranges })
 }
 
 // ---- Streaming accumulator & deterministic top-K ----------------------------------------
@@ -458,17 +670,24 @@ struct XrayAccumulator {
     threshold: f32,
     seed: u64,
     axis_names: Vec<String>,
-    /// `[0..n_axes]` = concept directions, `[n_axes]` = orthogonal null direction.
-    dirs: Vec<Vec<f32>>,
+    /// Concept direction vectors (`[0..n_axes]`).
+    concept_dirs: Vec<Vec<f32>>,
+    /// Calibrated empirical null direction vectors (`[0..n_total_nulls]`).
+    null_dirs: Vec<Vec<f32>>,
+    /// Per-concept-axis `(start, len)` slice into `null_dirs`.
+    axis_null_ranges: Vec<(usize, usize)>,
     shared_hits: Vec<usize>,
     router_hits: Vec<usize>,
     routed_hits: Vec<usize>,
     layer_histograms: Vec<Vec<usize>>,
     max_abs_scores: Vec<f32>,
-    null_shared_hits: usize,
-    null_router_hits: usize,
-    null_routed_hits: usize,
-    null_max_abs_score: f32,
+    null_shared_hits: Vec<usize>,
+    null_router_hits: Vec<usize>,
+    null_routed_hits: Vec<usize>,
+    null_max_abs_scores: Vec<f32>,
+    /// Reusable per-unit score scratch buffers (zero heap allocations in hot row loops).
+    scratch_scores: Vec<f32>,
+    scratch_null_scores: Vec<f32>,
     total_units_scanned: usize,
     top_shared: TopK,
     top_routers: TopK,
@@ -482,30 +701,31 @@ impl XrayAccumulator {
         n_layers: usize,
         d_model: usize,
         spec: &XraySpec,
-        concept_dirs: Vec<Vec<f32>>,
-        null_dir: Vec<f32>,
+        resolved: ResolvedAxesAndNulls,
     ) -> Self {
-        let n_axes = concept_dirs.len();
+        let n_axes = resolved.concept_dirs.len();
+        let n_nulls = resolved.null_dirs.len();
         let axis_names = spec.axes.iter().map(|a| a.name.clone()).collect();
-        let mut dirs = Vec::with_capacity(n_axes + 1);
-        dirs.extend(concept_dirs);
-        dirs.push(null_dir);
         Self {
             n_layers,
             d_model,
             threshold: spec.threshold,
             seed: spec.seed,
             axis_names,
-            dirs,
+            concept_dirs: resolved.concept_dirs,
+            null_dirs: resolved.null_dirs,
+            axis_null_ranges: resolved.axis_null_ranges,
             shared_hits: vec![0; n_axes],
             router_hits: vec![0; n_axes],
             routed_hits: vec![0; n_axes],
             layer_histograms: vec![vec![0; n_layers]; n_axes],
             max_abs_scores: vec![0.0; n_axes],
-            null_shared_hits: 0,
-            null_router_hits: 0,
-            null_routed_hits: 0,
-            null_max_abs_score: 0.0,
+            null_shared_hits: vec![0; n_nulls],
+            null_router_hits: vec![0; n_nulls],
+            null_routed_hits: vec![0; n_nulls],
+            null_max_abs_scores: vec![0.0; n_nulls],
+            scratch_scores: vec![0.0; n_axes],
+            scratch_null_scores: vec![0.0; n_nulls],
             total_units_scanned: 0,
             top_shared: TopK::new(spec.top_k),
             top_routers: TopK::new(spec.top_k),
@@ -530,18 +750,20 @@ impl XrayAccumulator {
     }
 
     #[inline]
-    fn record_unit(&mut self, class: UnitClass, layer: usize, expert: Option<usize>, unit: usize, site: &str, scores: &[f32], null_score: f32) {
+    fn record_unit_from_scratch(&mut self, class: UnitClass, layer: usize, expert: Option<usize>, unit: usize, site: &str) {
         self.total_units_scanned += 1;
-        let null_abs = null_score.abs();
-        if null_abs.is_finite() {
-            if null_abs > self.null_max_abs_score {
-                self.null_max_abs_score = null_abs;
-            }
-            if null_abs >= self.threshold {
-                match class {
-                    UnitClass::Shared => self.null_shared_hits += 1,
-                    UnitClass::Router => self.null_router_hits += 1,
-                    UnitClass::Routed => self.null_routed_hits += 1,
+        for (n_idx, &null_score) in self.scratch_null_scores.iter().enumerate() {
+            let null_abs = null_score.abs();
+            if null_abs.is_finite() {
+                if null_abs > self.null_max_abs_scores[n_idx] {
+                    self.null_max_abs_scores[n_idx] = null_abs;
+                }
+                if null_abs >= self.threshold {
+                    match class {
+                        UnitClass::Shared => self.null_shared_hits[n_idx] += 1,
+                        UnitClass::Router => self.null_router_hits[n_idx] += 1,
+                        UnitClass::Routed => self.null_routed_hits[n_idx] += 1,
+                    }
                 }
             }
         }
@@ -552,7 +774,7 @@ impl XrayAccumulator {
             UnitClass::Routed => &mut self.top_routed,
         };
 
-        for (a, &score) in scores.iter().enumerate() {
+        for (a, &score) in self.scratch_scores.iter().enumerate() {
             let abs_score = score.abs();
             if !abs_score.is_finite() {
                 continue;
@@ -582,25 +804,27 @@ impl XrayAccumulator {
         }
     }
 
-    /// Scores one `[d_model]` unit vector (e.g. a router row or transposed FFN row).
+    /// Scores one `[d_model]` unit vector (e.g. a router row or transposed FFN row)
+    /// using pre-allocated scratch buffers with zero per-neuron heap allocations.
     fn score_row_unit(&mut self, class: UnitClass, layer: usize, expert: Option<usize>, unit: usize, site: &str, row: &[f32]) {
         self.ensure_layer_capacity(layer);
-        let n_axes = self.axis_names.len();
         let norm_sq: f64 = row.iter().map(|&x| (x as f64) * (x as f64)).sum();
         if !norm_sq.is_finite() || norm_sq <= 1e-24 {
-            let zeros = vec![0.0f32; n_axes];
-            self.record_unit(class, layer, expert, unit, site, &zeros, 0.0);
+            self.scratch_scores.fill(0.0);
+            self.scratch_null_scores.fill(0.0);
+            self.record_unit_from_scratch(class, layer, expert, unit, site);
             return;
         }
         let inv_norm = 1.0 / norm_sq.sqrt();
-        let mut scores = vec![0.0f32; n_axes];
-        for (a, slot) in scores.iter_mut().enumerate() {
-            let dot: f64 = row.iter().zip(self.dirs[a].iter()).map(|(&x, &p)| (x as f64) * (p as f64)).sum();
+        for (dir, slot) in self.concept_dirs.iter().zip(self.scratch_scores.iter_mut()) {
+            let dot: f64 = row.iter().zip(dir.iter()).map(|(&x, &p)| (x as f64) * (p as f64)).sum();
             *slot = (dot * inv_norm) as f32;
         }
-        let null_dot: f64 = row.iter().zip(self.dirs[n_axes].iter()).map(|(&x, &p)| (x as f64) * (p as f64)).sum();
-        let null_score = (null_dot * inv_norm) as f32;
-        self.record_unit(class, layer, expert, unit, site, &scores, null_score);
+        for (dir, slot) in self.null_dirs.iter().zip(self.scratch_null_scores.iter_mut()) {
+            let dot: f64 = row.iter().zip(dir.iter()).map(|(&x, &p)| (x as f64) * (p as f64)).sum();
+            *slot = (dot * inv_norm) as f32;
+        }
+        self.record_unit_from_scratch(class, layer, expert, unit, site);
     }
 
     /// Streams a `[rows = d_model, cols = n_units]` weight matrix row-by-row, scoring every
@@ -622,8 +846,9 @@ impl XrayAccumulator {
         F: FnMut(usize, &mut [f32]) -> Result<()>,
     {
         self.ensure_layer_capacity(layer);
-        let n_axes = self.axis_names.len();
-        let n_dirs = n_axes + 1;
+        let n_axes = self.concept_dirs.len();
+        let n_nulls = self.null_dirs.len();
+        let n_dirs = n_axes + n_nulls;
         let mut row_buf = vec![0.0f32; n_units];
         let mut col_norm_sq = vec![0.0f64; n_units];
         let mut dots = vec![0.0f64; n_dirs * n_units];
@@ -634,8 +859,8 @@ impl XrayAccumulator {
                 let v = row_buf[u] as f64;
                 col_norm_sq[u] += v * v;
             }
-            for a in 0..n_dirs {
-                let p = self.dirs[a][r] as f64;
+            for a in 0..n_axes {
+                let p = self.concept_dirs[a][r] as f64;
                 if p != 0.0 {
                     let row_dots = &mut dots[a * n_units..(a + 1) * n_units];
                     for u in 0..n_units {
@@ -643,61 +868,115 @@ impl XrayAccumulator {
                     }
                 }
             }
+            for k in 0..n_nulls {
+                let p = self.null_dirs[k][r] as f64;
+                if p != 0.0 {
+                    let base = (n_axes + k) * n_units;
+                    let row_dots = &mut dots[base..base + n_units];
+                    for u in 0..n_units {
+                        row_dots[u] += p * (row_buf[u] as f64);
+                    }
+                }
+            }
         }
 
-        let mut scores = vec![0.0f32; n_axes];
         for u in 0..n_units {
             let sign = col_signs.map(|s| s[u]).unwrap_or(1.0);
             let norm_sq = col_norm_sq[u];
-            if sign == 0.0 || !norm_sq.is_finite() || norm_sq <= 1e-24 {
-                scores.fill(0.0);
-                self.record_unit(class, layer, expert, u, site, &scores, 0.0);
-                continue;
-            }
-            let inv_norm = (sign as f64) / norm_sq.sqrt();
-            for (a, slot) in scores.iter_mut().enumerate() {
-                *slot = (dots[a * n_units + u] * inv_norm) as f32;
-            }
-            let null_score = (dots[n_axes * n_units + u] * inv_norm) as f32;
             let hit_expert = match class {
                 UnitClass::Router => Some(u),
                 _ => expert,
             };
-            self.record_unit(class, layer, hit_expert, u, site, &scores, null_score);
+            if sign == 0.0 || !norm_sq.is_finite() || norm_sq <= 1e-24 {
+                self.scratch_scores.fill(0.0);
+                self.scratch_null_scores.fill(0.0);
+                self.record_unit_from_scratch(class, layer, hit_expert, u, site);
+                continue;
+            }
+            let inv_norm = (sign as f64) / norm_sq.sqrt();
+            for (a, slot) in self.scratch_scores.iter_mut().enumerate() {
+                *slot = (dots[a * n_units + u] * inv_norm) as f32;
+            }
+            for (k, slot) in self.scratch_null_scores.iter_mut().enumerate() {
+                *slot = (dots[(n_axes + k) * n_units + u] * inv_norm) as f32;
+            }
+            self.record_unit_from_scratch(class, layer, hit_expert, u, site);
         }
         Ok(())
     }
 
-    fn finish(self, format: XrayFormat, started: Instant) -> XrayReport {
+    fn finish(self, format: XrayFormat, started: Instant) -> Result<XrayReport> {
+        if self.total_units_scanned == 0 {
+            if self.warnings.is_empty() {
+                bail!(
+                    "static xray scanned 0 units (no compatible FFN/router weight tensors matched d_model={})",
+                    self.d_model
+                );
+            } else {
+                bail!(
+                    "static xray scanned 0 units (d_model={}, skipped_tensors={}, first warning: {})",
+                    self.d_model,
+                    self.skipped_tensors,
+                    self.warnings[0]
+                );
+            }
+        }
+
         let n_axes = self.axis_names.len();
-        let null_total = self.null_shared_hits + self.null_router_hits + self.null_routed_hits;
-        let null_direction = self.dirs[n_axes].clone();
+        let null_direction = self.null_dirs.first().cloned().unwrap_or_default();
 
         let mut axes = Vec::with_capacity(n_axes);
         for a in 0..n_axes {
-            let total_hits = self.shared_hits[a] + self.router_hits[a] + self.routed_hits[a];
-            let enrichment_ratio = if null_total > 0 {
-                (total_hits as f64) / (null_total as f64)
-            } else {
-                total_hits as f64
-            };
+            let obs_hits = self.shared_hits[a] + self.router_hits[a] + self.routed_hits[a];
+            let (null_start, null_len) = self.axis_null_ranges[a];
+            let n_null_f = null_len.max(1) as f64;
+            let mut sum_sh = 0usize;
+            let mut sum_rt = 0usize;
+            let mut sum_ro = 0usize;
+            let mut ge_count = 0usize;
+            let mut null_max_abs = 0.0f32;
+            for k in null_start..(null_start + null_len) {
+                let sh = self.null_shared_hits[k];
+                let rt = self.null_router_hits[k];
+                let ro = self.null_routed_hits[k];
+                sum_sh += sh;
+                sum_rt += rt;
+                sum_ro += ro;
+                if sh + rt + ro >= obs_hits {
+                    ge_count += 1;
+                }
+                if self.null_max_abs_scores[k] > null_max_abs {
+                    null_max_abs = self.null_max_abs_scores[k];
+                }
+            }
+            let null_shared_mean = (sum_sh as f64) / n_null_f;
+            let null_router_mean = (sum_rt as f64) / n_null_f;
+            let null_routed_mean = (sum_ro as f64) / n_null_f;
+            let null_mean = null_shared_mean + null_router_mean + null_routed_mean;
+            let enrichment_ratio = (obs_hits as f64 + 0.5) / (null_mean + 0.5);
+            let empirical_p_value = (1 + ge_count) as f64 / (null_len + 1) as f64;
+
             axes.push(XrayAxisSummary {
                 name: self.axis_names[a].clone(),
                 threshold: self.threshold,
                 shared_hits: self.shared_hits[a],
                 router_hits: self.router_hits[a],
                 routed_hits: self.routed_hits[a],
-                null_shared_hits: self.null_shared_hits,
-                null_router_hits: self.null_router_hits,
-                null_routed_hits: self.null_routed_hits,
+                null_shared_hits: null_shared_mean.round() as usize,
+                null_router_hits: null_router_mean.round() as usize,
+                null_routed_hits: null_routed_mean.round() as usize,
+                null_shared_mean,
+                null_router_mean,
+                null_routed_mean,
+                empirical_p_value,
                 enrichment_ratio,
                 layer_histogram: self.layer_histograms[a].clone(),
                 max_abs_score: self.max_abs_scores[a],
-                null_max_abs_score: self.null_max_abs_score,
+                null_max_abs_score: null_max_abs,
             });
         }
 
-        XrayReport {
+        Ok(XrayReport {
             schema: SCHEMA.to_string(),
             format,
             n_layers: self.n_layers,
@@ -712,7 +991,7 @@ impl XrayAccumulator {
             top_shared: self.top_shared.finish(),
             top_routers: self.top_routers.finish(),
             top_routed: self.top_routed.finish(),
-        }
+        })
     }
 }
 
@@ -743,6 +1022,17 @@ const UNEMBED_CANDIDATES: &[&str] = &[
     "token_embd.weight",
     "transformer.wte.weight",
     "embed_tokens.weight",
+];
+
+const FINAL_NORM_CANDIDATES: &[&str] = &[
+    "output_norm.weight",
+    "final_norm.weight",
+    "model.norm.weight",
+    "language_model.model.norm.weight",
+    "norm.weight",
+    "model.final_norm.weight",
+    "model.final_norm",
+    "transformer.ln_f.weight",
 ];
 
 fn parse_layer_prefix(name: &str) -> Option<(usize, &str)> {
@@ -976,7 +1266,11 @@ fn score_3d_experts_from_reader<R: Read + Seek>(
         let mut row = vec![0.0f32; cols];
         for e in 0..n_experts {
             let site = site_name(Site::ExpertHidden(layer, e));
-            reader.seek(SeekFrom::Start(abs_offset + (e as u64) * slice_bytes))?;
+            let expert_off = (e as u64)
+                .checked_mul(slice_bytes)
+                .and_then(|o| abs_offset.checked_add(o))
+                .ok_or_else(|| anyhow!("3D expert offset overflow for {name} (expert {e})"))?;
+            reader.seek(SeekFrom::Start(expert_off))?;
             for u in 0..rows {
                 reader.read_exact(&mut raw)?;
                 dequantize_raw_row(dtype, &raw, &mut row);
@@ -1061,15 +1355,15 @@ pub fn scan_model_xray(model: &Model, spec: &XraySpec) -> Result<XrayReport> {
     let d_model = model.cfg.dim;
     let n_layers = model.cfg.n_layers;
     let vocab_size = model.cfg.vocab_size;
+    let final_norm = valid_final_norm(model.final_norm(), d_model);
 
-    let concept_dirs = resolve_axes(&spec.axes, d_model, |tid| {
+    let resolved = resolve_axes_and_nulls(spec, d_model, Some(vocab_size), final_norm, |tid| {
         if tid as usize >= vocab_size {
             bail!("token id {tid} out of range (vocab_size={vocab_size})");
         }
         Ok(model.classifier_row(QuantMode::FP32, tid))
     })?;
-    let null_dir = make_orthogonal_null(&concept_dirs, spec.seed)?;
-    let mut acc = XrayAccumulator::new(n_layers, d_model, spec, concept_dirs, null_dir);
+    let mut acc = XrayAccumulator::new(n_layers, d_model, spec, resolved);
 
     for (layer, l) in model.layers.iter().enumerate() {
         if !layer_allowed(spec, layer) {
@@ -1117,7 +1411,7 @@ pub fn scan_model_xray(model: &Model, spec: &XraySpec) -> Result<XrayReport> {
         }
     }
 
-    Ok(acc.finish(XrayFormat::Model, started))
+    acc.finish(XrayFormat::Model, started)
 }
 
 // ---- 2. SafeTensors local-seek scanner --------------------------------------------------
@@ -1290,14 +1584,23 @@ fn find_unembed_st(tensors: &BTreeMap<String, StTensorLoc>) -> Option<&StTensorL
     None
 }
 
+fn find_final_norm_st(tensors: &BTreeMap<String, StTensorLoc>, expected_d: Option<usize>) -> Option<&StTensorLoc> {
+    for &cand in FINAL_NORM_CANDIDATES {
+        if let Some(t) = tensors.get(cand) {
+            if t.shape.len() == 1 && expected_d.map_or(true, |d| t.shape[0] == d) {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
 fn infer_st_d_model(
     tensors: &BTreeMap<String, StTensorLoc>,
     spec: &XraySpec,
     unembed: Option<&StTensorLoc>,
+    final_norm: Option<&StTensorLoc>,
 ) -> Result<usize> {
-    if let Some(explicit) = spec.axes.iter().find_map(|a| a.direction.as_deref().filter(|d| !d.is_empty())) {
-        return Ok(explicit.len());
-    }
     if let Some(u) = unembed {
         // Factorized tied embedding (`tok_emb.weight` [V, emb_d] + `emb_proj.weight` [d_model, emb_d])
         if u.name == "tok_emb.weight" {
@@ -1309,7 +1612,37 @@ fn infer_st_d_model(
         }
         return Ok(u.shape[1]);
     }
-    bail!("cannot infer d_model: no explicit axis direction and no unembedding tensor found")
+    if let Some(norm) = final_norm {
+        return Ok(norm.shape[0]);
+    }
+    if let Some(explicit) = spec.axes.iter().find_map(|a| a.direction.as_deref().filter(|d| !d.is_empty())) {
+        return Ok(explicit.len());
+    }
+    bail!("cannot infer d_model: no unembedding/final_norm tensor and no explicit axis direction found")
+}
+
+fn load_st_final_norm_from_pool(
+    pool: &mut ShardFilePool,
+    loc: &StTensorLoc,
+    d_model: usize,
+) -> Result<Option<Vec<f32>>> {
+    if loc.shape != [d_model] {
+        return Ok(None);
+    }
+    let Some(dtype) = loc.dtype else {
+        return Ok(None);
+    };
+    let rb = dtype.row_bytes(d_model)?;
+    if loc.byte_len < rb {
+        return Ok(None);
+    }
+    let rdr = pool.reader(loc.shard_idx)?;
+    rdr.seek(SeekFrom::Start(loc.abs_offset))?;
+    let mut raw = vec![0u8; rb];
+    rdr.read_exact(&mut raw)?;
+    let mut norm = vec![0.0f32; d_model];
+    dequantize_raw_row(dtype, &raw, &mut norm);
+    Ok(valid_final_norm(&norm, d_model).map(|n| n.to_vec()))
 }
 
 struct ShardFilePool {
@@ -1336,81 +1669,104 @@ impl ShardFilePool {
     }
 }
 
-fn read_st_unembed_rows_from_pool(
-    pool: &mut ShardFilePool,
-    tensors: &BTreeMap<String, StTensorLoc>,
-    unembed: &StTensorLoc,
-    token_ids: &[u32],
-) -> Result<BTreeMap<u32, Vec<f32>>> {
-    let dtype = unembed.dtype.ok_or_else(|| {
-        anyhow!("unembedding tensor {} has unsupported dtype {}", unembed.name, unembed.dtype_str)
-    })?;
-    let vocab_size = unembed.shape[0];
-    let emb_d = unembed.shape[1];
-    let row_bytes = dtype.row_bytes(emb_d)?;
+struct StUnembedContext {
+    name: String,
+    shard_idx: usize,
+    abs_offset: u64,
+    dtype: WeightDtype,
+    vocab_size: usize,
+    emb_d: usize,
+    row_bytes: usize,
+    emb_proj: Option<(usize, Vec<f32>)>,
+}
 
-    // Optional factorized embedding projection (`emb_proj.weight`: `[d_model, emb_d]`).
-    let emb_proj = if unembed.name == "tok_emb.weight" {
-        if let Some(ep) = tensors.get("emb_proj.weight") {
-            if ep.shape.len() == 2 && ep.shape[1] == emb_d {
-                let ep_dt = ep.dtype.ok_or_else(|| {
-                    anyhow!("emb_proj.weight has unsupported dtype {}", ep.dtype_str)
-                })?;
-                let ep_rb = ep_dt.row_bytes(ep.shape[1])?;
-                let rdr = pool.reader(ep.shard_idx)?;
-                rdr.seek(SeekFrom::Start(ep.abs_offset))?;
-                let mut raw = vec![0u8; ep_rb];
-                let mut mat = vec![0.0f32; ep.shape[0] * ep.shape[1]];
-                for r in 0..ep.shape[0] {
-                    rdr.read_exact(&mut raw)?;
-                    dequantize_raw_row(ep_dt, &raw, &mut mat[r * emb_d..(r + 1) * emb_d]);
+impl StUnembedContext {
+    fn open(
+        pool: &mut ShardFilePool,
+        tensors: &BTreeMap<String, StTensorLoc>,
+        unembed: &StTensorLoc,
+    ) -> Result<Self> {
+        let dtype = unembed.dtype.ok_or_else(|| {
+            anyhow!("unembedding tensor {} has unsupported dtype {}", unembed.name, unembed.dtype_str)
+        })?;
+        let vocab_size = unembed.shape[0];
+        let emb_d = unembed.shape[1];
+        let row_bytes = dtype.row_bytes(emb_d)?;
+
+        let emb_proj = if unembed.name == "tok_emb.weight" {
+            if let Some(ep) = tensors.get("emb_proj.weight") {
+                if ep.shape.len() == 2 && ep.shape[1] == emb_d {
+                    let ep_dt = ep.dtype.ok_or_else(|| {
+                        anyhow!("emb_proj.weight has unsupported dtype {}", ep.dtype_str)
+                    })?;
+                    let ep_rb = ep_dt.row_bytes(ep.shape[1])?;
+                    let mat_len = ep
+                        .shape[0]
+                        .checked_mul(ep.shape[1])
+                        .ok_or_else(|| anyhow!("emb_proj.weight element count overflow"))?;
+                    let rdr = pool.reader(ep.shard_idx)?;
+                    rdr.seek(SeekFrom::Start(ep.abs_offset))?;
+                    let mut raw = vec![0u8; ep_rb];
+                    let mut mat = vec![0.0f32; mat_len];
+                    for r in 0..ep.shape[0] {
+                        rdr.read_exact(&mut raw)?;
+                        dequantize_raw_row(ep_dt, &raw, &mut mat[r * emb_d..(r + 1) * emb_d]);
+                    }
+                    Some((ep.shape[0], mat))
+                } else {
+                    None
                 }
-                Some((ep.shape[0], mat))
             } else {
                 None
             }
         } else {
             None
-        }
-    } else {
-        None
-    };
+        };
 
-    let rdr = pool.reader(unembed.shard_idx)?;
-    let mut raw = vec![0u8; row_bytes];
-    let mut row = vec![0.0f32; emb_d];
-    let mut out = BTreeMap::new();
+        Ok(Self {
+            name: unembed.name.clone(),
+            shard_idx: unembed.shard_idx,
+            abs_offset: unembed.abs_offset,
+            dtype,
+            vocab_size,
+            emb_d,
+            row_bytes,
+            emb_proj,
+        })
+    }
 
-    for &tid in token_ids {
-        if tid as usize >= vocab_size {
-            bail!("token id {tid} out of range for {} (vocab_size={vocab_size})", unembed.name);
+    fn read_row(&self, pool: &mut ShardFilePool, tid: u32) -> Result<Vec<f32>> {
+        if tid as usize >= self.vocab_size {
+            bail!("token id {tid} out of range for {} (vocab_size={})", self.name, self.vocab_size);
         }
-        let off = unembed
-            .abs_offset
-            .checked_add((tid as u64) * (row_bytes as u64))
+        let off = (tid as u64)
+            .checked_mul(self.row_bytes as u64)
+            .and_then(|o| self.abs_offset.checked_add(o))
             .ok_or_else(|| anyhow!("unembedding row offset overflow"))?;
+        let rdr = pool.reader(self.shard_idx)?;
         rdr.seek(SeekFrom::Start(off))?;
+        let mut raw = vec![0u8; self.row_bytes];
         rdr.read_exact(&mut raw)?;
-        dequantize_raw_row(dtype, &raw, &mut row);
-        if let Some((d_model, ref ep)) = emb_proj {
+        let mut row = vec![0.0f32; self.emb_d];
+        dequantize_raw_row(self.dtype, &raw, &mut row);
+        if let Some((d_model, ref ep)) = self.emb_proj {
             let mut proj = vec![0.0f32; d_model];
             for r in 0..d_model {
-                let ep_row = &ep[r * emb_d..(r + 1) * emb_d];
+                let ep_row = &ep[r * self.emb_d..(r + 1) * self.emb_d];
                 proj[r] = ep_row.iter().zip(row.iter()).map(|(&a, &b)| a * b).sum();
             }
-            out.insert(tid, proj);
+            Ok(proj)
         } else {
-            out.insert(tid, row.clone());
+            Ok(row)
         }
     }
-    Ok(out)
 }
 
 /// Runs a 0-GPU local-seek static weight X-Ray on a single `.safetensors` file, a sharded
 /// `.safetensors.index.json`, or a model directory containing either.
 ///
-/// Only the JSON header(s), requested unembedding rows, and one target layer tensor row at a
-/// time are read from disk via `File` + `Seek`.
+/// Only the JSON header(s), requested unembedding rows, optional final RMSNorm gain vector,
+/// and one target layer tensor row at a time are read from disk via `File` + `Seek`.
 pub fn scan_safetensors_xray(path: &Path, spec: &XraySpec) -> Result<XrayReport> {
     validate_spec(spec)?;
     let started = Instant::now();
@@ -1421,23 +1777,35 @@ pub fn scan_safetensors_xray(path: &Path, spec: &XraySpec) -> Result<XrayReport>
     }
 
     let unembed = find_unembed_st(&tensors).cloned();
-    let d_model = infer_st_d_model(&tensors, spec, unembed.as_ref())?;
+    let final_norm_loc = find_final_norm_st(&tensors, None).cloned();
+    let d_model = infer_st_d_model(&tensors, spec, unembed.as_ref(), final_norm_loc.as_ref())?;
     let mut pool = ShardFilePool::new(shards);
 
-    let tok_ids = needed_token_ids(&spec.axes);
-    let token_rows = if !tok_ids.is_empty() {
+    let needs_tokens = spec.axes.iter().any(|a| !a.has_explicit_direction());
+    let unembed_ctx = if needs_tokens {
         let u = unembed
             .as_ref()
             .ok_or_else(|| anyhow!("token-based concept axis requested, but no unembedding tensor found in safetensors"))?;
-        read_st_unembed_rows_from_pool(&mut pool, &tensors, u, &tok_ids)?
+        Some(StUnembedContext::open(&mut pool, &tensors, u)?)
     } else {
-        BTreeMap::new()
+        None
     };
+    let final_norm = if needs_tokens {
+        match find_final_norm_st(&tensors, Some(d_model)) {
+            Some(loc) => load_st_final_norm_from_pool(&mut pool, loc, d_model)?,
+            None => None,
+        }
+    } else {
+        None
+    };
+    let vocab_size = unembed_ctx.as_ref().map(|c| c.vocab_size);
 
-    let concept_dirs = resolve_axes(&spec.axes, d_model, |tid| {
-        token_rows.get(&tid).cloned().ok_or_else(|| anyhow!("missing decoded unembedding row for token {tid}"))
+    let resolved = resolve_axes_and_nulls(spec, d_model, vocab_size, final_norm.as_deref(), |tid| {
+        let ctx = unembed_ctx
+            .as_ref()
+            .ok_or_else(|| anyhow!("token-based concept axis requested, but no unembedding tensor found in safetensors"))?;
+        ctx.read_row(&mut pool, tid)
     })?;
-    let null_dir = make_orthogonal_null(&concept_dirs, spec.seed)?;
 
     // Group target tensors by layer so we stream layer-by-layer in deterministic order.
     let mut by_layer: BTreeMap<usize, Vec<(TensorRole, StTensorLoc)>> = BTreeMap::new();
@@ -1456,7 +1824,7 @@ pub fn scan_safetensors_xray(path: &Path, spec: &XraySpec) -> Result<XrayReport>
         }
     }
     let n_layers = max_layer.map(|m| m + 1).unwrap_or(0);
-    let mut acc = XrayAccumulator::new(n_layers, d_model, spec, concept_dirs, null_dir);
+    let mut acc = XrayAccumulator::new(n_layers, d_model, spec, resolved);
 
     for (layer, items) in by_layer {
         for (role, loc) in items {
@@ -1468,7 +1836,10 @@ pub fn scan_safetensors_xray(path: &Path, spec: &XraySpec) -> Result<XrayReport>
             match (role, loc.shape.as_slice()) {
                 (TensorRole::FusedRoutedExpertsDown, &[n_exp, r, c]) => {
                     if let Ok(rb) = dtype.row_bytes(c) {
-                        let need = n_exp.saturating_mul(r).saturating_mul(rb);
+                        let Some(need) = n_exp.checked_mul(r).and_then(|v| v.checked_mul(rb)) else {
+                            acc.warn_skip(format!("skipping {}: byte size overflow", loc.name));
+                            continue;
+                        };
                         if loc.byte_len < need {
                             acc.warn_skip(format!("skipping {}: truncated byte length {} < {need}", loc.name, loc.byte_len));
                             continue;
@@ -1478,7 +1849,10 @@ pub fn scan_safetensors_xray(path: &Path, spec: &XraySpec) -> Result<XrayReport>
                 }
                 (_, &[r, c]) => {
                     if let Ok(rb) = dtype.row_bytes(c) {
-                        let need = r.saturating_mul(rb);
+                        let Some(need) = r.checked_mul(rb) else {
+                            acc.warn_skip(format!("skipping {}: byte size overflow", loc.name));
+                            continue;
+                        };
                         if loc.byte_len < need {
                             acc.warn_skip(format!("skipping {}: truncated byte length {} < {need}", loc.name, loc.byte_len));
                             continue;
@@ -1493,7 +1867,7 @@ pub fn scan_safetensors_xray(path: &Path, spec: &XraySpec) -> Result<XrayReport>
         }
     }
 
-    Ok(acc.finish(XrayFormat::Safetensors, started))
+    acc.finish(XrayFormat::Safetensors, started)
 }
 
 /// Runs a static weight X-Ray over an in-memory SafeTensors buffer using `safetensors::SafeTensors`
@@ -1512,10 +1886,12 @@ pub fn scan_safetensors_bytes(bytes: &[u8], spec: &XraySpec) -> Result<XrayRepor
         .iter()
         .copied()
         .find(|&cand| meta.get(cand).map(|(_, _, s)| s.len() == 2).unwrap_or(false));
+    let final_norm_any = FINAL_NORM_CANDIDATES
+        .iter()
+        .copied()
+        .find(|&cand| meta.get(cand).map(|(_, _, s)| s.len() == 1).unwrap_or(false));
 
-    let d_model = if let Some(explicit) = spec.axes.iter().find_map(|a| a.direction.as_deref().filter(|d| !d.is_empty())) {
-        explicit.len()
-    } else if let Some(uname) = unembed_name {
+    let d_model = if let Some(uname) = unembed_name {
         let (_, _, shape) = &meta[uname];
         if uname == "tok_emb.weight" {
             if let Some((_, _, ep_s)) = meta.get("emb_proj.weight") {
@@ -1530,13 +1906,39 @@ pub fn scan_safetensors_bytes(bytes: &[u8], spec: &XraySpec) -> Result<XrayRepor
         } else {
             shape[1]
         }
+    } else if let Some(nname) = final_norm_any {
+        meta[nname].2[0]
+    } else if let Some(explicit) = spec.axes.iter().find_map(|a| a.direction.as_deref().filter(|d| !d.is_empty())) {
+        explicit.len()
     } else {
-        bail!("cannot infer d_model: no explicit axis direction and no unembedding tensor found")
+        bail!("cannot infer d_model: no unembedding/final_norm tensor and no explicit axis direction found")
     };
 
-    let tok_ids = needed_token_ids(&spec.axes);
-    let mut token_rows = BTreeMap::new();
-    if !tok_ids.is_empty() {
+    let needs_tokens = spec.axes.iter().any(|a| !a.has_explicit_direction());
+    let final_norm = if needs_tokens {
+        let mut loaded = None;
+        for &cand in FINAL_NORM_CANDIDATES {
+            if let Some((Some(dt), _, shape)) = meta.get(cand) {
+                if shape.as_slice() == [d_model] {
+                    if let (Ok(rb), Ok(view)) = (dt.row_bytes(d_model), st.tensor(cand)) {
+                        if view.data().len() >= rb {
+                            let mut norm = vec![0.0f32; d_model];
+                            dequantize_raw_row(*dt, &view.data()[..rb], &mut norm);
+                            if valid_final_norm(&norm, d_model).is_some() {
+                                loaded = Some(norm);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        loaded
+    } else {
+        None
+    };
+
+    let (vocab_size, emb_d, unembed_dt, unembed_rb, unembed_data, emb_proj) = if needs_tokens {
         let uname = unembed_name
             .ok_or_else(|| anyhow!("token-based concept axis requested, but no unembedding tensor found"))?;
         let view = st.tensor(uname).map_err(|e| anyhow!("tensor {uname}: {e}"))?;
@@ -1554,9 +1956,22 @@ pub fn scan_safetensors_bytes(bytes: &[u8], spec: &XraySpec) -> Result<XrayRepor
                         .ok_or_else(|| anyhow!("emb_proj.weight has unsupported dtype {:?}", ep_view.dtype()))?;
                     let ep_rb = ep_dt.row_bytes(emb_d)?;
                     let ep_d = ep_view.shape()[0];
-                    let mut mat = vec![0.0f32; ep_d * emb_d];
+                    let mat_len = ep_d
+                        .checked_mul(emb_d)
+                        .ok_or_else(|| anyhow!("emb_proj.weight element count overflow"))?;
+                    let mut mat = vec![0.0f32; mat_len];
                     for r in 0..ep_d {
-                        dequantize_raw_row(ep_dt, &ep_view.data()[r * ep_rb..(r + 1) * ep_rb], &mut mat[r * emb_d..(r + 1) * emb_d]);
+                        let start = r
+                            .checked_mul(ep_rb)
+                            .ok_or_else(|| anyhow!("emb_proj.weight offset overflow"))?;
+                        let end = start
+                            .checked_add(ep_rb)
+                            .ok_or_else(|| anyhow!("emb_proj.weight end offset overflow"))?;
+                        let raw = ep_view
+                            .data()
+                            .get(start..end)
+                            .ok_or_else(|| anyhow!("emb_proj.weight truncated at row {r}"))?;
+                        dequantize_raw_row(ep_dt, raw, &mut mat[r * emb_d..(r + 1) * emb_d]);
                     }
                     Some((ep_d, mat))
                 } else {
@@ -1568,30 +1983,38 @@ pub fn scan_safetensors_bytes(bytes: &[u8], spec: &XraySpec) -> Result<XrayRepor
         } else {
             None
         };
+        (Some(vocab_size), emb_d, Some(dtype), rb, data, emb_proj)
+    } else {
+        (None, 0, None, 0, &[][..], None)
+    };
 
-        let mut row = vec![0.0f32; emb_d];
-        for tid in tok_ids {
-            if tid as usize >= vocab_size {
-                bail!("token id {tid} out of range for {uname} (vocab_size={vocab_size})");
-            }
-            let raw = &data[tid as usize * rb..(tid as usize + 1) * rb];
-            dequantize_raw_row(dtype, raw, &mut row);
-            if let Some((dm, ref ep)) = emb_proj {
-                let mut proj = vec![0.0f32; dm];
-                for r in 0..dm {
-                    proj[r] = ep[r * emb_d..(r + 1) * emb_d].iter().zip(row.iter()).map(|(&a, &b)| a * b).sum();
-                }
-                token_rows.insert(tid, proj);
-            } else {
-                token_rows.insert(tid, row.clone());
-            }
+    let resolved = resolve_axes_and_nulls(spec, d_model, vocab_size, final_norm.as_deref(), |tid| {
+        let v = vocab_size.ok_or_else(|| anyhow!("token-based concept axis requested, but no unembedding tensor found"))?;
+        let dtype = unembed_dt.ok_or_else(|| anyhow!("missing unembedding dtype"))?;
+        if tid as usize >= v {
+            bail!("token id {tid} out of range (vocab_size={v})");
         }
-    }
-
-    let concept_dirs = resolve_axes(&spec.axes, d_model, |tid| {
-        token_rows.get(&tid).cloned().ok_or_else(|| anyhow!("missing unembedding row for token {tid}"))
+        let start = (tid as usize)
+            .checked_mul(unembed_rb)
+            .ok_or_else(|| anyhow!("unembedding row offset overflow"))?;
+        let end = start
+            .checked_add(unembed_rb)
+            .ok_or_else(|| anyhow!("unembedding row end offset overflow"))?;
+        let raw = unembed_data
+            .get(start..end)
+            .ok_or_else(|| anyhow!("unembedding tensor truncated at token {tid}"))?;
+        let mut row = vec![0.0f32; emb_d];
+        dequantize_raw_row(dtype, raw, &mut row);
+        if let Some((dm, ref ep)) = emb_proj {
+            let mut proj = vec![0.0f32; dm];
+            for r in 0..dm {
+                proj[r] = ep[r * emb_d..(r + 1) * emb_d].iter().zip(row.iter()).map(|(&a, &b)| a * b).sum();
+            }
+            Ok(proj)
+        } else {
+            Ok(row)
+        }
     })?;
-    let null_dir = make_orthogonal_null(&concept_dirs, spec.seed)?;
 
     let mut by_layer: BTreeMap<usize, Vec<(TensorRole, String)>> = BTreeMap::new();
     let mut max_layer: Option<usize> = None;
@@ -1609,7 +2032,7 @@ pub fn scan_safetensors_bytes(bytes: &[u8], spec: &XraySpec) -> Result<XrayRepor
         }
     }
     let n_layers = max_layer.map(|m| m + 1).unwrap_or(0);
-    let mut acc = XrayAccumulator::new(n_layers, d_model, spec, concept_dirs, null_dir);
+    let mut acc = XrayAccumulator::new(n_layers, d_model, spec, resolved);
 
     for (layer, items) in by_layer {
         for (role, name) in items {
@@ -1634,7 +2057,7 @@ pub fn scan_safetensors_bytes(bytes: &[u8], spec: &XraySpec) -> Result<XrayRepor
         }
     }
 
-    Ok(acc.finish(XrayFormat::Safetensors, started))
+    acc.finish(XrayFormat::Safetensors, started)
 }
 
 // ---- 3. GGUF local-seek streaming scanner -----------------------------------------------
@@ -1681,39 +2104,58 @@ fn read_u64<R: Read>(r: &mut R) -> Result<u64> {
 
 fn read_gguf_string<R: Read>(r: &mut R) -> Result<String> {
     let len = usize::try_from(read_u64(r)?).map_err(|_| anyhow!("GGUF string length overflow"))?;
-    if len > 16 << 20 {
-        bail!("GGUF header string too large ({len} bytes)");
+    if len > MAX_GGUF_STRING_LEN {
+        bail!("GGUF header string too large ({len} bytes > max {MAX_GGUF_STRING_LEN})");
     }
     let mut buf = vec![0u8; len];
     r.read_exact(&mut buf)?;
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn skip_gguf_value<R: Read + Seek>(r: &mut R, ty: u32, depth: usize) -> Result<()> {
+fn seek_forward_checked<R: Seek>(r: &mut R, delta: u64, file_len: u64, label: &str) -> Result<()> {
+    let pos = r.stream_position()?;
+    let end = pos
+        .checked_add(delta)
+        .ok_or_else(|| anyhow!("{label} offset overflow"))?;
+    if end > file_len {
+        bail!("{label} extends past EOF ({end} > {file_len})");
+    }
+    let rel = i64::try_from(delta).map_err(|_| anyhow!("{label} skip overflow"))?;
+    r.seek_relative(rel)?;
+    Ok(())
+}
+
+fn skip_gguf_value<R: Read + Seek>(r: &mut R, ty: u32, depth: usize, file_len: u64) -> Result<()> {
     const MAX_DEPTH: usize = 16;
     if depth > MAX_DEPTH {
         bail!("GGUF metadata nesting exceeds limit ({MAX_DEPTH})");
     }
     match ty {
         0 | 1 | 7 => {
-            r.seek_relative(1)?;
+            seek_forward_checked(r, 1, file_len, "GGUF scalar")?;
         }
         2 | 3 => {
-            r.seek_relative(2)?;
+            seek_forward_checked(r, 2, file_len, "GGUF scalar")?;
         }
         4 | 5 | 6 => {
-            r.seek_relative(4)?;
+            seek_forward_checked(r, 4, file_len, "GGUF scalar")?;
         }
         10 | 11 | 12 => {
-            r.seek_relative(8)?;
+            seek_forward_checked(r, 8, file_len, "GGUF scalar")?;
         }
         8 => {
-            let len = i64::try_from(read_u64(r)?).map_err(|_| anyhow!("GGUF string skip overflow"))?;
-            r.seek_relative(len)?;
+            let len = read_u64(r)?;
+            if len > MAX_GGUF_STRING_LEN as u64 {
+                bail!("GGUF metadata string length {len} exceeds limit ({MAX_GGUF_STRING_LEN})");
+            }
+            seek_forward_checked(r, len, file_len, "GGUF string")?;
         }
         9 => {
             let elem_ty = read_u32(r)?;
             let count = read_u64(r)?;
+            if count > MAX_GGUF_ARRAY_LEN {
+                bail!("GGUF metadata array length {count} exceeds limit ({MAX_GGUF_ARRAY_LEN})");
+            }
             let fixed_elem_bytes: Option<u64> = match elem_ty {
                 0 | 1 | 7 => Some(1),
                 2 | 3 => Some(2),
@@ -1724,12 +2166,11 @@ fn skip_gguf_value<R: Read + Seek>(r: &mut R, ty: u32, depth: usize) -> Result<(
             if let Some(sz) = fixed_elem_bytes {
                 let total = count
                     .checked_mul(sz)
-                    .and_then(|v| i64::try_from(v).ok())
                     .ok_or_else(|| anyhow!("GGUF array skip overflow"))?;
-                r.seek_relative(total)?;
+                seek_forward_checked(r, total, file_len, "GGUF array")?;
             } else {
                 for _ in 0..count {
-                    skip_gguf_value(r, elem_ty, depth + 1)?;
+                    skip_gguf_value(r, elem_ty, depth + 1, file_len)?;
                 }
             }
         }
@@ -1738,7 +2179,7 @@ fn skip_gguf_value<R: Read + Seek>(r: &mut R, ty: u32, depth: usize) -> Result<(
     Ok(())
 }
 
-fn read_gguf_u64_scalar<R: Read + Seek>(r: &mut R, ty: u32) -> Result<Option<u64>> {
+fn read_gguf_u64_scalar<R: Read + Seek>(r: &mut R, ty: u32, file_len: u64) -> Result<Option<u64>> {
     Ok(match ty {
         0 => Some(read_u8(r)? as u64),
         2 => Some(read_u16(r)? as u64),
@@ -1753,7 +2194,7 @@ fn read_gguf_u64_scalar<R: Read + Seek>(r: &mut R, ty: u32) -> Result<Option<u64
             (v >= 0).then_some(v as u64)
         }
         _ => {
-            skip_gguf_value(r, ty, 0)?;
+            skip_gguf_value(r, ty, 0, file_len)?;
             None
         }
     })
@@ -1775,7 +2216,13 @@ fn parse_gguf_header_index<R: Read + Seek>(r: &mut R) -> Result<GgufHeaderIndex>
         bail!("unsupported GGUF version {version} (supported: 2, 3)");
     }
     let n_tensors = usize::try_from(read_u64(r)?).map_err(|_| anyhow!("GGUF tensor count overflow"))?;
+    if n_tensors > MAX_GGUF_TENSORS {
+        bail!("GGUF tensor count {n_tensors} exceeds limit ({MAX_GGUF_TENSORS})");
+    }
     let n_kv = usize::try_from(read_u64(r)?).map_err(|_| anyhow!("GGUF kv count overflow"))?;
+    if n_kv > MAX_GGUF_KV {
+        bail!("GGUF kv count {n_kv} exceeds limit ({MAX_GGUF_KV})");
+    }
 
     let mut alignment = GGUF_DEFAULT_ALIGNMENT as u64;
     let mut architecture: Option<String> = None;
@@ -1787,15 +2234,15 @@ fn parse_gguf_header_index<R: Read + Seek>(r: &mut R) -> Result<GgufHeaderIndex>
         if key == "general.architecture" && ty == 8 {
             architecture = Some(read_gguf_string(r)?);
         } else if key == "general.alignment" {
-            if let Some(a) = read_gguf_u64_scalar(r, ty)? {
+            if let Some(a) = read_gguf_u64_scalar(r, ty, file_len)? {
                 alignment = a.max(1);
             }
         } else if key.ends_with(".block_count") || key.ends_with(".embedding_length") {
-            if let Some(v) = read_gguf_u64_scalar(r, ty)? {
+            if let Some(v) = read_gguf_u64_scalar(r, ty, file_len)? {
                 scalar_u64.insert(key, v);
             }
         } else {
-            skip_gguf_value(r, ty, 0)?;
+            skip_gguf_value(r, ty, 0, file_len)?;
         }
     }
 
@@ -1862,27 +2309,85 @@ fn find_unembed_gguf(tensors: &BTreeMap<String, GgufHeaderTensor>) -> Option<&Gg
     None
 }
 
+fn find_final_norm_gguf(
+    tensors: &BTreeMap<String, GgufHeaderTensor>,
+    expected_d: Option<usize>,
+) -> Option<&GgufHeaderTensor> {
+    for &cand in FINAL_NORM_CANDIDATES {
+        if let Some(t) = tensors.get(cand) {
+            if t.dims.len() == 1 && expected_d.map_or(true, |d| t.dims[0] == d) {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
+fn load_gguf_final_norm_from_reader<R: Read + Seek>(
+    r: &mut R,
+    t: &GgufHeaderTensor,
+    d_model: usize,
+) -> Result<Option<Vec<f32>>> {
+    if t.dims != [d_model] {
+        return Ok(None);
+    }
+    let Some(dtype) = t.ggml_type.to_weight_dtype_opt() else {
+        return Ok(None);
+    };
+    let rb = dtype.row_bytes(d_model)?;
+    r.seek(SeekFrom::Start(t.abs_offset))?;
+    let mut raw = vec![0u8; rb];
+    r.read_exact(&mut raw)?;
+    let mut norm = vec![0.0f32; d_model];
+    dequantize_raw_row(dtype, &raw, &mut norm);
+    Ok(valid_final_norm(&norm, d_model).map(|n| n.to_vec()))
+}
+
 fn scan_gguf_reader<R: Read + Seek>(r: &mut R, spec: &XraySpec) -> Result<XrayReport> {
     validate_spec(spec)?;
     let started = Instant::now();
     let idx = parse_gguf_header_index(r)?;
     let _arch = idx.architecture.as_deref();
     let unembed = find_unembed_gguf(&idx.tensors).cloned();
+    let final_norm_any = find_final_norm_gguf(&idx.tensors, None).cloned();
 
-    let d_model = if let Some(explicit) = spec.axes.iter().find_map(|a| a.direction.as_deref().filter(|d| !d.is_empty())) {
-        explicit.len()
-    } else if let Some(u) = &unembed {
-        // GGML 2D dims: `[ne0 = d_model, ne1 = vocab_size]`.
-        u.dims[0]
-    } else if let Some(emb) = idx.embedding_length {
-        emb
-    } else {
-        bail!("cannot infer d_model from GGUF header or explicit axis direction")
+    let d_model = match (idx.embedding_length, unembed.as_ref()) {
+        (Some(emb), Some(u)) => {
+            if u.dims[0] != emb {
+                bail!(
+                    "GGUF unembedding tensor {} width {} != embedding_length {emb}",
+                    u.name,
+                    u.dims[0]
+                );
+            }
+            emb
+        }
+        (Some(emb), None) => emb,
+        (None, Some(u)) => u.dims[0],
+        (None, None) => {
+            if let Some(norm) = &final_norm_any {
+                norm.dims[0]
+            } else if let Some(explicit) =
+                spec.axes.iter().find_map(|a| a.direction.as_deref().filter(|d| !d.is_empty()))
+            {
+                explicit.len()
+            } else {
+                bail!("cannot infer d_model from GGUF header or explicit axis direction")
+            }
+        }
     };
 
-    let tok_ids = needed_token_ids(&spec.axes);
-    let mut token_rows = BTreeMap::new();
-    if !tok_ids.is_empty() {
+    let needs_tokens = spec.axes.iter().any(|a| !a.has_explicit_direction());
+    let final_norm = if needs_tokens {
+        match find_final_norm_gguf(&idx.tensors, Some(d_model)) {
+            Some(norm_t) => load_gguf_final_norm_from_reader(r, norm_t, d_model)?,
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let unembed_meta = if needs_tokens {
         let u = unembed
             .as_ref()
             .ok_or_else(|| anyhow!("token-based concept axis requested, but no output/token_embd tensor found in GGUF"))?;
@@ -1899,27 +2404,30 @@ fn scan_gguf_reader<R: Read + Seek>(r: &mut R, spec: &XraySpec) -> Result<XrayRe
             bail!("GGUF unembedding tensor {} width {cols} != d_model {d_model}", u.name);
         }
         let rb = dtype.row_bytes(cols)?;
-        let mut raw = vec![0u8; rb];
-        for tid in tok_ids {
-            if tid as usize >= vocab_size {
-                bail!("token id {tid} out of range for {} (vocab_size={vocab_size})", u.name);
-            }
-            let off = u
-                .abs_offset
-                .checked_add((tid as u64) * (rb as u64))
-                .ok_or_else(|| anyhow!("GGUF unembedding row offset overflow"))?;
-            r.seek(SeekFrom::Start(off))?;
-            r.read_exact(&mut raw)?;
-            let mut row = vec![0.0f32; cols];
-            dequantize_raw_row(dtype, &raw, &mut row);
-            token_rows.insert(tid, row);
-        }
-    }
+        Some((u.name.clone(), u.abs_offset, dtype, cols, vocab_size, rb))
+    } else {
+        None
+    };
+    let vocab_size = unembed_meta.as_ref().map(|m| m.4);
 
-    let concept_dirs = resolve_axes(&spec.axes, d_model, |tid| {
-        token_rows.get(&tid).cloned().ok_or_else(|| anyhow!("missing decoded GGUF unembedding row for token {tid}"))
+    let resolved = resolve_axes_and_nulls(spec, d_model, vocab_size, final_norm.as_deref(), |tid| {
+        let (ref name, abs_offset, dtype, cols, vocab_size, rb) = *unembed_meta
+            .as_ref()
+            .ok_or_else(|| anyhow!("token-based concept axis requested, but no output/token_embd tensor found in GGUF"))?;
+        if tid as usize >= vocab_size {
+            bail!("token id {tid} out of range for {name} (vocab_size={vocab_size})");
+        }
+        let off = (tid as u64)
+            .checked_mul(rb as u64)
+            .and_then(|o| abs_offset.checked_add(o))
+            .ok_or_else(|| anyhow!("GGUF unembedding row offset overflow"))?;
+        r.seek(SeekFrom::Start(off))?;
+        let mut raw = vec![0u8; rb];
+        r.read_exact(&mut raw)?;
+        let mut row = vec![0.0f32; cols];
+        dequantize_raw_row(dtype, &raw, &mut row);
+        Ok(row)
     })?;
-    let null_dir = make_orthogonal_null(&concept_dirs, spec.seed)?;
 
     let mut by_layer: BTreeMap<usize, Vec<(TensorRole, GgufHeaderTensor)>> = BTreeMap::new();
     let mut max_layer: Option<usize> = None;
@@ -1938,7 +2446,7 @@ fn scan_gguf_reader<R: Read + Seek>(r: &mut R, spec: &XraySpec) -> Result<XrayRe
     }
 
     let n_layers = idx.block_count.unwrap_or(0).max(max_layer.map(|m| m + 1).unwrap_or(0));
-    let mut acc = XrayAccumulator::new(n_layers, d_model, spec, concept_dirs, null_dir);
+    let mut acc = XrayAccumulator::new(n_layers, d_model, spec, resolved);
 
     for (layer, items) in by_layer {
         for (role, t) in items {
@@ -1969,14 +2477,14 @@ fn scan_gguf_reader<R: Read + Seek>(r: &mut R, spec: &XraySpec) -> Result<XrayRe
         }
     }
 
-    Ok(acc.finish(XrayFormat::Gguf, started))
+    acc.finish(XrayFormat::Gguf, started)
 }
 
 /// Runs a 0-GPU local-seek static weight X-Ray on a GGUF v2/v3 file on disk.
 ///
-/// Reads ONLY the header, the requested unembedding token rows, and one target tensor row at
-/// a time via `BufReader<File>` + `Seek`. Unsupported GGML quant types are skipped cleanly
-/// with a warning count instead of panicking.
+/// Reads ONLY the header, the requested unembedding token rows, optional final RMSNorm gain
+/// weights, and one target tensor row at a time via `BufReader<File>` + `Seek`. Unsupported
+/// GGML quant types are skipped cleanly with a warning count instead of panicking.
 pub fn scan_gguf_xray(path: &Path, spec: &XraySpec) -> Result<XrayReport> {
     let f = File::open(path).with_context(|| format!("opening GGUF {}", path.display()))?;
     let mut reader = BufReader::with_capacity(IO_BUF_CAPACITY, f);
@@ -1998,41 +2506,82 @@ pub fn scan_gguf_file(gguf: &GgufFile, spec: &XraySpec) -> Result<XrayReport> {
         .iter()
         .copied()
         .find(|&cand| gguf.tensors.get(cand).map(|t| t.dims.len() == 2).unwrap_or(false));
+    let final_norm_any = FINAL_NORM_CANDIDATES
+        .iter()
+        .copied()
+        .find(|&cand| gguf.tensors.get(cand).map(|t| t.dims.len() == 1).unwrap_or(false));
 
     let arch = gguf.arch();
-    let d_model = if let Some(explicit) = spec.axes.iter().find_map(|a| a.direction.as_deref().filter(|d| !d.is_empty())) {
-        explicit.len()
-    } else if let Some(uname) = unembed_name {
-        gguf.tensors[uname].dims[0]
-    } else if let Some(emb) = arch.and_then(|a| gguf.get_u64(&format!("{a}.embedding_length"))) {
-        emb as usize
-    } else {
-        bail!("cannot infer d_model from GgufFile or explicit axis direction")
+    let emb_len = arch
+        .and_then(|a| gguf.get_u64(&format!("{a}.embedding_length")))
+        .map(|v| v as usize);
+    let d_model = match (emb_len, unembed_name) {
+        (Some(emb), Some(uname)) => {
+            let w = gguf.tensors[uname].dims[0];
+            if w != emb {
+                bail!("GGUF unembedding tensor {uname} width {w} != embedding_length {emb}");
+            }
+            emb
+        }
+        (Some(emb), None) => emb,
+        (None, Some(uname)) => gguf.tensors[uname].dims[0],
+        (None, None) => {
+            if let Some(nname) = final_norm_any {
+                gguf.tensors[nname].dims[0]
+            } else if let Some(explicit) =
+                spec.axes.iter().find_map(|a| a.direction.as_deref().filter(|d| !d.is_empty()))
+            {
+                explicit.len()
+            } else {
+                bail!("cannot infer d_model from GgufFile or explicit axis direction")
+            }
+        }
     };
 
-    let tok_ids = needed_token_ids(&spec.axes);
-    let mut token_rows = BTreeMap::new();
-    if !tok_ids.is_empty() {
+    let needs_tokens = spec.axes.iter().any(|a| !a.has_explicit_direction());
+    let final_norm = if needs_tokens {
+        let mut loaded = None;
+        for &cand in FINAL_NORM_CANDIDATES {
+            if let Some(info) = gguf.tensors.get(cand) {
+                if info.dims.as_slice() == [d_model] {
+                    if let Ok(norm) = gguf.load_f32_vec(cand) {
+                        if valid_final_norm(&norm, d_model).is_some() {
+                            loaded = Some(norm);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        loaded
+    } else {
+        None
+    };
+
+    let unembed_wt = if needs_tokens {
         let uname = unembed_name
             .ok_or_else(|| anyhow!("token-based concept axis requested, but no output/token_embd tensor found in GGUF"))?;
         let wt = gguf.load_weight_2d(uname)?;
         if wt.cols != d_model {
             bail!("GGUF unembedding tensor {uname} width {} != d_model {d_model}", wt.cols);
         }
-        for tid in tok_ids {
-            if tid as usize >= wt.rows {
-                bail!("token id {tid} out of range for {uname} (vocab_size={})", wt.rows);
-            }
-            let mut row = vec![0.0f32; wt.cols];
-            wt.dequantize_row(tid as usize, &mut row);
-            token_rows.insert(tid, row);
-        }
-    }
+        Some((uname, wt))
+    } else {
+        None
+    };
+    let vocab_size = unembed_wt.as_ref().map(|(_, wt)| wt.rows);
 
-    let concept_dirs = resolve_axes(&spec.axes, d_model, |tid| {
-        token_rows.get(&tid).cloned().ok_or_else(|| anyhow!("missing unembedding row for token {tid}"))
+    let resolved = resolve_axes_and_nulls(spec, d_model, vocab_size, final_norm.as_deref(), |tid| {
+        let (uname, ref wt) = *unembed_wt
+            .as_ref()
+            .ok_or_else(|| anyhow!("token-based concept axis requested, but no output/token_embd tensor found in GGUF"))?;
+        if tid as usize >= wt.rows {
+            bail!("token id {tid} out of range for {uname} (vocab_size={})", wt.rows);
+        }
+        let mut row = vec![0.0f32; wt.cols];
+        wt.dequantize_row(tid as usize, &mut row);
+        Ok(row)
     })?;
-    let null_dir = make_orthogonal_null(&concept_dirs, spec.seed)?;
 
     let mut by_layer: BTreeMap<usize, Vec<(TensorRole, String)>> = BTreeMap::new();
     let mut max_layer: Option<usize> = None;
@@ -2052,7 +2601,7 @@ pub fn scan_gguf_file(gguf: &GgufFile, spec: &XraySpec) -> Result<XrayReport> {
 
     let block_count = arch.and_then(|a| gguf.get_u64(&format!("{a}.block_count"))).map(|v| v as usize);
     let n_layers = block_count.unwrap_or(0).max(max_layer.map(|m| m + 1).unwrap_or(0));
-    let mut acc = XrayAccumulator::new(n_layers, d_model, spec, concept_dirs, null_dir);
+    let mut acc = XrayAccumulator::new(n_layers, d_model, spec, resolved);
 
     for (layer, items) in by_layer {
         for (role, name) in items {
@@ -2087,7 +2636,7 @@ pub fn scan_gguf_file(gguf: &GgufFile, spec: &XraySpec) -> Result<XrayReport> {
         }
     }
 
-    Ok(acc.finish(XrayFormat::Gguf, started))
+    acc.finish(XrayFormat::Gguf, started)
 }
 
 // ---- Unit tests -------------------------------------------------------------------------
@@ -2267,6 +2816,7 @@ mod tests {
             threshold: 0.5,
             top_k: 8,
             seed,
+            n_null_axes: 8,
             include_routed_experts: true,
             layers: None,
         };
@@ -2302,13 +2852,17 @@ mod tests {
             assert!(parse_site(&h.site).is_some(), "invalid AnySite label: {}", h.site);
         }
 
-        // Matched orthogonal null has 0 false positives across all unit classes.
+        // Calibrated unembedding-contrast null has 0 false positives across all unit classes.
         let ax = &report.axes[0];
         assert_eq!(ax.name, "concept_a");
         assert_eq!((ax.shared_hits, ax.router_hits, ax.routed_hits), (1, 1, 1));
         assert_eq!((ax.null_shared_hits, ax.null_router_hits, ax.null_routed_hits), (0, 0, 0));
+        assert_eq!((ax.null_shared_mean, ax.null_router_mean, ax.null_routed_mean), (0.0, 0.0, 0.0));
         assert_eq!(ax.layer_histogram, vec![1, 2]);
-        assert!((ax.enrichment_ratio - 3.0).abs() < 1e-9);
+        // Laplace-smoothed enrichment: (3 + 0.5) / (0 + 0.5) = 7.0 (never degenerates to raw hit count 3.0)
+        assert!((ax.enrichment_ratio - 7.0).abs() < 1e-9, "enrichment={}", ax.enrichment_ratio);
+        // One-sided empirical p-value: (1 + 0) / (8 + 1) = 1/9
+        assert!((ax.empirical_p_value - (1.0 / 9.0)).abs() < 1e-9, "p={}", ax.empirical_p_value);
         assert!(dot_f32(&report.null_direction, &target).abs() < 1e-5);
 
         // Byte-slice scanner matches local-seek file scanner identically.
@@ -2422,6 +2976,7 @@ mod tests {
             threshold: 0.5,
             top_k: 8,
             seed,
+            n_null_axes: 8,
             include_routed_experts: true,
             layers: None,
         };
@@ -2479,6 +3034,7 @@ mod tests {
             threshold: 0.15,
             top_k: 12,
             seed: 42,
+            n_null_axes: 8,
             include_routed_experts: true,
             layers: None,
         };
@@ -2528,5 +3084,280 @@ mod tests {
         for h in &rd.top_shared {
             assert!(parse_site(&h.site).is_some(), "invalid AnySite label: {}", h.site);
         }
+    }
+
+    #[test]
+    fn calibrated_null_ensemble_prevents_false_enrichment_on_anisotropic_unembedding() {
+        // Construct an anisotropic unembedding matrix + FFN down-projection concentrated in a
+        // low-rank 8D subspace of R^64 (mimicking real LLM unembedding cone geometry).
+        // A naive isotropic Gaussian null would rarely align with the 8D subspace and falsely
+        // inflate enrichment; the calibrated matched-contrast null must yield ~1.0 enrichment
+        // and non-extreme empirical p-value for a meaningless random token contrast.
+        let d = 64usize;
+        let sub_d = 8usize;
+        let vocab = 64usize;
+        let n_hidden = 128usize;
+
+        let mut rng = SplitMix64::new(98765);
+        let mut make_subspace_vec = || -> Vec<f32> {
+            let mut v = vec![0.0f32; d];
+            for i in 0..sub_d {
+                v[i] = rng.next_gaussian().0 as f32;
+            }
+            for i in sub_d..d {
+                v[i] = (rng.next_gaussian().0 as f32) * 0.02;
+            }
+            unit_vec(&v)
+        };
+
+        let mut unembed = vec![0.0f32; vocab * d];
+        for t in 0..vocab {
+            let v = make_subspace_vec();
+            unembed[t * d..(t + 1) * d].copy_from_slice(&v);
+        }
+
+        let mut w2 = vec![0.0f32; d * n_hidden];
+        for u in 0..n_hidden {
+            let col = make_subspace_vec();
+            for r in 0..d {
+                w2[r * n_hidden + u] = col[r];
+            }
+        }
+
+        let out_bytes = f32_to_bytes(&unembed);
+        let w2_bytes = f32_to_bytes(&w2);
+        let views = vec![
+            ("lm_head.weight".to_string(), TensorView::new(StDtype::F32, vec![vocab, d], &out_bytes).unwrap()),
+            ("layers.0.ffn.w2.weight".to_string(), TensorView::new(StDtype::F32, vec![d, n_hidden], &w2_bytes).unwrap()),
+        ];
+        let st_bytes = safetensors::serialize(views, &None).unwrap();
+
+        let spec = XraySpec {
+            axes: vec![ConceptAxis::from_tokens("random_contrast", vec![1, 2], vec![3, 4])],
+            threshold: 0.35,
+            top_k: 8,
+            seed: 1337,
+            n_null_axes: 16,
+            include_routed_experts: false,
+            layers: None,
+        };
+        let report = scan_safetensors_bytes(&st_bytes, &spec).unwrap();
+        let ax = &report.axes[0];
+        assert!(ax.null_shared_mean > 1.0, "expected calibrated null to see subspace hits, got {}", ax.null_shared_mean);
+        assert!(
+            ax.enrichment_ratio < 2.0,
+            "random contrast must not appear falsely enriched on anisotropic cone: enrichment={}, obs={}, null_mean={}",
+            ax.enrichment_ratio,
+            ax.shared_hits,
+            ax.null_shared_mean
+        );
+        assert!(
+            ax.empirical_p_value > 0.1,
+            "random contrast must not have an extreme empirical p-value: p={}",
+            ax.empirical_p_value
+        );
+
+        // Zero hits + zero null hits must Laplace-smooth to 1.0 (not 0.0 or raw hit count).
+        let high_thresh_spec = XraySpec { threshold: 0.9999, ..spec };
+        let zero_report = scan_safetensors_bytes(&st_bytes, &high_thresh_spec).unwrap();
+        let zax = &zero_report.axes[0];
+        assert_eq!(zax.shared_hits, 0);
+        assert_eq!(zax.null_shared_mean, 0.0);
+        assert!((zax.enrichment_ratio - 1.0).abs() < 1e-9, "zero/zero enrichment={}", zax.enrichment_ratio);
+        assert!((zax.empirical_p_value - 1.0).abs() < 1e-9, "zero/zero p={}", zax.empirical_p_value);
+    }
+
+    #[test]
+    fn explicit_direction_width_mismatch_and_zero_scanned_units_return_err() {
+        let d = 32usize;
+        let vocab = 16usize;
+        let n_hidden = 8usize;
+
+        let unembed = f32_to_bytes(&vec![1.0f32; vocab * d]);
+        let w2 = f32_to_bytes(&vec![1.0f32; d * n_hidden]);
+
+        // SafeTensors: explicit direction length 16 != d_model 32 must error immediately.
+        let st_bytes = safetensors::serialize(
+            vec![
+                ("lm_head.weight".to_string(), TensorView::new(StDtype::F32, vec![vocab, d], &unembed).unwrap()),
+                ("layers.0.ffn.w2.weight".to_string(), TensorView::new(StDtype::F32, vec![d, n_hidden], &w2).unwrap()),
+            ],
+            &None,
+        )
+        .unwrap();
+
+        let bad_dir_spec = XraySpec {
+            axes: vec![ConceptAxis::from_direction("wrong_dim", vec![1.0f32; 16])],
+            ..Default::default()
+        };
+        let err = scan_safetensors_bytes(&st_bytes, &bad_dir_spec).unwrap_err();
+        assert!(err.to_string().contains("direction length 16 != d_model 32"), "unexpected err: {err:#}");
+
+        // SafeTensors: filtering to a non-existent layer yields 0 scanned units -> must error!
+        let empty_layer_spec = XraySpec {
+            axes: vec![ConceptAxis::from_direction("ok_dim", vec![1.0f32; d])],
+            layers: Some(vec![99]),
+            ..Default::default()
+        };
+        let err_zero = scan_safetensors_bytes(&st_bytes, &empty_layer_spec).unwrap_err();
+        assert!(err_zero.to_string().contains("scanned 0 units"), "unexpected err: {err_zero:#}");
+
+        // GGUF: explicit direction length 16 != d_model 32 must error immediately (both bytes & GgufFile).
+        let mut b = GgufBuilder::new();
+        b.add_meta("general.architecture", GgufValue::String("llama".into()))
+            .add_meta("llama.block_count", GgufValue::U32(1))
+            .add_meta("llama.embedding_length", GgufValue::U32(d as u32))
+            .add_tensor("output.weight", vec![d, vocab], GgmlType::F32, unembed.clone())
+            .add_tensor("blk.0.ffn_down.weight", vec![n_hidden, d], GgmlType::F32, w2.clone());
+        let gguf_bytes = b.build();
+
+        let gguf_err = scan_gguf_bytes(&gguf_bytes, &bad_dir_spec).unwrap_err();
+        assert!(gguf_err.to_string().contains("direction length 16 != d_model 32"), "unexpected gguf err: {gguf_err:#}");
+
+        let gf = GgufFile::from_bytes(gguf_bytes.clone()).unwrap();
+        let gf_err = scan_gguf_file(&gf, &bad_dir_spec).unwrap_err();
+        assert!(gf_err.to_string().contains("direction length 16 != d_model 32"), "unexpected gf err: {gf_err:#}");
+
+        let gguf_zero_err = scan_gguf_bytes(&gguf_bytes, &empty_layer_spec).unwrap_err();
+        assert!(gguf_zero_err.to_string().contains("scanned 0 units"), "unexpected gguf zero err: {gguf_zero_err:#}");
+    }
+
+    #[test]
+    fn hostile_oversized_gguf_headers_return_clean_err() {
+        let spec = XraySpec {
+            axes: vec![ConceptAxis::from_direction("probe", vec![1.0f32; 8])],
+            ..Default::default()
+        };
+
+        // 1. Oversized n_tensors (e.g. u64::MAX / > MAX_GGUF_TENSORS)
+        let mut bad_tensors = Vec::new();
+        bad_tensors.extend_from_slice(GGUF_MAGIC);
+        bad_tensors.extend_from_slice(&3u32.to_le_bytes());
+        bad_tensors.extend_from_slice(&((MAX_GGUF_TENSORS as u64) + 1).to_le_bytes());
+        bad_tensors.extend_from_slice(&0u64.to_le_bytes());
+        let err = scan_gguf_bytes(&bad_tensors, &spec).unwrap_err();
+        assert!(err.to_string().contains("tensor count"), "unexpected err: {err:#}");
+
+        // 2. Oversized n_kv (> MAX_GGUF_KV)
+        let mut bad_kv = Vec::new();
+        bad_kv.extend_from_slice(GGUF_MAGIC);
+        bad_kv.extend_from_slice(&3u32.to_le_bytes());
+        bad_kv.extend_from_slice(&0u64.to_le_bytes());
+        bad_kv.extend_from_slice(&((MAX_GGUF_KV as u64) + 1).to_le_bytes());
+        let err = scan_gguf_bytes(&bad_kv, &spec).unwrap_err();
+        assert!(err.to_string().contains("kv count"), "unexpected err: {err:#}");
+
+        // 3. Oversized array length (> MAX_GGUF_ARRAY_LEN) inside a KV entry
+        let mut bad_arr = Vec::new();
+        bad_arr.extend_from_slice(GGUF_MAGIC);
+        bad_arr.extend_from_slice(&3u32.to_le_bytes());
+        bad_arr.extend_from_slice(&0u64.to_le_bytes()); // n_tensors = 0
+        bad_arr.extend_from_slice(&1u64.to_le_bytes()); // n_kv = 1
+        let key = b"evil.array";
+        bad_arr.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        bad_arr.extend_from_slice(key);
+        bad_arr.extend_from_slice(&9u32.to_le_bytes()); // ty = ARRAY
+        bad_arr.extend_from_slice(&8u32.to_le_bytes()); // elem_ty = STRING (non-fixed)
+        bad_arr.extend_from_slice(&(MAX_GGUF_ARRAY_LEN + 1).to_le_bytes());
+        let err = scan_gguf_bytes(&bad_arr, &spec).unwrap_err();
+        assert!(err.to_string().contains("array length"), "unexpected err: {err:#}");
+
+        // 4. Oversized string length (> MAX_GGUF_STRING_LEN) inside a KV key
+        let mut bad_str = Vec::new();
+        bad_str.extend_from_slice(GGUF_MAGIC);
+        bad_str.extend_from_slice(&3u32.to_le_bytes());
+        bad_str.extend_from_slice(&0u64.to_le_bytes());
+        bad_str.extend_from_slice(&1u64.to_le_bytes());
+        bad_str.extend_from_slice(&((MAX_GGUF_STRING_LEN as u64) + 1).to_le_bytes());
+        let err = scan_gguf_bytes(&bad_str, &spec).unwrap_err();
+        assert!(err.to_string().contains("string too large"), "unexpected err: {err:#}");
+    }
+
+    #[test]
+    fn final_rmsnorm_gain_weights_scale_unembedding_axes_in_safetensors_and_gguf() {
+        // Unembedding rows for tokens 0 and 1 have equal weight in halves A (0..16) and B (16..32):
+        //   u_0 = [ +1..+1, +1..+1 ],  u_1 = [ -1..-1, -1..-1 ]
+        // Final RMSNorm gain amplifies half A by 10.0 and zeroes half B (0.0):
+        //   effective pre-norm axis = unit([ +1..+1, 0..0 ])!
+        // Plant neuron 0 along half A ([+1, 0]) and neuron 1 along half B ([0, +1]).
+        // With final RMSNorm applied, neuron 0 must score ~1.0 and neuron 1 must score ~0.0!
+        let d = 32usize;
+        let vocab = 16usize;
+        let n_hidden = 4usize;
+
+        let mut unembed = vec![0.0f32; vocab * d];
+        for i in 0..d {
+            unembed[0 * d + i] = 1.0;
+            unembed[1 * d + i] = -1.0;
+        }
+        let mut rng = SplitMix64::new(555);
+        for t in 2..vocab {
+            for i in 0..d {
+                unembed[t * d + i] = rng.next_gaussian().0 as f32;
+            }
+        }
+
+        let mut final_norm = vec![0.0f32; d];
+        for i in 0..(d / 2) {
+            final_norm[i] = 10.0;
+        }
+
+        let half_a = unit_vec(&(0..d).map(|i| if i < d / 2 { 1.0 } else { 0.0 }).collect::<Vec<_>>());
+        let half_b = unit_vec(&(0..d).map(|i| if i >= d / 2 { 1.0 } else { 0.0 }).collect::<Vec<_>>());
+        let mut w2 = vec![0.0f32; d * n_hidden];
+        for r in 0..d {
+            w2[r * n_hidden + 0] = half_a[r];
+            w2[r * n_hidden + 1] = half_b[r];
+            w2[r * n_hidden + 2] = half_b[r] * -1.0;
+            w2[r * n_hidden + 3] = half_b[r] * 0.5;
+        }
+
+        let out_bytes = f32_to_bytes(&unembed);
+        let norm_bytes = f32_to_bytes(&final_norm);
+        let w2_bytes = f32_to_bytes(&w2);
+
+        let spec = XraySpec {
+            axes: vec![ConceptAxis::from_tokens("norm_scaled", vec![0], vec![1])],
+            threshold: 0.9,
+            top_k: 4,
+            seed: 42,
+            n_null_axes: 4,
+            include_routed_experts: false,
+            layers: None,
+        };
+
+        // SafeTensors (`final_norm.weight`)
+        let st_bytes = safetensors::serialize(
+            vec![
+                ("lm_head.weight".to_string(), TensorView::new(StDtype::F32, vec![vocab, d], &out_bytes).unwrap()),
+                ("final_norm.weight".to_string(), TensorView::new(StDtype::F32, vec![d], &norm_bytes).unwrap()),
+                ("layers.0.ffn.w2.weight".to_string(), TensorView::new(StDtype::F32, vec![d, n_hidden], &w2_bytes).unwrap()),
+            ],
+            &None,
+        )
+        .unwrap();
+        let st_rep = scan_safetensors_bytes(&st_bytes, &spec).unwrap();
+        assert_eq!(st_rep.top_shared[0].unit, 0, "half-A neuron should rank #1 after final_norm scaling");
+        assert!(st_rep.top_shared[0].score > 0.999, "score={}", st_rep.top_shared[0].score);
+        assert_eq!(st_rep.axes[0].shared_hits, 1, "only neuron 0 should pass 0.9 threshold");
+
+        // GGUF (`output_norm.weight`, tested via both scan_gguf_bytes and scan_gguf_file)
+        let mut b = GgufBuilder::new();
+        b.add_meta("general.architecture", GgufValue::String("qwen3".into()))
+            .add_meta("qwen3.block_count", GgufValue::U32(1))
+            .add_meta("qwen3.embedding_length", GgufValue::U32(d as u32))
+            .add_tensor("output.weight", vec![d, vocab], GgmlType::F32, out_bytes)
+            .add_tensor("output_norm.weight", vec![d], GgmlType::F32, norm_bytes)
+            .add_tensor("blk.0.ffn_down.weight", vec![n_hidden, d], GgmlType::F32, w2_bytes);
+        let gguf_bytes = b.build();
+
+        let g_rep = scan_gguf_bytes(&gguf_bytes, &spec).unwrap();
+        let gf = GgufFile::from_bytes(gguf_bytes).unwrap();
+        let gf_rep = scan_gguf_file(&gf, &spec).unwrap();
+        assert_eq!(g_rep.top_shared[0].unit, 0);
+        assert!(g_rep.top_shared[0].score > 0.999, "gguf score={}", g_rep.top_shared[0].score);
+        assert_eq!(g_rep.axes[0].shared_hits, 1);
+        assert_eq!(g_rep.axes, gf_rep.axes);
+        assert_eq!(g_rep.top_shared, gf_rep.top_shared);
     }
 }
