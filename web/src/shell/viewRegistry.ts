@@ -93,12 +93,13 @@ const BUILTIN_VIEWS: WorkbenchViewEntry[] = [
     hints: [
       ["R", "trace"],
       ["Space", "play"],
-      ["C", "3rd-person"],
-      ["1-6", "3D mode"],
+      ["C", "chase"],
+      ["1-7", "3D mode"],
       ["←/→", "token"],
       ["↑/↓", "depth"],
       ["G", "ghost"],
       ["O", "orbit"],
+      ["L", "labels"],
       ["0", "reset cam"],
     ],
   },
@@ -106,19 +107,12 @@ const BUILTIN_VIEWS: WorkbenchViewEntry[] = [
     id: "artifacts",
     title: "Artifacts & Lineage",
     shortName: "Artifacts",
-    key: "A",
+    key: "Alt-A",
     group: "research",
     kind: "web",
     tipTitle: "Artifacts & Lineage",
-    tipBody: "Unified experiment lineage hub over tachibana://artifact/*, Harness playbooks, workflows, and Observatory save slots.",
+    tipBody: "Unified experiment lineage hub over tachibana://artifact/*, Harness playbooks, workflows, and Observatory save slots (Alt-A).",
     defaultInfo: "lineage & diff",
-    hints: [
-      ["⌘K", "jump"],
-      ["5", "lab"],
-      ["7", "observatory"],
-      ["9", "harness"],
-      ["F1", "menus"],
-    ],
   },
   {
     id: "cluster",
@@ -130,13 +124,6 @@ const BUILTIN_VIEWS: WorkbenchViewEntry[] = [
     tipTitle: "Cluster",
     tipBody: "Cluster nodes, call routing and parallel broadcast (8).",
     defaultInfo: "local",
-    hints: [
-      ["⌘K", "jump"],
-      ["7", "observatory"],
-      ["9", "harness"],
-      ["0", "security"],
-      ["F1", "menus"],
-    ],
   },
   {
     id: "harness",
@@ -148,12 +135,6 @@ const BUILTIN_VIEWS: WorkbenchViewEntry[] = [
     tipTitle: "Agent Harness",
     tipBody: "Research playbooks with approval gates, their artifacts, and MCP setup (9).",
     defaultInfo: "agents & gates",
-    hints: [
-      ["⌘K", "jump"],
-      ["8", "cluster"],
-      ["0", "security"],
-      ["F1", "menus"],
-    ],
   },
   {
     id: "security",
@@ -165,12 +146,6 @@ const BUILTIN_VIEWS: WorkbenchViewEntry[] = [
     tipTitle: "Security & Access",
     tipBody: "Users, scoped API keys, budgets and the audit log (0).",
     defaultInfo: "local",
-    hints: [
-      ["⌘K", "jump"],
-      ["8", "cluster"],
-      ["9", "harness"],
-      ["F1", "menus"],
-    ],
   },
   {
     id: VIEW.settings,
@@ -220,6 +195,12 @@ export function listWebViews(group?: WorkbenchGroup): WorkbenchViewEntry[] {
 
 export function listCustomWebViews(): WorkbenchViewEntry[] {
   return viewSnapshot.filter((v) => v.kind === "web" && !BUILTIN_IDS.has(v.id));
+}
+
+/** The built-in web workspace a key opens, in the notation of `actions/keys.ts`. (The core
+    views' keys are rows of the action table; a plugin's key is only shown.) */
+export function webViewForKey(key: string): WorkbenchViewEntry | undefined {
+  return BUILTIN_VIEWS.find((v) => v.kind === "web" && v.key === key);
 }
 
 function subscribeViews(listener: () => void): () => void {

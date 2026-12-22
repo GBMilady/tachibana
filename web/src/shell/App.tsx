@@ -7,7 +7,7 @@ import { lazy, Suspense, useEffect } from "react";
 import type { ComponentType } from "react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { closeFloats, explain, openExplore, openWebTab, perform, setView } from "../actions/effects";
+import { closeFloats, explain, openWebTab, perform, setView } from "../actions/effects";
 import { focusFirstPane, isControl, isShown, isTextBox, paneId, paneOf } from "../actions/focus";
 import { bindingOf, isClaimed, isTextEditing, isTyped, keyOf, platform } from "../actions/keys";
 import { authState, checkAuth } from "../bus/auth";
@@ -16,7 +16,7 @@ import { errorText } from "../bus/errors";
 import { startStream } from "../bus/events";
 import { followQueryCache, queryClient } from "../bus/query";
 import { parseDeepLink } from "./router";
-import { activeRouteOf, activeWebTabOf, getWorkbenchView, isWebRoute, useWorkbenchViews } from "./viewRegistry";
+import { activeRouteOf, activeWebTabOf, getWorkbenchView, isWebRoute, useWorkbenchViews, webViewForKey } from "./viewRegistry";
 import { SETTING, VIEW } from "../gen/ids";
 import type { ViewId } from "../gen/ids";
 import { hydrateExploreSlotsFromIdb } from "../explore/store";
@@ -174,24 +174,11 @@ function onKey(e: KeyboardEvent): void {
   }
   // in a text box, what types and the box's own undo stay the box's
   if (typing && (isTyped(key) || isTextEditing(key))) return;
-  if (key === "7") {
+  // (in a text box Alt-A types a letter on a Mac: it stays the box's, as the digits do)
+  const web = typing ? undefined : webViewForKey(key);
+  if (web) {
     e.preventDefault();
-    openExplore();
-    return;
-  }
-  if (key === "8") {
-    e.preventDefault();
-    openWebTab("cluster");
-    return;
-  }
-  if (key === "9") {
-    e.preventDefault();
-    openWebTab("harness");
-    return;
-  }
-  if (key === "0") {
-    e.preventDefault();
-    openWebTab("security");
+    openWebTab(web.id as WebTab);
     return;
   }
   if (state.exploreOpen || state.webTab) {
@@ -242,7 +229,7 @@ function useHoverBalloons(): void {
       if (state.balloon) patch(ui, { balloon: null });
       // a click outside an open menu closes it
       const at = e.target instanceof Element ? e.target : null;
-      if (state.menu && !at?.closest(".menu") && !at?.closest(".menu-name")) closeFloats();
+      if (state.menu && !at?.closest(".menu, [data-menu]")) closeFloats();
     };
     const resize = () => {
       if (ui.get().balloon) patch(ui, { balloon: null });

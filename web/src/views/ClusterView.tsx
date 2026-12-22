@@ -97,6 +97,9 @@ export function ClusterView() {
     onError: (e) => status(`Remove peer failed: ${errorText(e)}`, "error"),
   });
 
+  // (a name, and more of an address than its scheme)
+  const peerReady = peerName.trim() !== "" && /^https?:\/\/[^/\s]/.test(peerUrl.trim());
+
   async function addPeer(): Promise<void> {
     addPeerMut.mutate();
   }
@@ -119,53 +122,48 @@ export function ClusterView() {
   return (
     <div className="plat-view">
       <div className="plat-head">
-        <div>
-          <div className="plat-title">Cluster</div>
-          <div className="plat-sub">
-            Connect Tachibana daemons into one cluster. Target any node for Playground, Lab or Observatory calls.
-          </div>
-        </div>
+        {/* one node is its own total: the sums stand where there is something to add up */}
+        {data && data.count !== 1 ? (
+          <dl className="plat-figures">
+            <div>
+              <dt>Nodes Online</dt>
+              <dd>{data.online} / {data.count}</dd>
+            </div>
+            <div>
+              <dt>Free RAM</dt>
+              <dd>{fmtGiB(data.aggregate.available_bytes)}</dd>
+            </div>
+            <div>
+              <dt>Total RAM</dt>
+              <dd>{fmtGiB(data.aggregate.total_bytes)}</dd>
+            </div>
+            <div>
+              <dt>Cores</dt>
+              <dd>{data.aggregate.cores}</dd>
+            </div>
+          </dl>
+        ) : (
+          <div className="plat-title">Nodes</div>
+        )}
         <div className="plat-actions">
           <button
             type="button"
-            className={`plat-btn${auth.targetNode === "" ? " primary" : ""}`}
-            onClick={() => { setTargetNode(""); status("routed to local daemon"); }}
+            className={`plat-btn${auth.targetNode === "auto" ? " active" : ""}`}
+            aria-pressed={auth.targetNode === "auto"}
+            title="Send each call to the node with the most free RAM"
+            onClick={() => {
+              const auto = auth.targetNode !== "auto";
+              setTargetNode(auto ? "auto" : "");
+              status(auto ? "routed to auto (the node with the most free RAM)" : "routed to local daemon");
+            }}
           >
-            Route: Local
-          </button>
-          <button
-            type="button"
-            className={`plat-btn${auth.targetNode === "auto" ? " primary" : ""}`}
-            onClick={() => { setTargetNode("auto"); status("routed to auto (the node with the most free RAM)"); }}
-          >
-            Route: Auto
+            Auto-route
           </button>
           <button type="button" className="plat-btn" disabled={busy} onClick={() => void refresh()}>
-            {busy ? "Probing…" : "Probe All Peers"}
+            {busy ? "Probing…" : "Probe peers"}
           </button>
         </div>
       </div>
-
-      {data && (
-        <div className="plat-kpis">
-          <div className="plat-kpi">
-            <div className="plat-kpi-label">Nodes Online</div>
-            <div className="plat-kpi-val">{data.online} / {data.count}</div>
-          </div>
-          <div className="plat-kpi">
-            <div className="plat-kpi-label">Cluster Free RAM</div>
-            <div className="plat-kpi-val">{fmtGiB(data.aggregate.available_bytes)}</div>
-          </div>
-          <div className="plat-kpi">
-            <div className="plat-kpi-label">Cluster Total RAM</div>
-            <div className="plat-kpi-val">{fmtGiB(data.aggregate.total_bytes)}</div>
-          </div>
-          <div className="plat-kpi">
-            <div className="plat-kpi-label">Aggregated Cores</div>
-            <div className="plat-kpi-val">{data.aggregate.cores}</div>
-          </div>
-        </div>
-      )}
 
       <div className="plat-grid">
         {(data?.nodes ?? []).map((n) => {
@@ -173,28 +171,37 @@ export function ClusterView() {
           return (
             <div key={n.id} className={`plat-card${targeted ? " active" : ""}`}>
               <div className="plat-card-head">
-                <strong>{n.name} {n.is_local ? "(local)" : ""}</strong>
-                <span className={`plat-badge ${n.status}`}>{n.status}{n.latency_ms != null ? ` · ${n.latency_ms}ms` : ""}</span>
+                <strong className="cut">{n.name}</strong>
+                <span className={`plat-badge ${n.status}`}>{n.status}{!n.is_local && n.latency_ms != null ? ` ${n.latency_ms}ms` : ""}</span>
               </div>
-              <div className="plat-sub">{n.url} · v{n.version ?? "?"}</div>
-              <div className="plat-sub">
-                RAM: {fmtGiB(n.available_bytes)} free / {fmtGiB(n.total_bytes)} · {n.cores ?? "?"} cores
-              </div>
-              <div className="plat-sub">
-                Models ({n.models.length}): {n.models.slice(0, 5).join(", ") || "none"}
-                {n.loaded_models.length > 0 ? ` · Loaded: ${n.loaded_models.join(", ")}` : ""}
-              </div>
+              <dl className="plat-facts">
+                {n.is_local ? null : (
+                  <>
+                    <dt>url</dt>
+                    <dd className="mono cut">{n.url}</dd>
+                  </>
+                )}
+                <dt>RAM</dt>
+                <dd className="mono">{fmtGiB(n.available_bytes)} free of {fmtGiB(n.total_bytes)}</dd>
+                <dt>cores</dt>
+                <dd className="mono">{n.cores ?? "?"}</dd>
+                <dt>models</dt>
+                <dd className="mono" title={n.models.join(", ")}>{n.models.length}{n.loaded_models.length > 0 ? `, loaded ${n.loaded_models.join(", ")}` : ""}</dd>
+                <dt>version</dt>
+                <dd className="mono">{n.version ?? "?"}</dd>
+              </dl>
               {n.error && <div className="login-error">{n.error}</div>}
               <div className="plat-actions">
                 <button
                   type="button"
-                  className={`plat-btn${targeted ? " primary" : ""}`}
+                  className={`plat-btn${targeted ? " active" : ""}`}
+                  aria-pressed={targeted}
                   onClick={() => {
                     setTargetNode(n.is_local ? "" : n.name);
                     status(`Routed UI calls to ${n.name}`);
                   }}
                 >
-                  {targeted ? "Active Target" : "Target This Node"}
+                  {targeted ? "Calls run here" : "Run calls here"}
                 </button>
                 {!n.is_local && (
                   <button type="button" className="plat-btn danger" onClick={() => void removePeer(n.name)}>Remove</button>
@@ -207,23 +214,23 @@ export function ClusterView() {
 
       <div className="plat-two">
         <div className="plat-card">
-          <div className="plat-title">Register Remote Peer Node</div>
+          <div className="plat-title">Add a peer</div>
           <div className="plat-form-row">
             <label className="login-field">
-              <span>Peer Name</span>
+              <span>Name</span>
               <input className="plat-input" placeholder="homelab-gpu2" value={peerName} onChange={(e) => setPeerName(e.target.value)} />
             </label>
             <label className="login-field">
-              <span>Daemon URL</span>
+              <span>URL</span>
               <input className="plat-input" placeholder="https://10.0.0.42:7164" value={peerUrl} onChange={(e) => setPeerUrl(e.target.value)} />
             </label>
             <label className="login-field">
-              <span>Scoped API Token (`tch_...`)</span>
-              <input className="plat-input" type="password" value={peerToken} onChange={(e) => setPeerToken(e.target.value)} />
+              <span>API key</span>
+              <input className="plat-input" type="password" placeholder="tch_…" value={peerToken} onChange={(e) => setPeerToken(e.target.value)} />
             </label>
             <label className="login-field">
-              <span>Tags (csv)</span>
-              <input className="plat-input" value={peerTags} onChange={(e) => setPeerTags(e.target.value)} />
+              <span>Tags</span>
+              <input className="plat-input" placeholder="comma separated" value={peerTags} onChange={(e) => setPeerTags(e.target.value)} />
             </label>
             <UiSwitch
               checked={insecureTls}
@@ -231,12 +238,12 @@ export function ClusterView() {
               label="Self-signed TLS"
               className="plat-check"
             />
-            <button type="button" className="plat-btn primary" onClick={() => void addPeer()}>Add Peer</button>
+            <button type="button" className="plat-btn primary" disabled={!peerReady || addPeerMut.isPending} onClick={() => void addPeer()}>Add peer</button>
           </div>
         </div>
 
         <div className="plat-card">
-          <div className="plat-title">Cluster-Wide Parallel Broadcast</div>
+          <div className="plat-title">Broadcast</div>
           <div className="plat-form-row">
             <div className="login-field">
               <label htmlFor="cluster-bcast-op">Operation</label>
@@ -248,7 +255,7 @@ export function ClusterView() {
                 options={BROADCAST_OP_OPTIONS}
               />
             </div>
-            <button type="button" className="plat-btn primary" onClick={() => void runBroadcast()}>Broadcast to Online Nodes</button>
+            <button type="button" className="plat-btn primary" onClick={() => void runBroadcast()}>Send to online nodes</button>
           </div>
           <CodeEditor language="json" ariaLabel="Broadcast arguments JSON" minRows={4} value={bcastArgs} onChange={(next) => setBcastArgs(next)} />
           {bcastOut !== null && <pre className="plat-pre">{JSON.stringify(bcastOut, null, 2)}</pre>}

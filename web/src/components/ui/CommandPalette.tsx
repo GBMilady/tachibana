@@ -2,16 +2,18 @@
 // Fuzzy-searches views, registered Lab operations, loaded models (with precision capability badges),
 // 3D Observatory modes, layout switching, and all 18 themes.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Box, Cpu, FlaskConical, LayoutDashboard, Palette, Search, Terminal, Compass } from "lucide-react";
+import { Box, Cpu, FlaskConical, LayoutDashboard, Palette, Search, Terminal } from "lucide-react";
 import { openExplore, openWebTab, setView } from "../../actions/effects";
 import { call } from "../../bus/client";
 import { useCustomObservatoryScenes } from "../../explore/sceneRegistry";
 import type { ExploreMode } from "../../explore/types";
 import { OP, SETTING, VIEW } from "../../gen/ids";
-import { listCustomWebViews, useWorkbenchViews } from "../../shell/viewRegistry";
+import type { ViewId } from "../../gen/ids";
+import { iconForView, iconForWebView } from "../../shell/viewIcons";
+import { getWorkbenchView, listCustomWebViews, useWorkbenchViews } from "../../shell/viewRegistry";
 import { selectOp } from "../../store/lab";
 import { useLayoutStore } from "../../store/layout";
 import { models } from "../../store/models";
@@ -36,6 +38,20 @@ const MODES_3D: { id: ExploreMode; title: string; subtitle: string }[] = [
   { id: "cascade", title: "3D: MoE Cascade", subtitle: "Expert routing flow & dual-gear upshift bands" },
   { id: "galaxy", title: "3D: Embedding Galaxy", subtitle: "3D PCA token & latent-space constellation" },
 ];
+
+const VIEW_SUBTITLE: Record<ViewId, string> = {
+  [VIEW.playground]: "One model, one prompt, token by token",
+  [VIEW.arena]: "Models side by side, in lockstep",
+  [VIEW.chat]: "Multi-turn, with memory and state",
+  [VIEW.eval]: "Cross-entropy and perplexity suite",
+  [VIEW.lab]: "Every operation: form, DAG, notebook, schedules",
+  [VIEW.settings]: "Defaults, profiles, themes",
+};
+
+/** Keeps the cursor row in sight as the arrows walk past the edge of the list. */
+function keepInSight(el: HTMLElement | null): void {
+  el?.scrollIntoView?.({ block: "nearest" });
+}
 
 function scoreMatch(item: PaletteItem, rawQuery: string): number {
   const q = rawQuery.trim().toLowerCase();
@@ -87,8 +103,8 @@ export function CommandPalette() {
           id: `view:${v.id}`,
           group: "Views",
           title: v.name,
-          subtitle: `Switch to ${v.name} view (key ${v.key})`,
-          badge: `View ${v.key}`,
+          subtitle: VIEW_SUBTITLE[v.id],
+          badge: v.key,
           keywords: `${v.id} ${v.name} view tab`,
           run: () => setView(v.id),
         });
@@ -99,26 +115,26 @@ export function CommandPalette() {
         id: "web:explore",
         group: "Views",
         title: "3D Observatory",
-        subtitle: "Interactive WebGL2 residual stream, neuron steering & slot compare",
-        badge: "Key 7",
+        subtitle: "Residual stream, neuron surgery, A/B slots",
+        badge: getWorkbenchView("explore")?.key,
         keywords: "3d observatory explorer webgl steering latent",
         run: () => openExplore(),
       },
       {
         id: "web:artifacts",
         group: "Views",
-        title: "Artifacts & Lineage Hub",
-        subtitle: "Unified index over tachibana://artifact/*, Observatory slots & A/B diff",
-        badge: "Research",
+        title: "Artifacts & Lineage",
+        subtitle: "Captured results, slots and A/B diff",
+        badge: getWorkbenchView("artifacts")?.key,
         keywords: "artifacts lineage diff compare fork dag export training",
         run: () => openWebTab("artifacts"),
       },
       {
         id: "web:cluster",
         group: "Views",
-        title: "Cluster Mesh",
-        subtitle: "Multi-node fleet status, call routing & parallel broadcast",
-        badge: "Key 8",
+        title: "Cluster",
+        subtitle: "Nodes, routing, broadcast",
+        badge: getWorkbenchView("cluster")?.key,
         keywords: "cluster nodes peers remote mesh",
         run: () => openWebTab("cluster"),
       },
@@ -126,8 +142,8 @@ export function CommandPalette() {
         id: "web:harness",
         group: "Views",
         title: "Agent Harness",
-        subtitle: "Autonomous playbooks, approval gates & MCP integration",
-        badge: "Key 9",
+        subtitle: "Playbooks, approval gates, MCP",
+        badge: getWorkbenchView("harness")?.key,
         keywords: "agent harness autonomous playbooks approval mcp",
         run: () => openWebTab("harness"),
       },
@@ -135,8 +151,8 @@ export function CommandPalette() {
         id: "web:security",
         group: "Views",
         title: "Security & Access",
-        subtitle: "RBAC users, scoped API keys, budgets & audit log",
-        badge: "Key 0",
+        subtitle: "Users, API keys, audit log",
+        badge: getWorkbenchView("security")?.key,
         keywords: "security rbac auth keys audit users",
         run: () => openWebTab("security"),
       },
@@ -145,7 +161,7 @@ export function CommandPalette() {
         group: "Views" as const,
         title: cv.title,
         subtitle: cv.tipBody,
-        badge: cv.key ? `Key ${cv.key}` : "Plugin",
+        badge: cv.key || "plugin",
         keywords: `${cv.id} ${cv.title} ${cv.shortName} plugin extension`,
         run: () => openWebTab(cv.id),
       })),
@@ -157,7 +173,7 @@ export function CommandPalette() {
         group: "3D Modes",
         title: `3D: ${cs.label}`,
         subtitle: cs.description || `Custom Observatory scene (${cs.id})`,
-        badge: cs.key ? `3D ${cs.key}` : "3D Plugin",
+        badge: cs.key || "plugin",
         keywords: `3d observatory scene plugin ${cs.id} ${cs.label}`,
         run: () => {
           openExplore();
@@ -170,8 +186,7 @@ export function CommandPalette() {
       id: "layout:switch",
       group: "Layout & Theme",
       title: mode === "studio" ? "Switch to Classic Layout" : "Switch to Studio Layout",
-      subtitle: mode === "studio" ? "Restore the original TUI-mirror 5-band chrome" : "Switch to the modern workbench with App Rail & resizable docks",
-      badge: mode === "studio" ? "Classic" : "Studio",
+      subtitle: mode === "studio" ? "The terminal app's menus, tabs and strip" : "App rail and resizable docks",
       keywords: "layout mode studio classic tui modern workbench switch",
       run: () => {
         toggleMode();
@@ -183,8 +198,7 @@ export function CommandPalette() {
         id: "layout:rail",
         group: "Layout & Theme",
         title: "Toggle App Rail",
-        subtitle: "Collapse or expand the left navigation rail",
-        badge: "Studio",
+        subtitle: "Collapse or expand the navigation",
         keywords: "sidebar rail collapse expand studio",
         run: () => toggleRail(),
       });
@@ -215,7 +229,6 @@ export function CommandPalette() {
         group: "3D Modes",
         title: m3.title,
         subtitle: m3.subtitle,
-        badge: "3D",
         keywords: `3d observatory ${m3.id} ${m3.title}`,
         run: () => {
           void import("../../explore/store").then((mod) => mod.patchExplore({ mode: m3.id }));
@@ -246,7 +259,6 @@ export function CommandPalette() {
           group: "Layout & Theme",
           title: `Theme: ${theme.label}`,
           subtitle: `${theme.kind} · ${theme.description}`,
-          badge: theme.kind,
           keywords: `theme color dark light ${theme.name} ${theme.label}`,
           run: () => {
             document.documentElement.dataset.theme = theme.name;
@@ -300,10 +312,12 @@ export function CommandPalette() {
     }
   };
 
-  const iconFor = (group: PaletteItem["group"]) => {
+  const iconFor = ({ group, id }: PaletteItem) => {
     switch (group) {
       case "Views":
-        return <Compass size={14} />;
+        return describe?.views.some((v) => id.endsWith(`:${v.id}`))
+          ? iconForView(id.slice(id.indexOf(":") + 1) as ViewId, 14)
+          : iconForWebView(id.slice(id.indexOf(":") + 1), 14);
       case "Models":
         return <Cpu size={14} />;
       case "3D Modes":
@@ -345,7 +359,7 @@ export function CommandPalette() {
               ref={inputRef}
               type="text"
               className="cmdk-input"
-              placeholder={`Jump to view, model, ${describe?.ops.length ? `${describe.ops.length} ` : ""}Lab ops, 3D mode, layout, or theme…`}
+              placeholder="View, model, op, 3D mode, theme…"
               aria-label="Command search"
               value={query}
               onChange={(e) => {
@@ -362,17 +376,23 @@ export function CommandPalette() {
               <div className="cmdk-empty">No matching views, models, ops, or themes.</div>
             ) : (
               filtered.map((item, idx) => (
+                <Fragment key={item.id}>
+                {!query.trim() && item.group !== filtered[idx - 1]?.group ? (
+                  <div className="cmdk-group" role="presentation">
+                    {item.group}
+                  </div>
+                ) : null}
                 <button
-                  key={item.id}
+                  ref={idx === safeCursor ? keepInSight : undefined}
                   type="button"
                   role="option"
                   aria-selected={idx === safeCursor}
                   className={`cmdk-item ${idx === safeCursor ? "active" : ""}`}
-                  onMouseEnter={() => setCursor(idx)}
+                  onMouseMove={() => setCursor(idx)}
                   onClick={() => execute(item)}
                 >
                   <span className="cmdk-item-icon" aria-hidden="true">
-                    {item.id.startsWith("theme:") ? <Palette size={14} /> : iconFor(item.group)}
+                    {item.id.startsWith("theme:") ? <Palette size={14} /> : iconFor(item)}
                   </span>
                   <span className="cmdk-item-text">
                     <span className="cmdk-item-title">{item.title}</span>
@@ -380,6 +400,7 @@ export function CommandPalette() {
                   </span>
                   {item.badge ? <span className="cmdk-item-badge mono">{item.badge}</span> : null}
                 </button>
+                </Fragment>
               ))
             )}
           </div>
@@ -391,11 +412,8 @@ export function CommandPalette() {
             <span>
               <kbd>Enter</kbd> run
             </span>
-            <span>
-              <kbd>⌘K</kbd> toggle
-            </span>
             <span className="spacer" />
-            <span className="muted mono">{filtered.length} shown · {allItems.length} total</span>
+            <span className="muted mono">{filtered.length} of {allItems.length}</span>
           </div>
         </Dialog.Content>
       </Dialog.Portal>

@@ -9,31 +9,35 @@
 .title .variant { white-space: nowrap; flex: none; }
 .statsrow .warn { color: var(--warn); }
 .statsrow .warn b { color: var(--warn); }
-.flag-row { display: flex; align-items: center; gap: var(--s2); }
 .btn.is-bad { color: var(--error); }
 .run-settings { flex: none; }
 .inspect.scroll { overflow: auto; }
 /* the key to the colours stands as a list in the inspector, one step a line */
 .inspect .legend { flex-direction: column; gap: 0; line-height: 20px; }
+/* with the third column open the run's figures stand there as labelled rows, once */
+@media (min-width: 1440px) {
+  .body[data-view="playground"][data-inspect="true"] .statsrow { display: none; }
+}
 /* a switch among the labelled rows: its name and its value stand where a stepper's do
    (a stepper keeps room for its two arrows) */
-.inspect-rows .ctl.wide-row:not([role="spinbutton"]) { padding-left: calc(var(--s2) + 20px); padding-right: calc(var(--s2) + 20px); }
+.inspect-rows .ctl.wide-row:not([role="spinbutton"]) { padding-left: calc(var(--s1) + 20px); padding-right: calc(var(--s1) + 20px); }
 
 /* A column that is a panel when the window is narrow. It stays in the page while it is
    closed (clear, and out of the pointer's way), so that Tab and "Model list" reach it; the
    keyboard inside it is what opens it. */
 @media (max-width: 699px) {
-  .body[data-view="playground"] > .col.pick, .body[data-view="arena"] > .col.pick {
+  .body[data-view="playground"] > .col.pick {
     display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: min(320px, 86%);
     background: var(--surface); border-right: 1px solid var(--hairline-strong); box-shadow: var(--float-shadow);
   }
-  .body[data-view="playground"] > .col.pick:not(:focus-within), .body[data-view="arena"] > .col.pick:not(:focus-within) {
-    opacity: 0; pointer-events: none; box-shadow: none;
-  }
+  .body[data-view="playground"] > .col.pick:not(:focus-within) { opacity: 0; pointer-events: none; box-shadow: none; }
   .body[data-view="playground"] > .col.pick + .col { border-left: 0; }
 }
 
 /* ---------------------------------------------------------------------------------- arena */
+
+/* (a name cut short keeps clear of the slot letters and the badge) */
+.col.pick .item > .cut { padding-right: var(--s2); }
 
 /* Slot panes side by side, in as many rows as they need. Each pane draws its own top and left
    rule one pixel outside itself, and the grid cuts off the ones on its edge. */
@@ -48,12 +52,22 @@
 .slot:not([data-current="true"]) > .title .name { color: var(--muted); }
 .pane.slot:focus > .title .name, .pane.slot:focus-within > .title .name { color: var(--focus); }
 .slot .title b { font-weight: 700; }
+/* the model's name gives way first; what it ran as, and whether it is the reference, stay whole */
+.slot .title .meta > :not(.cut) { flex: none; }
 .slot-foot {
   display: flex; align-items: center; gap: var(--s3); flex: none; min-height: var(--row);
   padding: 0 var(--s1) 0 var(--gutter); font-size: var(--t-small); color: var(--muted); white-space: nowrap; overflow: hidden;
 }
 .slot-foot b { font-weight: 400; color: var(--text); font-family: var(--mono); }
 .slot-foot .btn + .btn { margin-left: calc(-1 * var(--s3)); }
+/* a figure gives way before a button does, and a narrow slot says it shorter */
+.slot-foot > span:not(.spacer) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.slot { container-type: inline-size; }
+@container (max-width: 320px) {
+  .slot-foot { gap: var(--s2); }
+  .slot-foot .btn + .btn { margin-left: calc(-1 * var(--s2)); }
+  .slot-foot .long { display: none; }
+}
 .slotbar { display: flex; align-items: center; gap: var(--s1); flex: none; height: 26px; padding: 0 var(--s3) 0 calc(var(--gutter) - var(--s2)); }
 
 /* the token table: under the panes it is as tall as ten rows and their header */
@@ -70,9 +84,14 @@
   .body[data-view="arena"] { --pick: 320px; --inspect: clamp(560px, 38vw, 680px); }
   .col.inspect .cmp-pane { flex: 1 1 0; }
   .col.inspect .cmp-scroll { flex: 1 1 0; max-height: none; }
+  /* the difference is the last of them: it stays in sight */
+  .col.inspect .cmp { font-size: var(--t-small); }
+  .col.inspect .cmp th, .col.inspect .cmp td { padding: 0 6px; }
+  .col.inspect .cmp :is(th, td):first-child { padding-left: var(--s2); }
+  .col.inspect .cmp .tok { max-width: 11ch; }
 }
 @media (max-width: 899px) {
-  /* the model list is a panel over the panes */
+  /* the model list is a panel: folded away until the keyboard is in it */
   .body[data-view="arena"] { grid-template-columns: minmax(0, 1fr); }
   .body[data-view="arena"] > .col.pick {
     display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: min(320px, 86%);
@@ -81,6 +100,11 @@
   .body[data-view="arena"] > .col.pick:not(:focus-within) { opacity: 0; pointer-events: none; box-shadow: none; }
   .body[data-view="arena"] > .col.pick + .col { border-left: 0; }
 }
+@media (min-width: 700px) and (max-width: 899px) {
+  /* there is room for it beside the panes: they give way, and none of them is covered */
+  .body[data-view="arena"]:has(> .col.pick:focus-within) { grid-template-columns: var(--pick) minmax(0, 1fr); }
+  .body[data-view="arena"] > .col.pick:focus-within { position: static; width: auto; box-shadow: none; }
+}
 
 /* ----------------------------------------------------------------------------------- chat */
 
@@ -88,7 +112,9 @@
 .transcript { padding: var(--s2) var(--s3) var(--s3) var(--gutter); max-width: calc(var(--measure) + 8ch); }
 .turn { margin-bottom: var(--s3); }
 /* the speaker hangs at the left and what was said wraps under itself */
-.said-row { display: grid; grid-template-columns: 7ch minmax(0, 1fr); font-family: var(--mono); font-size: var(--t-read); line-height: 1.6; }
+.said-row { display: grid; grid-template-columns: 8ch minmax(0, 1fr); font-family: var(--mono); font-size: var(--t-read); line-height: 1.6; }
+/* (the arrow may come from a wider fallback face) */
+.said-row > :first-child { white-space: nowrap; }
 .said-wrap { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .said { white-space: pre-wrap; overflow-wrap: anywhere; }
 .said-wrap .mood,

@@ -24,17 +24,15 @@ export function Tabs({ sources }: { sources: Sources }) {
   const guard = actionOf(describe, ACTION.tools_memory_guard, view);
   const memory = memoryReadout(sources.resources);
   const webViews = listWebViews();
+  // (a console's second line is a live fact or nothing: where calls go when it is not here)
   const webInfo = (id: string, fallback: string) => {
-    if (id === "cluster") return auth.targetNode || "local";
-    if (id === "security") return auth.principal?.role ?? "local";
-    if (id === "explore") return "observatory";
-    if (id === "artifacts") return "lineage";
-    if (id === "harness") return "agents";
+    if (id === "cluster") return auth.targetNode;
+    if (id === "explore" || id === "artifacts" || id === "harness" || id === "security") return "";
     return fallback;
   };
   return (
     <nav className="tabs" role="tablist" aria-label="Views">
-      <ScrollCue trackClassName="tabs-scroll" surface="surface">
+      <ScrollCue trackClassName="tabs-scroll" surface="surface" follow={webTab ?? view}>
         {describe.views.map((v) => (
           <button key={v.id} type="button" className="tab" role="tab" tabIndex={!webTab && v.id === view ? 0 : -1} aria-selected={!webTab && v.id === view} data-tip={tip.view(v.id)} onClick={() => setView(v.id)}>
             <span className="digit">{v.key}</span>
@@ -53,9 +51,9 @@ export function Tabs({ sources }: { sources: Sources }) {
             data-tip={tip.text(wv.tipTitle, wv.tipBody)}
             onClick={() => openWebTab(wv.id as WebTab)}
           >
-            <span className="digit">{wv.key}</span>
-            <span className="name">{wv.shortName}</span>
-            <span className="info">{webInfo(wv.id, wv.defaultInfo)}</span>
+            {wv.key ? <span className="digit">{wv.key}</span> : null}
+            <span className="name">{wv.id === "explore" ? wv.title : wv.shortName}</span>
+            {webInfo(wv.id, wv.defaultInfo) ? <span className="info">{webInfo(wv.id, wv.defaultInfo)}</span> : null}
           </button>
         ))}
       </ScrollCue>
@@ -72,7 +70,7 @@ export function Tabs({ sources }: { sources: Sources }) {
           </div>
         )}
         <button type="button" className="memory" data-tip={tip.action(ACTION.tools_memory_guard)} onClick={() => guard && void perform(guard, 1)}>
-          Memory guard
+          <span className="label">Memory guard</span>
           <span className="info">
             <span className="policy">{memory.policy}</span>
             {memory.figures}

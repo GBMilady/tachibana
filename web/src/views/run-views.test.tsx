@@ -111,7 +111,8 @@ describe("the playground", () => {
     // the prompt box opens on the first built-in prompt that is not a chat
     const box = (await screen.findByRole("textbox", { name: "Prompt" })) as HTMLTextAreaElement;
     await waitFor(() => expect(box.value).toBe(promptsJson.prompts[0]?.text));
-    expect(document.querySelector(".ruled .tail")?.textContent).toBe("preset wired");
+    // (Studio picks the preset on the prompt's own rule)
+    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Prompt preset" }).value).toBe("wired");
     expect(screen.getByText("Pick a model and press Run.")).toBeTruthy();
     // what the highlighted model would run as is the plan's word
     await waitFor(() => expect(document.querySelector(".title .variant")?.textContent).toBe("N64-QAT"));
@@ -316,6 +317,32 @@ describe("the arena", () => {
     await user.keyboard("<");
     await waitFor(() => expect((last(OP.run_plan)?.arguments.slots as { model: string }[]).map((s) => s.model)).toEqual(["tiny-moe", "tiny-dense"]));
     expect(statusText()).toBe("slot moved to A");
+  });
+
+  it("gives the keyboard to the slots while the core is still asked for them, never to the model list", async () => {
+    // (below 900 px the list is a panel that is open while the keyboard is in it)
+    serveArena();
+    let answer: (p: RunPlan) => void = () => undefined;
+    server.more[OP.run_plan] = () => new Promise<RunPlan>((done) => (answer = done));
+    await open(VIEW.arena);
+    await screen.findByText("Reading the slots.");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Slots");
+    expect(document.activeElement?.closest(".col.pick")).toBeNull();
+    act(() => answer(plan));
+    await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Slot A"));
+  });
+
+  it("leaves the keyboard where the user put it when the slots arrive", async () => {
+    serveArena();
+    let answer: (p: RunPlan) => void = () => undefined;
+    server.more[OP.run_plan] = () => new Promise<RunPlan>((done) => (answer = done));
+    await open(VIEW.arena);
+    await screen.findByText("Reading the slots.");
+    const box = screen.getByRole("textbox", { name: "Prompt" });
+    act(() => box.focus());
+    act(() => answer(plan));
+    await waitFor(() => expect(chips().length).toBe(2));
+    expect(document.activeElement).toBe(box);
   });
 
   it("puts the highlighted model into a slot, and moves a slot by key and by its foot's buttons", async () => {

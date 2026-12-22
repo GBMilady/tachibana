@@ -452,7 +452,7 @@ function StateOf({ m }: { m: EvalMirror }) {
     const what = m.phase === "queued" ? (m.waiting ? `waiting for ${m.waiting}` : "queued") : m.loading ? `loading ${m.loading}` : m.progress.label || "running";
     return <Meter label={what} fraction={fraction(m)} value={percent(m)} text={`${what}, ${percent(m)}`} />;
   }
-  if (m.phase === "idle") return <span>not run</span>;
+  if (m.phase === "idle") return null;
   return (
     <span>
       {m.phase === "cancelled" ? "stopped" : m.phase}
@@ -549,7 +549,7 @@ export function Eval() {
           name="Eval suite"
           meta={
             <>
-              <span>{m.rows.length ? rowsText(m.rows.length) : "not run"}</span>
+              {m.rows.length ? <span>{rowsText(m.rows.length)}</span> : null}
               <span className="cut">{whatIsScored()}</span>
             </>
           }
@@ -578,17 +578,15 @@ export function Eval() {
               label="Chart"
             />
             <span className="spacer" />
-            <span className="studio-quick-lbl mono">
-              {list.length}/{allOrdered.length} rows
-            </span>
+            {list.length !== allOrdered.length ? (
+              <span className="studio-quick-lbl mono">
+                {list.length} of {allOrdered.length}
+              </span>
+            ) : null}
             <UiPopover
               ariaLabel="Eval display options"
               trigger={<UiButton size="sm">Display</UiButton>}
             >
-              <div className="rx-popover-row">
-                <span>Comparison chart</span>
-                <UiSwitch checked={showChart} onCheckedChange={setShowChart} ariaLabel="Toggle comparison chart" />
-              </div>
               <div className="rx-popover-col">
                 <div className="rx-popover-row">
                   <span>Chart max rows</span>
@@ -604,7 +602,6 @@ export function Eval() {
                 />
               </div>
               <div className="rx-popover-row">
-                <UiButton size="sm" onClick={copyCsv}>Copy CSV</UiButton>
                 <UiButton size="sm" onClick={() => window.print()}>Print report</UiButton>
               </div>
             </UiPopover>
@@ -641,9 +638,11 @@ export function Eval() {
           </p>
         ) : null}
       </Pane>
-      <Pane id={PANE.detail} grow label="Detail">
-        <Detail row={current?.row} place={current ? list.indexOf(current) : 0} count={list.length} />
-      </Pane>
+      {current ? (
+        <Pane id={PANE.detail} grow label="Detail">
+          <Detail row={current.row} place={list.indexOf(current)} count={list.length} />
+        </Pane>
+      ) : null}
     </div>
   );
 }

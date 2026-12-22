@@ -4,7 +4,7 @@
 // overlay drawers (`data-narrow="true"` below 640px), and a zero-dependency fallback when
 // `ResizeObserver` is unavailable (e.g. minimal jsdom environments).
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { Group, Panel, Separator } from "react-resizable-panels";
@@ -29,7 +29,20 @@ export interface ResizableSplitProps {
   rightLabel?: string;
   className?: string;
   dataMode?: string;
+  /** The least width the center is given while the side panels keep their default sizes. */
+  minCenter?: number;
+  /** For a center that needs its room: where both panels and `minCenter` do not fit, one panel
+      is open at a time, and the owner says which. (Not kept: with room for both, what the user
+      last did with each panel holds.) */
+  solo?: {
+    /** null: the left one, or none in a window too narrow to dock it. */
+    open: "left" | "right" | "none" | null;
+    onOpen: (side: "left" | "right" | "none") => void;
+  };
 }
+
+/** What a center can always be dragged down to. */
+const HARD_CENTER = 240;
 
 export function ResizableSplit({
   dockId,
@@ -48,6 +61,8 @@ export function ResizableSplit({
   rightLabel = "Right panel",
   className = "",
   dataMode,
+  minCenter = HARD_CENTER,
+  solo,
 }: ResizableSplitProps) {
   const dock = useLayoutStore((s) => s.docks[dockId]);
   const setDock = useLayoutStore((s) => s.setDock);
@@ -60,9 +75,11 @@ export function ResizableSplit({
 
   const hasResizeObserver = typeof window !== "undefined" && typeof window.ResizeObserver === "function";
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = rootRef.current;
     if (!el || !hasResizeObserver) return;
+    // (measured before the first paint: which panels are open depends on it)
+    if (el.clientWidth > 0) setContainerW(el.clientWidth);
     const ro = new window.ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width ?? el.clientWidth;
       if (w > 0) setContainerW(Math.round(w));
@@ -75,8 +92,10 @@ export function ResizableSplit({
   const isVeryNarrow = containerW > 0 && containerW < 640;
 
   const focusCenter = Boolean(dock?.focusCenter);
-  const leftCollapsed = focusCenter || (dock?.leftCollapsed !== undefined ? dock.leftCollapsed : isVeryNarrow);
-  const rightCollapsed = focusCenter || (dock?.rightCollapsed !== undefined ? dock.rightCollapsed : isNarrow);
+  const crowded = solo !== undefined && containerW > 0 && containerW < minLeft + minRight + minCenter;
+  const soloOpen = solo?.open ?? (isVeryNarrow ? "none" : "left");
+  const leftCollapsed = focusCenter || (crowded ? soloOpen !== "left" : (dock?.leftCollapsed ?? isVeryNarrow));
+  const rightCollapsed = focusCenter || (crowded ? soloOpen !== "right" : (dock?.rightCollapsed ?? isNarrow));
 
   const rawLeft = Math.max(minLeft, Math.min(maxLeft, dock?.left ?? defaultLeft));
   const rawRight = Math.max(minRight, Math.min(maxRight, dock?.right ?? defaultRight));
@@ -87,15 +106,39 @@ export function ResizableSplit({
   const showLeft = hasLeft && !leftCollapsed;
   const showRight = hasRight && !rightCollapsed;
   const bothOpen = showLeft && showRight;
-  const minCenter = 240;
-  const maxBoth = Math.max(120, Math.floor((containerW - minCenter) / 2));
+  const maxBoth = Math.max(120, Math.floor((containerW - HARD_CENTER) / 2));
   const maxSingle = Math.max(140, Math.floor(containerW * 0.42));
   const leftCap = containerW > 0 ? Math.min(maxLeft, bothOpen ? maxBoth : maxSingle) : maxLeft;
   const rightCap = containerW > 0 ? Math.min(maxRight, bothOpen ? maxBoth : maxSingle) : maxRight;
-  const leftPx = Math.min(rawLeft, leftCap);
-  const rightPx = Math.min(rawRight, rightCap);
   const leftMin = Math.min(minLeft, leftCap);
   const rightMin = Math.min(minRight, rightCap);
+  // a panel the user has not sized gives way to `minCenter`, down to its own least width
+  const spare = minCenter > HARD_CENTER && containerW > 0 ? containerW - minCenter : Infinity;
+  const giveWay = (px: number, min: number, own: number | undefined, other: number) =>
+    own === undefined ? Math.max(min, Math.min(px, spare - other)) : px;
+  const leftPx = giveWay(Math.min(rawLeft, leftCap), leftMin, dock?.left, showRight ? rightMin : 0);
+  const rightPx = giveWay(Math.min(rawRight, rightCap), rightMin, dock?.right, showLeft ? leftPx : 0);
+
+  // (a mounted panel keeps its pixels as the window changes: an unsized one is told its new
+  // width, a frame later, since the group knows nothing of a panel in the commit that mounts it)
+  const leftAuto = showLeft && dock?.left === undefined && spare !== Infinity;
+  const rightAuto = showRight && dock?.right === undefined && spare !== Infinity;
+  useEffect(() => {
+    if (!leftAuto && !rightAuto) return;
+    const raf = requestAnimationFrame(() => {
+      if (leftAuto) leftPanelRef.current?.resize(leftPx);
+      if (rightAuto) rightPanelRef.current?.resize(rightPx);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [leftAuto, leftPx, rightAuto, rightPx]);
+
+  const toggle = (side: "left" | "right") => {
+    const open = side === "left" ? !leftCollapsed : !rightCollapsed;
+    if (crowded) {
+      if (focusCenter) setDock(dockId, { focusCenter: false });
+      solo.onOpen(open ? "none" : side);
+    } else setDock(dockId, side === "left" ? { leftCollapsed: open, focusCenter: false } : { rightCollapsed: open, focusCenter: false });
+  };
 
   const dragRef = useRef<{ side: "left" | "right"; startX: number; startW: number } | null>(null);
 
@@ -195,7 +238,7 @@ export function ResizableSplit({
             className="rsplit-toggle"
             title={leftCollapsed ? `Show ${leftLabel}` : `Hide ${leftLabel}`}
             aria-label={leftCollapsed ? `Show ${leftLabel}` : `Hide ${leftLabel}`}
-            onClick={() => setDock(dockId, { leftCollapsed: !leftCollapsed, focusCenter: false })}
+            onClick={() => toggle("left")}
           >
             {leftCollapsed ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}
           </button>
@@ -206,7 +249,7 @@ export function ResizableSplit({
             className={`rsplit-toggle ${focusCenter ? "active" : ""}`}
             title={focusCenter ? "Restore side docks" : "Focus center stage"}
             aria-label={focusCenter ? "Restore side docks" : "Focus center stage"}
-            onClick={() => setDock(dockId, { focusCenter: !focusCenter, leftCollapsed: false, rightCollapsed: false })}
+            onClick={() => setDock(dockId, crowded ? { focusCenter: !focusCenter } : { focusCenter: !focusCenter, leftCollapsed: false, rightCollapsed: false })}
           >
             {focusCenter ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
           </button>
@@ -217,7 +260,7 @@ export function ResizableSplit({
             className="rsplit-toggle"
             title={rightCollapsed ? `Show ${rightLabel}` : `Hide ${rightLabel}`}
             aria-label={rightCollapsed ? `Show ${rightLabel}` : `Hide ${rightLabel}`}
-            onClick={() => setDock(dockId, { rightCollapsed: !rightCollapsed, focusCenter: false })}
+            onClick={() => toggle("right")}
           >
             {rightCollapsed ? <PanelRightOpen size={13} /> : <PanelRightClose size={13} />}
           </button>
@@ -277,7 +320,7 @@ export function ResizableSplit({
             key="center"
             id="center"
             className="rsplit-panel rsplit-panel-center"
-            minSize={minCenter}
+            minSize={HARD_CENTER}
             groupResizeBehavior="preserve-relative-size"
           >
             {centerStage}

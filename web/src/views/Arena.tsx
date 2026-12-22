@@ -1,4 +1,5 @@
-// Arena: pick (models, detail; a panel below 900 px) / work (one pane per slot, the token
+// Arena: pick (models, detail; below 900 px a panel that opens beside the panes, below 700 px
+// over them) / work (one pane per slot, the token
 // table, the prompt). From 1440 px the token table stands beside the panes, with the run
 // settings under it.
 //
@@ -8,7 +9,7 @@
 // and the winner. Every side runs in lockstep from one seed in the core; a pane draws the
 // events of its side.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { perform, runStop, setView } from "../actions/effects";
 import { focusPane } from "../actions/focus";
@@ -45,6 +46,9 @@ import "../styles/views-run.css";
 export const arenaRun = createRunSlice(VIEW.arena, modelName);
 
 const SLOTS_KEY = "tachibana.arena.slots";
+
+/** Where the model list is folded away, and opens as a panel (views-run.css). */
+const FOLDED = "(max-width: 899px)";
 
 interface Local {
   /** The draft: empty until the default slots have been asked for. */
@@ -194,6 +198,7 @@ function put(at: number): void {
   if (at >= slots.length) return add(model);
   slots[at] = { model: model.id, quant: null, top_k: null };
   edit(slots);
+  leavePick("(max-width: 699px)");
   status(`arena ${letter(at)} = ${model.id}`);
 }
 
@@ -257,6 +262,14 @@ function slotPane(i: number): HTMLElement | null {
 function focusSlotPane(i: number): void {
   // (after the panes were drawn again for the new slots)
   setTimeout(() => slotPane(i)?.focus(), 0);
+}
+
+/** Gives the keyboard back to the panes when it is in the model list and the window is as
+    narrow as `query`: the list is open only while the keyboard is in it. */
+function leavePick(query: string): boolean {
+  if (!document.activeElement?.closest(".col.pick") || !mediaMatches(query)) return false;
+  focusSlotPane(arena.get().focus);
+  return true;
 }
 
 /** `← →`, `,` `.`: the slot the slot keys act on, round the slots. */
@@ -355,6 +368,8 @@ function guardDialog(plan: RunPlan, text: string, items: { name: string; bytes: 
 async function launch(plan: RunPlan, force: boolean): Promise<void> {
   const sides = sidesOf(plan);
   if (!sides || !Array.isArray(plan.run_sides)) return status(NEEDS, "warn");
+  // (what the run writes is what there is to look at: the panes have the room)
+  leavePick(FOLDED);
   try {
     // (as the loads of the view always were: past the check after "this session" and "until exit")
     await arenaRun.start({ sides: plan.run_sides, plan: sides, prompt: prompt.get(), ...samplingOf(settings.get()), force: force || arena.get().guard !== null, ...inScope() });
@@ -458,8 +473,7 @@ function onKey(key: string): boolean {
       return (focusBy(1), true);
     case "Esc":
       // below 900 px the models are a panel: Esc gives the keyboard back to the panes
-      if (!isLive(arenaRun.store.get()) && document.activeElement?.closest(".col.pick") && mediaMatches("(max-width: 899px)")) return (focusSlotPane(l.focus), true);
-      return false;
+      return !isLive(arenaRun.store.get()) && leavePick(FOLDED);
     default:
       break;
   }
@@ -603,12 +617,13 @@ function SlotPane({ index, count, planned, side, run, current, reference, first,
       <div className="slot-foot">
         {side && side.generated > 0 && side.macTps !== null ? (
           <span>
-            <b>{side.macTps.toFixed(0)}</b> tok/s Host
+            <b>{side.macTps.toFixed(0)}</b> tok/s<span className="long"> Host</span>
           </span>
         ) : null}
         {side && side.generated > 0 ? (
           <span>
-            <b>{side.pending > 0 ? `${side.generated}/${side.generated + side.pending}` : side.generated}</b> tok
+            <b>{side.pending > 0 ? `${side.generated}/${side.generated + side.pending}` : side.generated}</b>
+            <span className={side.pending > 0 ? "long" : undefined}> tok</span>
           </span>
         ) : null}
         <TextButton
@@ -620,7 +635,7 @@ function SlotPane({ index, count, planned, side, run, current, reference, first,
             act(ACTION.flags_good);
           }}
         >
-          {side?.flagged === "winner" ? "picked as winner" : "winner"}
+          {side?.flagged === "winner" ? "✓ winner" : "winner"}
         </TextButton>
         <span className="spacer" />
         <TextButton className="small mono" label={`Move slot ${L} left`} tip={tip.action(ACTION.arena_slot_left)} disabled={index === 0} onPress={() => move(index, -1)}>
@@ -800,12 +815,32 @@ export function Arena() {
   const d = useStore(tables);
   const wide = useMedia("(min-width: 1440px)");
 
+  const n = l.slots.length;
+  const waiting = useRef<HTMLElement>(null);
+  const waited = useRef(false);
+
   useEffect(() => {
     enter();
     report();
   }, []);
 
-  const n = l.slots.length;
+  // The pane that stands for the slots until they are known has the keyboard first, and hands
+  // it to its slot. (Without it the first pane is the model list, which opens over slot A.)
+  useLayoutEffect(() => {
+    if (n === 0) {
+      const el = waiting.current;
+      const note = () => {
+        waited.current = document.activeElement === el;
+      };
+      note();
+      document.addEventListener("focusin", note);
+      return () => document.removeEventListener("focusin", note);
+    }
+    if (waited.current) slotPane(arena.get().focus)?.focus();
+    waited.current = false;
+    return undefined;
+  }, [n]);
+
   const preset = list.find((p) => p.text === text);
   const heat = d?.tokens.heat ?? [];
   const marks = (m: Model) => l.slots.map((s, i) => (s.model === m.id ? letter(i) : "")).join("");
@@ -820,7 +855,7 @@ export function Arena() {
           name="Arena"
           meta={plural(n, "slot")}
           actions={
-            <TextButton tip={tip.action(ACTION.arena_models)} onPress={() => focusPane(PANE.normal)}>
+            <TextButton tip={tip.action(ACTION.arena_models)} onPress={() => void (leavePick(FOLDED) || focusPane(PANE.normal))}>
               models
             </TextButton>
           }
@@ -846,7 +881,11 @@ export function Arena() {
           </div>
         ) : null}
         <div className="slots" data-zoom={String(l.zoom)}>
-          {n === 0 ? <p className="empty">Reading the slots.</p> : null}
+          {n === 0 ? (
+            <section ref={waiting} className="pane" tabIndex={0} data-pane={PANE.output} data-first="" aria-label="Slots">
+              <p className="empty">Reading the slots.</p>
+            </section>
+          ) : null}
           {l.slots.map((_, i) => (
             <SlotPane key={i} index={i} count={n} planned={l.plan?.sides?.[i]} side={run.sides[i]} run={run} current={i === focus} reference={i === l.reference} first={i === focus} heat={heat} />
           ))}

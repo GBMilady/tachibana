@@ -15,6 +15,7 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { FXAAShader } from "three/examples/jsm/shaders/FXAAShader.js";
+import { ScrollCue } from "../components/ui/ScrollCue";
 import { TextButton } from "../controls/TextButton";
 import { vars } from "../controls/vars";
 import { useStore } from "../store/store";
@@ -26,7 +27,7 @@ import { useCustomObservatoryScenes } from "./sceneRegistry";
 import { buildObservatoryScene, cameraForPreset } from "./scenes";
 import type { BuiltScene, PickMeta } from "./scenes";
 import { explore, patchExplore, queryTokenNeighbors, resolveCompareRef, triggerCameraPreset } from "./store";
-import type { CameraPreset, ExploreMode } from "./types";
+import type { ExploreMode } from "./types";
 
 const MODES: { id: ExploreMode; key: string; label: string }[] = [
   { id: "lattice", key: "1", label: "Holo Lattice" },
@@ -37,12 +38,6 @@ const MODES: { id: ExploreMode; key: string; label: string }[] = [
   { id: "galaxy", key: "6", label: "Galaxy" },
 ];
 
-const PRESETS: { id: CameraPreset; label: string }[] = [
-  { id: "iso", label: "Iso" },
-  { id: "top", label: "Top" },
-  { id: "front", label: "Front" },
-  { id: "side", label: "Side" },
-];
 
 export const BLOOM_LEVELS = [
   { id: "off", label: "Off", strength: 0 },
@@ -878,9 +873,10 @@ export function Viewport3D({ hybridIsDemo, createPipeline }: Viewport3DProps = {
         </>
       )}
 
-      {/* Top HUD Bar: 6 Visualization Modes + 3rd-Person Chase + Camera Presets + Labels + Bloom */}
+      {/* Top HUD: the scenes, then the camera and what is drawn. The fixed views (iso, top, side,
+          front) are the axis gizmo's. */}
       <div className="x3d-hud-top">
-        <div className="x3d-modes" role="tablist" aria-label="3D visualization mode">
+        <ScrollCue className="x3d-modes" trackClassName="x3d-hud-track" role="toolbar" ariaLabel="3D visualization mode" follow={s.mode}>
           {allModes.map((m) => (
             <TextButton
               key={m.id}
@@ -892,12 +888,13 @@ export function Viewport3D({ hybridIsDemo, createPipeline }: Viewport3DProps = {
               <span>{m.label}</span>
             </TextButton>
           ))}
-        </div>
+        </ScrollCue>
 
-        <div className="x3d-cam-bar">
+        <ScrollCue className="x3d-cam-bar" trackClassName="x3d-hud-track" role="toolbar" ariaLabel="Camera and layers">
           {s.mode === "lattice" ? (
             <TextButton
               className="small x3d-chase-btn"
+              label="Chase (3rd-person camera)"
               pressed={s.followCam}
               onPress={() => {
                 const next = !s.followCam;
@@ -908,14 +905,9 @@ export function Viewport3D({ hybridIsDemo, createPipeline }: Viewport3DProps = {
                 });
               }}
             >
-              3rd-Person (C)
+              Chase
             </TextButton>
           ) : null}
-          {PRESETS.map((pr) => (
-            <TextButton key={pr.id} className="small" pressed={!s.followCam && s.cameraPreset === pr.id} onPress={() => triggerCameraPreset(pr.id)}>
-              {pr.label}
-            </TextButton>
-          ))}
           <TextButton className="small" pressed={s.autoOrbit} onPress={() => patchExplore({ autoOrbit: !s.autoOrbit, followCam: false })}>
             Orbit
           </TextButton>
@@ -956,7 +948,7 @@ export function Viewport3D({ hybridIsDemo, createPipeline }: Viewport3DProps = {
               </TextButton>
             ))}
           </div>
-        </div>
+        </ScrollCue>
 
         {/* Mode-specific secondary HUD controls flow cleanly inside HUD stack (never overlapping camera bar!) */}
         {s.mode === "cascade" ? (
@@ -1013,19 +1005,16 @@ export function Viewport3D({ hybridIsDemo, createPipeline }: Viewport3DProps = {
           </span>
         ) : s.report ? (
           <>
-            <span className="x3d-pill mono">
-              {s.report.model_id} · {s.report.quant_label} · {s.report.arch.n_layers}L d={s.report.arch.dim}
-              {s.report.arch.is_moe ? ` · MoE ${s.report.arch.n_experts}e/${s.report.arch.n_experts_active}k` : ""}
-            </span>
+            {/* (only when the trace on screen is not of the model the dock now names) */}
+            {s.model && s.model !== s.report.model_id ? <span className="x3d-pill mono warn">{s.report.model_id}</span> : null}
             {s.mode === "lattice" && curDepthVec ? (
               <span className="x3d-pill mono x3d-gold-pill">
-                {s.followCam ? "3P CHASE · " : ""}
                 {curDepthName} ({curDepthVec[0].toFixed(2)}, {curDepthVec[1].toFixed(2)}, {curDepthVec[2].toFixed(2)})
               </span>
             ) : null}
             {cmpBResolved ? (
               <span className="x3d-pill mono moe">
-                3D Overlay B: {cmpBResolved.label}
+                B: {cmpBResolved.label}
               </span>
             ) : null}
             {pca ? (
@@ -1039,9 +1028,7 @@ export function Viewport3D({ hybridIsDemo, createPipeline }: Viewport3DProps = {
               </span>
             ) : null}
           </>
-        ) : (
-          <span className="x3d-pill muted">Press Run Trace to illuminate the holographic lattice · Key C toggles 3rd-person chase</span>
-        )}
+        ) : null}
       </div>
 
       {/* Bottom-right interactive 3D Axis Orientation Gizmo (synced to camera.quaternion every frame) */}

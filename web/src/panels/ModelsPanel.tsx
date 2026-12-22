@@ -7,7 +7,7 @@ import type { KeyboardEvent } from "react";
 import { openDialog, perform } from "../actions/effects";
 import { Item, List } from "../controls/List";
 import { Pane } from "../controls/Pane";
-import { Row, Rows, WideRow } from "../controls/Rows";
+import { Row, Rows } from "../controls/Rows";
 import { Ruled } from "../controls/Ruled";
 import { tip } from "../controls/tip";
 import { Title } from "../controls/Title";
@@ -100,9 +100,6 @@ export function ModelsPanel({ first, marks, onRun }: ModelsPanelProps) {
         <div className="scroll">
           {current ? (
             <Rows>
-              <WideRow>
-                <b>{current.display_name}</b>
-              </WideRow>
               <Row label="id" mono>
                 {current.id}
               </Row>
@@ -122,9 +119,6 @@ export function ModelsPanel({ first, marks, onRun }: ModelsPanelProps) {
                   {current.precision.fp_counterpart}
                 </Row>
               ) : null}
-              <Row label={targetProfileOf(current).targetLabel} className="n64">
-                {figure(targetProfileOf(current).estTokS, 1, "tok/s")}, {figure(targetProfileOf(current).memoryMb, 2, targetProfileOf(current).memoryUnit)}
-              </Row>
               {runnable(current) ? null : (
                 <Row label="cannot run" className="error">
                   {current.support.reason ?? current.support.status}

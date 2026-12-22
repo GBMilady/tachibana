@@ -1,6 +1,7 @@
 // The one filled control of the screen: Run, after the menus. Its words are the view's
 // (`Run`, `Run all`, `Send`, `Run eval`, `Run op`); while the view runs it reads Stop.
-// Unavailable (faint on raised, with a rule) where nothing runs: the Settings tab.
+// Unavailable (faint on raised, with a rule) where nothing runs: the Settings tab. A web-only
+// console that registers no runner has no button.
 
 import { runStop } from "../actions/effects";
 import { tip } from "../controls/tip";
@@ -20,14 +21,8 @@ export function RunButton({ sources }: { sources: Sources }) {
   const def = viewDef(sources.describe, sources.view);
 
   if (webTab) {
-    if (!wtRunner) {
-      return (
-        <button type="button" className="primary" disabled>
-          <span className="glyph" aria-hidden="true">▸</span>
-          Run
-        </button>
-      );
-    }
+    // (a console with nothing to run has no Run at all, rather than a dead one)
+    if (!wtRunner) return null;
     return (
       <button
         type="button"

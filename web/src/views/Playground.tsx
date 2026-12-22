@@ -5,11 +5,10 @@
 // mark the core sends back.
 
 import { useEffect } from "react";
-import { openExplore, perform, runStop, setView } from "../actions/effects";
+import { perform, runStop, setView } from "../actions/effects";
 import { focusPane } from "../actions/focus";
 import { call } from "../bus/client";
 import { errorText, isBusError } from "../bus/errors";
-import { UiButton } from "../components/ui/primitives";
 import { Field } from "../controls/Field";
 import { Pane } from "../controls/Pane";
 import { Ruled } from "../controls/Ruled";
@@ -320,14 +319,6 @@ export function Playground() {
   const preset = list.find((p) => p.text === text);
   const flags = <FlagButtons flagged={side?.flagged ?? ""} onFlag={(label) => act(label === "good" ? ACTION.flags_good : ACTION.flags_bad)} />;
   const empty = !side || (run.phase === "idle" && side.count === 0);
-  const tempVal = Number(rowOf(got, SETTING.sampling_temperature)?.value ?? 0.7);
-  const maxTokVal = Number(rowOf(got, SETTING.sampling_max_tokens)?.value ?? 128);
-
-  const setSamplingQuick = (key: typeof SETTING.sampling_temperature | typeof SETTING.sampling_max_tokens, value: number) => {
-    if (!Number.isFinite(value)) return;
-    void call(OP.settings_set, { values: { [key]: value }, scope: "session" });
-  };
-
   const copyOutput = () => {
     if (!side || side.items.length === 0) return;
     const out = side.items.map((it) => ("text" in it ? it.text : "")).join("");
@@ -353,77 +344,43 @@ export function Playground() {
                 <TextButton className="when-fold" tip={tip.text("Models", "The models under the models root: pick the one to run.")} onPress={() => focusPane(PANE.normal)}>
                   models
                 </TextButton>
+                {empty ? null : <TextButton onPress={copyOutput}>copy</TextButton>}
                 {flags}
               </>
             }
           />
-          {layoutMode === "studio" ? (
-            <div className="studio-quickbar" aria-label="Quick generation controls">
-              {list.length > 0 ? (
-                <label className="studio-quick-group">
-                  <span className="studio-quick-lbl">Preset</span>
-                  <select
-                    className="studio-quick-select"
-                    aria-label="Prompt preset"
-                    value={preset?.id ?? ""}
-                    onChange={(e) => {
-                      const found = list.find((p) => p.id === e.target.value);
-                      if (found) setPrompt(found.text);
-                    }}
-                  >
-                    <option value="">custom</option>
-                    {list.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.id}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              {!wide ? (
-                <>
-                  <label className="studio-quick-group">
-                    <span className="studio-quick-lbl">Temp</span>
-                    <input
-                      type="number"
-                      className="studio-quick-num"
-                      aria-label="Temperature"
-                      min={0}
-                      max={2}
-                      step={0.1}
-                      value={Number.isFinite(tempVal) ? tempVal : 0.7}
-                      onChange={(e) => setSamplingQuick(SETTING.sampling_temperature, Number(e.target.value))}
-                    />
-                  </label>
-                  <label className="studio-quick-group">
-                    <span className="studio-quick-lbl">Max tok</span>
-                    <input
-                      type="number"
-                      className="studio-quick-num"
-                      aria-label="Max tokens"
-                      min={1}
-                      max={2048}
-                      step={16}
-                      value={Number.isFinite(maxTokVal) ? maxTokVal : 128}
-                      onChange={(e) => setSamplingQuick(SETTING.sampling_max_tokens, Math.max(1, Math.round(Number(e.target.value))))}
-                    />
-                  </label>
-                </>
-              ) : null}
-              <span className="spacer" />
-              <UiButton size="sm" disabled={empty} onClick={copyOutput}>
-                Copy output
-              </UiButton>
-              <UiButton size="sm" onClick={openExplore}>
-                3D Observatory →
-              </UiButton>
-            </div>
-          ) : null}
           <Output prefix={side?.prefix ?? []} prompt={run.prompt} items={side?.items ?? []} count={side?.count ?? 0} heat={steps} streaming={live && !side?.done} empty={empty} placeholder="Pick a model and press Run." />
           <StatsRow run={run} heatOn={heatOn} steps={steps} />
         </Pane>
         <section className="pane" tabIndex={-1} data-pane={PANE.prompt} aria-label="Prompt" data-tip={tip.action(ACTION.prompt_edit)}>
-          <Ruled name="Prompt" meta="raw completion" tail={preset ? `preset ${preset.id}` : "no preset"} />
+          <Ruled
+            name="Prompt"
+            meta="raw completion"
+            tail={
+              layoutMode === "studio" && list.length > 0 ? (
+                <select
+                  className="studio-quick-select"
+                  aria-label="Prompt preset"
+                  value={preset?.id ?? ""}
+                  onChange={(e) => {
+                    const found = list.find((p) => p.id === e.target.value);
+                    if (found) setPrompt(found.text);
+                  }}
+                >
+                  <option value="">no preset</option>
+                  {list.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.id}
+                    </option>
+                  ))}
+                </select>
+              ) : preset ? (
+                `preset ${preset.id}`
+              ) : (
+                "no preset"
+              )
+            }
+          />
           <div className="pad">
             <Field
               value={text}
@@ -440,15 +397,7 @@ export function Playground() {
         </section>
       </div>
       {wide ? (
-        <PlaygroundInspector
-          run={run}
-          flags={
-            <>
-              {flags}
-              {side?.flagged ? null : <span className="muted">nothing flagged yet</span>}
-            </>
-          }
-        />
+        <PlaygroundInspector run={run} />
       ) : (
         <div className="col inspect" />
       )}

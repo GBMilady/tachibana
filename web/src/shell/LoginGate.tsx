@@ -38,18 +38,15 @@ export function LoginGate({ onSuccess }: { onSuccess: () => void }) {
     <div className="login-gate">
       <div className="login-card">
         <div className="login-head">
-          <div className="login-brand">TACHIBANA LABS // CONSOLE</div>
-          <h1 className="login-title">Sign in to Tachibana</h1>
-          <div className="login-sub">
-            {auth.node ? `Node ${auth.node.name} (${auth.node.id})` : "Connected"} · role-based access and audit log on
-          </div>
+          <h1 className="login-title">TACHIBANA</h1>
+          {auth.node ? <div className="login-sub mono">{auth.node.name}</div> : null}
         </div>
         <div className="login-tabs" role="tablist">
           <button type="button" role="tab" aria-selected={tab === "password"} className={tab === "password" ? "active" : ""} onClick={() => { setTab("password"); setError(""); }}>
-            Username &amp; Password
+            Password
           </button>
           <button type="button" role="tab" aria-selected={tab === "token"} className={tab === "token" ? "active" : ""} onClick={() => { setTab("token"); setError(""); }}>
-            Scoped API Key
+            API key
           </button>
         </div>
         <div
@@ -71,17 +68,17 @@ export function LoginGate({ onSuccess }: { onSuccess: () => void }) {
             </>
           ) : (
             <label className="login-field">
-              <span>Bearer API Key</span>
+              <span>API key</span>
               <input type="password" value={apiKey} placeholder="tch_..." autoComplete="off" required onChange={(e) => setApiKey(e.target.value)} />
             </label>
           )}
           {error && <div className="login-error" role="alert">{error}</div>}
           <button type="button" className="login-submit" disabled={busy} onClick={() => void onSubmit()}>
-            {busy ? "Verifying…" : "Enter Tachibana"}
+            {busy ? "Verifying…" : "Sign in"}
           </button>
         </div>
         <div className="login-foot">
-          Bootstrap credentials are printed on the first <code>tachibana serve</code>. Manage users offline with <code>tachibana auth</code>.
+          First sign-in: see the output of <code>tachibana serve</code>
         </div>
       </div>
     </div>

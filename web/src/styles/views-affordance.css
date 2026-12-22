@@ -133,10 +133,6 @@
   scrollbar-width: none;
 }
 
-.scroll-cue-wrap[data-overflow="true"] > .scroll-cue-track {
-  padding-inline: 24px;
-}
-
 .scroll-cue-track::-webkit-scrollbar {
   display: none;
 }
@@ -206,8 +202,10 @@
 .scroll-cue-wrap.strip-cue {
   flex: none;
   width: 100%;
+  height: 30px;
   background: var(--surface-1);
   border-top: 1px solid var(--hairline);
+  --cue-bg: var(--surface-1);
 }
 
 .scroll-cue-wrap.strip-cue .strip {
@@ -242,7 +240,7 @@
 .ctl.wide-row {
   cursor: pointer;
   border-radius: 0;
-  padding: 0 4px;
+  padding: 0 var(--s1);
   transition: background var(--quick);
 }
 
@@ -375,7 +373,7 @@ input:disabled {
 .table th:not([aria-sort]):hover::after {
   content: " ↕";
   color: var(--faint);
-  font-size: 10px;
+  font-size: var(--t-key);
 }
 
 /* ---- 5. DAG Canvas & Socket Affordances ---- */
@@ -430,7 +428,7 @@ input:disabled {
   z-index: 2;
   pointer-events: none;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: var(--t-key);
   line-height: 14px;
   padding: 1px 6px;
   border-radius: 0;

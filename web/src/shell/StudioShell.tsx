@@ -7,28 +7,17 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import {
-  Archive,
-  BarChart3,
-  Bot,
-  Box,
   Cpu,
-  FlaskConical,
   LayoutDashboard,
   Link2,
   LogOut,
   Menu as MenuIcon,
-  MessageSquare,
-  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
-  Shield,
-  SlidersHorizontal,
-  Sparkles,
-  Swords,
   Terminal,
 } from "lucide-react";
-import { openExplore, openWebTab, perform, setView } from "../actions/effects";
+import { closeFloats, openExplore, openWebTab, perform, setView } from "../actions/effects";
 import { authState, signOut } from "../bus/auth";
 import { ActivityCenter } from "../components/ui/ActivityCenter";
 import { ClusterPill } from "../components/ui/ClusterPill";
@@ -36,36 +25,21 @@ import { StudioTip, ThemeDropdown } from "../components/ui/ThemeDropdown";
 import { tip } from "../controls/tip";
 import { vars } from "../controls/vars";
 import { ACTION, VIEW } from "../gen/ids";
-import type { ViewId } from "../gen/ids";
 import { useLayoutStore } from "../store/layout";
 import { models } from "../store/models";
 import { memoryReadout } from "../store/resources";
 import { status, ui, useStore, viewShells } from "../store/store";
+import type { WebTab } from "../store/store";
 import { actionOf } from "../store/tables";
 import { openMenuList } from "./menus";
 import type { Sources } from "./readout";
 import { buildShareableUrl, parseDeepLink } from "./router";
-import { activeWebTabOf, listCustomWebViews, useWorkbenchViews } from "./viewRegistry";
+import { iconForView, iconForWebView } from "./viewIcons";
+import { activeWebTabOf, listCustomWebViews, listWebViews, useWorkbenchViews } from "./viewRegistry";
+import type { WorkbenchViewEntry } from "./viewRegistry";
 import { RunButton } from "./RunButton";
 import { StatusLine } from "./StatusLine";
 import { Strip } from "./Strip";
-
-function iconForView(id: ViewId) {
-  switch (id) {
-    case VIEW.playground:
-      return <Sparkles size={15} />;
-    case VIEW.arena:
-      return <Swords size={15} />;
-    case VIEW.chat:
-      return <MessageSquare size={15} />;
-    case VIEW.eval:
-      return <BarChart3 size={15} />;
-    case VIEW.lab:
-      return <FlaskConical size={15} />;
-    case VIEW.settings:
-      return <SlidersHorizontal size={15} />;
-  }
-}
 
 export function StudioShell({
   sources,
@@ -80,6 +54,8 @@ export function StudioShell({
   const webTab = useStore(ui, activeWebTabOf);
   useWorkbenchViews();
   const customWebViews = listCustomWebViews();
+  const builtinWebViews = listWebViews().filter((v) => !customWebViews.includes(v));
+  const menuOpen = useStore(ui, (u) => u.menu !== null);
   const auth = useStore(authState);
   const modelState = useStore(models);
 
@@ -130,9 +106,31 @@ export function StudioShell({
   const labView = describe.views.find((v) => v.id === VIEW.lab);
   const settingsView = describe.views.find((v) => v.id === VIEW.settings);
 
+  // one row of the rail: the icon, the name, and at its end the key it answers to. What the view
+  // reports takes the key's place while it runs, and under the pointer.
+  const railRow = (icon: ReactNode, name: string, key: string, info?: string, busy = false) => (
+    <>
+      <span className="rail-icon" aria-hidden="true">
+        {icon}
+      </span>
+      {!railCollapsed ? (
+        <span className="rail-copy" data-info={info ? "true" : undefined} data-busy={busy ? "true" : undefined}>
+          {key ? <span className="digit">{key}</span> : null}
+          <span className="name">{name}</span>
+          {info ? (
+            <span className="info" data-busy={String(busy)}>
+              {info}
+            </span>
+          ) : null}
+        </span>
+      ) : busy ? (
+        <span className="rail-busy-dot" aria-hidden="true" />
+      ) : null}
+    </>
+  );
+
   const renderViewBtn = (v: (typeof describe.views)[number]) => {
     const selected = !webTab && v.id === view;
-    const busy = shells[v.id].running;
     return (
       <button
         key={v.id}
@@ -141,29 +139,30 @@ export function StudioShell({
         role="tab"
         tabIndex={selected ? 0 : -1}
         aria-selected={selected}
+        aria-label={railCollapsed ? v.name : undefined}
         data-tip={tip.view(v.id)}
-        title={railCollapsed ? `${v.name} (${v.key})` : undefined}
         onClick={() => setView(v.id)}
       >
-        <span className="rail-icon" aria-hidden="true">
-          {iconForView(v.id)}
-        </span>
-        {!railCollapsed ? (
-          <span className="rail-copy">
-            <span className="rail-row">
-              <span className="digit">{v.key}</span>
-              <span className="name">{v.name}</span>
-            </span>
-            <span className="info" data-busy={String(busy)}>
-              {shells[v.id].info}
-            </span>
-          </span>
-        ) : busy ? (
-          <span className="rail-busy-dot" aria-hidden="true" />
-        ) : null}
+        {railRow(iconForView(v.id), v.name, v.key, shells[v.id].info, shells[v.id].running)}
       </button>
     );
   };
+
+  const renderWebBtn = (entry: WorkbenchViewEntry) => (
+    <button
+      key={entry.id}
+      type="button"
+      className={`rail-item ${webTab === entry.id ? "active" : ""}`}
+      aria-pressed={webTab === entry.id}
+      aria-label={railCollapsed ? entry.title : undefined}
+      data-tip={tip.text(entry.tipTitle, entry.tipBody)}
+      onClick={() => (entry.id === "explore" ? openExplore() : openWebTab(entry.id as WebTab))}
+    >
+      {railRow(iconForWebView(entry.id), entry.id === "explore" ? entry.title : entry.shortName, entry.key)}
+    </button>
+  );
+
+  const groupLabel = (name: string) => (railCollapsed ? <div className="rail-group-rule" aria-hidden="true" /> : <div className="rail-group-label">{name}</div>);
 
   return (
     <div className={`app-studio ${railCollapsed ? "rail-collapsed" : ""}`}>
@@ -175,7 +174,6 @@ export function StudioShell({
             type="button"
             className="rail-collapse-btn"
             aria-label={railCollapsed ? "Expand navigation rail" : "Collapse navigation rail"}
-            title={railCollapsed ? "Expand rail" : "Collapse rail"}
             onClick={onToggleRail}
           >
             {railCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
@@ -183,146 +181,18 @@ export function StudioShell({
         </div>
 
         <nav className="studio-nav" role="tablist" aria-label="Views">
-          {!railCollapsed ? <div className="rail-group-label">Core</div> : null}
+          {groupLabel("Core")}
           {coreViews.map(renderViewBtn)}
-
-          {!railCollapsed ? <div className="rail-group-label">Research</div> : null}
+          {groupLabel("Research")}
           {labView ? renderViewBtn(labView) : null}
-          <button
-            type="button"
-            className={`rail-item ${webTab === "explore" ? "active" : ""}`}
-            aria-pressed={webTab === "explore"}
-            data-tip={tip.text("Observatory", "3D explorer of a trace: layers, neurons and steering, with save slots and A/B compare (7).")}
-            title={railCollapsed ? "3D Observatory (7)" : undefined}
-            onClick={openExplore}
-          >
-            <span className="rail-icon" aria-hidden="true">
-              <Box size={15} />
-            </span>
-            {!railCollapsed ? (
-              <span className="rail-copy">
-                <span className="rail-row">
-                  <span className="name">Observatory</span>
-                  <span className="digit">7</span>
-                </span>
-                <span className="info">3D latent &amp; surgery</span>
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            className={`rail-item ${webTab === "artifacts" ? "active" : ""}`}
-            aria-pressed={webTab === "artifacts"}
-            data-tip={tip.text("Artifacts & Lineage", "Unified hub across tachibana://artifact/*, workflows, playbooks, and Observatory save slots.")}
-            title={railCollapsed ? "Artifacts & Lineage" : undefined}
-            onClick={() => openWebTab("artifacts")}
-          >
-            <span className="rail-icon" aria-hidden="true">
-              <Archive size={15} />
-            </span>
-            {!railCollapsed ? (
-              <span className="rail-copy">
-                <span className="rail-row">
-                  <span className="name">Artifacts</span>
-                  <span className="digit">A</span>
-                </span>
-                <span className="info">lineage &amp; diff</span>
-              </span>
-            ) : null}
-          </button>
-
-          {!railCollapsed ? <div className="rail-group-label">Platform</div> : null}
-          <button
-            type="button"
-            className={`rail-item ${webTab === "cluster" ? "active" : ""}`}
-            aria-pressed={webTab === "cluster"}
-            data-tip={tip.text("Cluster", "Cluster nodes, call routing and parallel broadcast (8).")}
-            title={railCollapsed ? "Cluster (8)" : undefined}
-            onClick={() => openWebTab("cluster")}
-          >
-            <span className="rail-icon" aria-hidden="true">
-              <Network size={15} />
-            </span>
-            {!railCollapsed ? (
-              <span className="rail-copy">
-                <span className="rail-row">
-                  <span className="name">Cluster</span>
-                  <span className="digit">8</span>
-                </span>
-                <span className="info">{auth.targetNode || "local"}</span>
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            className={`rail-item ${webTab === "harness" ? "active" : ""}`}
-            aria-pressed={webTab === "harness"}
-            data-tip={tip.text("Agent Harness", "Autonomous research playbooks with approval gates and MCP setup (9).")}
-            title={railCollapsed ? "Agent Harness (9)" : undefined}
-            onClick={() => openWebTab("harness")}
-          >
-            <span className="rail-icon" aria-hidden="true">
-              <Bot size={15} />
-            </span>
-            {!railCollapsed ? (
-              <span className="rail-copy">
-                <span className="rail-row">
-                  <span className="name">Harness</span>
-                  <span className="digit">9</span>
-                </span>
-                <span className="info">agents &amp; gates</span>
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            className={`rail-item ${webTab === "security" ? "active" : ""}`}
-            aria-pressed={webTab === "security"}
-            data-tip={tip.text("Security & Access", "Users, scoped API keys, budgets and audit log (0).")}
-            title={railCollapsed ? "Security (0)" : undefined}
-            onClick={() => openWebTab("security")}
-          >
-            <span className="rail-icon" aria-hidden="true">
-              <Shield size={15} />
-            </span>
-            {!railCollapsed ? (
-              <span className="rail-copy">
-                <span className="rail-row">
-                  <span className="name">Security</span>
-                  <span className="digit">0</span>
-                </span>
-                <span className="info">{auth.principal?.role ?? "local"}</span>
-              </span>
-            ) : null}
-          </button>
+          {builtinWebViews.filter((v) => v.group === "research").map(renderWebBtn)}
+          {groupLabel("Platform")}
+          {builtinWebViews.filter((v) => v.group === "platform").map(renderWebBtn)}
           {settingsView ? renderViewBtn(settingsView) : null}
           {customWebViews.length > 0 ? (
             <>
-              {!railCollapsed ? <div className="rail-group-label">Extensions</div> : null}
-              {customWebViews.map((cv) => (
-                <button
-                  key={cv.id}
-                  type="button"
-                  className={`rail-item ${webTab === cv.id ? "active" : ""}`}
-                  aria-pressed={webTab === cv.id}
-                  data-tip={tip.text(cv.tipTitle, cv.tipBody)}
-                  title={railCollapsed ? cv.title : undefined}
-                  onClick={() => openWebTab(cv.id as never)}
-                >
-                  <span className="rail-icon" aria-hidden="true">
-                    <Sparkles size={15} />
-                  </span>
-                  {!railCollapsed ? (
-                    <span className="rail-copy">
-                      <span className="rail-row">
-                        <span className="name">{cv.shortName}</span>
-                        {cv.key ? <span className="digit">{cv.key}</span> : null}
-                      </span>
-                      <span className="info">{cv.defaultInfo}</span>
-                    </span>
-                  ) : null}
-                </button>
-              ))}
+              {groupLabel("Extensions")}
+              {customWebViews.map(renderWebBtn)}
             </>
           ) : null}
         </nav>
@@ -332,7 +202,7 @@ export function StudioShell({
             type="button"
             className="rail-memory"
             data-tip={tip.action(ACTION.tools_memory_guard)}
-            title={`Memory guard (${memory.policy}): ${memory.figures}`}
+            aria-label={`Memory guard (${memory.policy}): ${memory.figures}`}
             onClick={() => guard && void perform(guard, 1)}
           >
             <span className="rail-mem-row">
@@ -381,7 +251,7 @@ export function StudioShell({
               </button>
             ) : null}
             <ClusterPill />
-            {sources.shell.readout ? <span className="readout studio-readout">{sources.shell.readout}</span> : null}
+            {!webTab && sources.shell.readout ? <span className="readout studio-readout">{sources.shell.readout}</span> : null}
           </div>
 
           <div className="studio-bar-right">
@@ -401,7 +271,7 @@ export function StudioShell({
                 type="button"
                 className="layout-switch-btn active"
                 aria-pressed={true}
-                title="Modern Studio workbench layout"
+                title="Studio layout"
                 onClick={() => setMode("studio")}
               >
                 <LayoutDashboard size={12} aria-hidden="true" />
@@ -411,7 +281,7 @@ export function StudioShell({
                 type="button"
                 className="layout-switch-btn"
                 aria-pressed={false}
-                title="Switch to Classic TUI-mirror layout"
+                title="Classic layout: the terminal's"
                 onClick={() => setMode("classic")}
               >
                 <Terminal size={12} aria-hidden="true" />
@@ -423,7 +293,7 @@ export function StudioShell({
 
             <ThemeDropdown />
 
-            <StudioTip label="Copy shareable deep-link URL">
+            <StudioTip label="Copy link to this view">
               <button
                 type="button"
                 className="studio-icon-btn"
@@ -442,13 +312,16 @@ export function StudioShell({
               </button>
             </StudioTip>
 
-            <StudioTip label="Open classic menus (F1)">
+            <StudioTip label="Menus (F1)">
               <button
                 type="button"
                 className="studio-icon-btn"
                 aria-label="Menus"
+                aria-haspopup="true"
+                aria-expanded={menuOpen}
+                data-menu="fold"
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => openMenuList()}
+                onClick={() => (menuOpen ? closeFloats() : openMenuList())}
               >
                 <MenuIcon size={14} />
               </button>

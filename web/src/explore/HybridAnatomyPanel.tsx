@@ -6,7 +6,6 @@
 import { useMemo, useState } from "react";
 import { Ruled } from "../controls/Ruled";
 import { TextButton } from "../controls/TextButton";
-import { Title } from "../controls/Title";
 import { buildDemoHybrid40L } from "./scenes/hybrid";
 import type { HybridArchitectureMap, HybridLayerAnatomy, HybridMixerKind } from "./scenes/hybrid";
 
@@ -139,15 +138,10 @@ export function HybridAnatomyPanel({
 
   return (
     <aside className="col x3d-inspector" aria-label="Hybrid architecture anatomy inspector">
-      <Title
-        name="Hybrid Anatomy"
-        meta={`${map.layers.length}L · ${map.period_pattern || "none"}`}
-      />
-
       <div className="scroll x3d-dock-scroll">
         {/* 1. Architecture Summary Badges */}
         <section className="x3d-group" aria-label="Architecture summary">
-          <Ruled name="Architecture Summary" meta={map.model_name} />
+          <Ruled name={map.model_name} meta={map.period_pattern || undefined} />
           <div className="x3d-pad">
             {showDemoBadge || loading ? (
               <div className="x3d-row x3d-row-wrap">
@@ -193,8 +187,7 @@ export function HybridAnatomyPanel({
         {/* 2. Multi-Stream Hyper-Connection Filter (`All | C0..C3`) */}
         <section className="x3d-group" aria-label="Hyper-Connection stream filter">
           <Ruled
-            name="HC Stream Filter"
-            meta={curStream === null ? `All (C0–C${streamCount - 1})` : `C${curStream} isolated`}
+            name="HC streams"
           />
           <div className="x3d-pad">
             <div className="x3d-row x3d-row-wrap" role="group" aria-label="Stream filter controls">
@@ -221,7 +214,7 @@ export function HybridAnatomyPanel({
 
         {/* 3. Interactive Layer-Band Ribbon */}
         <section className="x3d-group" aria-label="Layer band ribbon">
-          <Ruled name="Layer Bands" meta={`${map.layers.length} layers`} />
+          <Ruled name="Layers" meta={String(map.layers.length)} />
           <div className="x3d-pad">
             <div className="x3d-ribbon" role="listbox" aria-label="Hybrid layer bands">
               {map.layers.map((layer) => {
@@ -257,15 +250,13 @@ export function HybridAnatomyPanel({
         {/* 4. Selected Layer Details & Valid Hybrid Probe Sites */}
         {curLayer ? (
           <section className="x3d-group" aria-label="Selected layer anatomy">
-            <Ruled name={`Layer L${curLayer.layer}`} meta={mixerTag(curLayer.mixer)} />
+            <Ruled name={`Layer ${curLayer.layer}`} />
             <div className="x3d-pad">
               <div className="mono x3d-sel-head" data-testid="selected-layer-heading">
                 {`L${curLayer.layer} · ${mixerSummary(curLayer.mixer)}`}
               </div>
 
               <div className="x3d-kv mono">
-                <span className="muted">Mixer</span>
-                <span>{mixerSummary(curLayer.mixer)}</span>
                 <span className="muted">PLE</span>
                 <span>{curLayer.has_ple ? "active" : "none"}</span>
                 <span className="muted">HC streams</span>
@@ -287,7 +278,7 @@ export function HybridAnatomyPanel({
               </div>
 
               <div className="x3d-moe-rack">
-                <span className="muted mono">Valid hybrid probe sites ({sites.length})</span>
+                <span className="muted mono">Probe sites</span>
                 <div className="x3d-row x3d-row-wrap" role="list" aria-label="Valid hybrid sites">
                   {sites.map((site) => (
                     <button

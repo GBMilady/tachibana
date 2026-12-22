@@ -64,6 +64,7 @@ export function TimelineBar() {
       <div className="x3d-transport">
         <TextButton
           className="small"
+          label="Previous token"
           disabled={totalSteps <= 1}
           onPress={() => patchExplore({ step: Math.max(0, clampedStep - 1), playing: false })}
         >
@@ -79,11 +80,17 @@ export function TimelineBar() {
         </TextButton>
         <TextButton
           className="small"
+          label="Next token"
           disabled={totalSteps <= 1}
           onPress={() => patchExplore({ step: Math.min(totalSteps - 1, clampedStep + 1), playing: false })}
         >
           ▸
         </TextButton>
+        {totalSteps > 0 ? (
+          <span className="mono muted x3d-step-count">
+            {clampedStep + 1}/{totalSteps}
+          </span>
+        ) : null}
         <TextButton className="small" pressed={s.loop} onPress={() => patchExplore({ loop: !s.loop })}>
           Loop
         </TextButton>
@@ -102,38 +109,40 @@ export function TimelineBar() {
         >
           Token
         </TextButton>
-        <span className="x3d-sep" />
-        <div className="x3d-speeds">
-          {SPEEDS.map((sp) => (
-            <TextButton key={sp.v} className="small mono" pressed={s.speed === sp.v} onPress={() => patchExplore({ speed: sp.v })}>
-              {sp.label}
-            </TextButton>
-          ))}
+        <div className="x3d-traverse">
+          <select
+            className="x3d-select small mono x3d-speed"
+            aria-label="Replay speed"
+            value={s.speed}
+            onChange={(e) => patchExplore({ speed: Number(e.target.value) })}
+          >
+            {SPEEDS.map((sp) => (
+              <option key={sp.v} value={sp.v}>
+                {sp.label}
+              </option>
+            ))}
+          </select>
+          <label className="x3d-depth-scrub">
+            <span className="muted">Depth</span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.005}
+              disabled={!depths.length}
+              value={s.traverseT}
+              onChange={(e) => patchExplore({ traverseT: Number(e.target.value), playing: false })}
+            />
+            <span className="mono x3d-depth-val">
+              {glideLabel}
+            </span>
+          </label>
         </div>
-        <span className="x3d-sep" />
-        <label className="x3d-depth-scrub">
-          <span className="muted">Stream Z</span>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.005}
-            disabled={!depths.length}
-            value={s.traverseT}
-            onChange={(e) => patchExplore({ traverseT: Number(e.target.value), playing: false })}
-          />
-          <span className="mono x3d-depth-val">
-            {glideLabel} ({Math.round(s.traverseT * 100)}%)
-          </span>
-        </label>
-        <span className="spacer" />
-        <span className="mono muted x3d-step-count">
-          {totalSteps > 0 ? `step ${clampedStep + 1}/${totalSteps}` : "idle"}
-        </span>
       </div>
 
-      {/* Interactive Token Ribbon */}
-      <ScrollCue trackClassName="x3d-ribbon" surface="surface" role="listbox" ariaLabel="Token timeline">
+      {/* Interactive Token Ribbon (follows the step as it replays) */}
+      {totalSteps > 0 ? (
+      <ScrollCue trackClassName="x3d-ribbon" surface="surface" role="listbox" ariaLabel="Token timeline" follow={clampedStep}>
         {steps.length > 0 ? (
           steps.map((st, idx) => {
             const active = idx === clampedStep;
@@ -159,7 +168,7 @@ export function TimelineBar() {
               </button>
             );
           })
-        ) : s.liveFrames.length > 0 ? (
+        ) : (
           s.liveFrames.map((fr, idx) => (
             <button
               key={idx}
@@ -172,10 +181,9 @@ export function TimelineBar() {
               {fr.piece.replace(/\n/g, "↵") || "·"}
             </button>
           ))
-        ) : (
-          <span className="faint x3d-ribbon-empty">Run a trace to scrub tokens or glide front-to-back.</span>
         )}
       </ScrollCue>
+      ) : null}
     </div>
   );
 }

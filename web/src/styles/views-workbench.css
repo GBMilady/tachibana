@@ -45,7 +45,7 @@
   right: 8px;
   bottom: 4px;
   z-index: 3;
-  font-size: 10px;
+  font-size: var(--t-key);
   color: var(--faint);
   background: color-mix(in srgb, var(--surface) 90%, transparent);
   border: 1px solid var(--hairline-subtle);
@@ -69,7 +69,7 @@
   border-right: 1px solid var(--hairline-subtle);
   padding: 7px 6px 7px 4px;
   text-align: right;
-  font-size: 11px;
+  font-size: var(--t-key);
   line-height: 19px;
   color: var(--faint);
   user-select: none;
@@ -86,29 +86,16 @@
   min-height: calc(var(--code-rows, 3) * 19px + 14px);
 }
 
-.codeed-pre,
 .codeed-input {
   margin: 0;
   padding: 7px 10px;
-  font-size: 12px;
+  font-size: var(--t-small);
   line-height: 19px;
   tab-size: 2;
   white-space: pre;
   overflow-wrap: normal;
   word-break: normal;
   letter-spacing: 0;
-}
-
-.codeed-pre {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-  color: var(--text);
-}
-
-.codeed-line {
-  min-height: 19px;
 }
 
 .codeed-input {
@@ -139,7 +126,7 @@
 .codeed-fallback-pre {
   margin: 0;
   padding: 7px 10px;
-  font-size: 12px;
+  font-size: var(--t-small);
   line-height: 19px;
   tab-size: 2;
   white-space: pre;
@@ -152,7 +139,7 @@
   color: var(--text);
   border-top: 1px solid var(--hairline);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--t-key);
 }
 
 .codeed.codeed-cm .cm-panel-lint ul {
@@ -203,7 +190,7 @@
   gap: 1px;
   background: var(--hairline);
   border-bottom: 1px solid var(--hairline);
-  font-size: 10.5px;
+  font-size: var(--t-key);
   line-height: 16px;
 }
 
@@ -226,7 +213,7 @@
 
 .codediff-loading {
   padding: 14px 10px;
-  font-size: 11px;
+  font-size: var(--t-key);
   color: var(--muted);
   background: var(--surface);
 }
@@ -333,18 +320,9 @@
   border-top: 1px solid var(--hairline-subtle);
   border-bottom: 1px solid var(--hairline-subtle);
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: var(--t-key);
   padding: 2px 8px;
 }
-
-.tok-plain { color: var(--text); }
-.tok-kw { color: var(--accent); font-weight: 600; }
-.tok-fn { color: var(--fp32); }
-.tok-str { color: var(--good); }
-.tok-num { color: var(--warn); }
-.tok-comment { color: var(--faint); font-style: italic; }
-.tok-op { color: var(--muted); }
-.tok-key { color: var(--n64); }
 
 /* ---- Pure-SVG MetricChart ---- */
 
@@ -363,7 +341,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font-size: var(--t-key);
   line-height: 16px;
 }
 
@@ -383,7 +361,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--t-key);
   color: var(--muted);
 }
 
@@ -454,7 +432,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  font-size: 11px;
+  font-size: var(--t-key);
   line-height: 15px;
   padding-top: 4px;
   border-top: 1px solid var(--hairline-subtle);

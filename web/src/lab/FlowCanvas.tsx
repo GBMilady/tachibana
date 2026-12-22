@@ -3,7 +3,7 @@
 // dataflow wires, MiniMap, Controls, snap-to-grid, box-select, keyboard deletion, and
 // 18-theme CSS-variable styling (`var(--*)` / `color-mix(...)`, zero raw colors).
 
-import { memo, useCallback, useEffect, useMemo } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -162,6 +162,9 @@ const TachibanaNodeCard = memo(function TachibanaNodeCard({ data, selected }: No
 
 const NODE_TYPES = { tachibana: TachibanaNodeCard };
 
+// (a bare number is pixels to React Flow, and a fraction of one is none)
+const FIT_PADDING = "7%";
+
 function FlowCanvasInner({
   graph,
   nodeLayouts,
@@ -240,13 +243,34 @@ function FlowCanvasInner({
     });
   }, [graph.edges, nodeLayouts, nodeResults, running, selectedEdgeId]);
 
-  // Fit view on demand (Fit button, Dagre Auto-Layout, or loading a workflow)
+  // The graph keeps to its pane as the pane changes size, until the user moves the view.
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const moved = useRef(false);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof window.ResizeObserver !== "function") return;
+    let raf = 0;
+    const ro = new window.ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (!moved.current) void rf.fitView({ padding: FIT_PADDING });
+      });
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(raf);
+    };
+  }, [rf]);
+
+  // Fit view on demand (Dagre auto-layout, or loading a workflow)
   useEffect(() => {
     if (fitNonce <= 0) return;
+    moved.current = false;
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
-        void rf.fitView({ padding: 0.16, duration: 180 });
+        void rf.fitView({ padding: FIT_PADDING, duration: 180 });
       });
     });
     return () => {
@@ -279,7 +303,7 @@ function FlowCanvasInner({
   );
 
   return (
-    <div className="comp-rf-wrap" data-canvas="reactflow">
+    <div className="comp-rf-wrap" data-canvas="reactflow" ref={wrapRef}>
       <ReactFlow
         nodes={rfNodes}
         edges={rfEdges}
@@ -287,6 +311,10 @@ function FlowCanvasInner({
         onNodesChange={handleNodesChange}
         onNodeDragStop={handleNodeDragStop}
         onConnect={handleConnect}
+        onMoveStart={(ev) => {
+          // (a move the page makes itself carries no event)
+          if (ev) moved.current = true;
+        }}
         onNodeClick={(_ev, node) => {
           onSelectNode(node.id);
           onSelectEdge(null);
@@ -308,7 +336,7 @@ function FlowCanvasInner({
         snapToGrid={snapToGrid}
         snapGrid={[16, 16]}
         fitView
-        fitViewOptions={{ padding: 0.16 }}
+        fitViewOptions={{ padding: FIT_PADDING }}
         minZoom={0.35}
         maxZoom={2.0}
         deleteKeyCode={["Backspace", "Delete"]}
@@ -317,7 +345,20 @@ function FlowCanvasInner({
         proOptions={{ hideAttribution: true }}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1.25} className="rf-bg-dots" />
-        <Controls className="rf-controls" showInteractive={false} />
+        <Controls
+          className="rf-controls"
+          showInteractive={false}
+          fitViewOptions={{ padding: FIT_PADDING }}
+          onZoomIn={() => {
+            moved.current = true;
+          }}
+          onZoomOut={() => {
+            moved.current = true;
+          }}
+          onFitView={() => {
+            moved.current = false;
+          }}
+        />
         <MiniMap
           className="rf-minimap"
           pannable

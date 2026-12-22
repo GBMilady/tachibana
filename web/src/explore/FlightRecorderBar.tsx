@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { isControl } from "../actions/focus";
+import { ScrollCue } from "../components/ui/ScrollCue";
 import { TextButton } from "../controls/TextButton";
 
 export const FLIGHT_RECORDER_SCHEMA = "tachibana/flight-recorder/v1" as const;
@@ -721,8 +722,14 @@ export function FlightRecorderBar({
 
   return (
     <section className="fr-bar" aria-label="Flight recorder replay timeline">
-      {/* Row 1: DAW Transport, Speed Pills, Jump-to-Event Buttons, Playhead Readout */}
-      <div className="fr-transport">
+      {/* Row 1: Single-line DAW Transport, Speed Pills, Jump-to-Event Buttons, Playhead Readout */}
+      <ScrollCue
+        className="fr-transport-shell"
+        trackClassName="fr-transport"
+        surface="raised"
+        role="toolbar"
+        ariaLabel="Flight recorder transport"
+      >
         <div className="fr-group" role="group" aria-label="Playback transport">
           <TextButton
             className="small mono"
@@ -840,16 +847,13 @@ export function FlightRecorderBar({
           <span className="muted">
             frame {clampedIndex + 1}/{frames.length}
           </span>
-          <span className="muted">
-            {elapsedS.toFixed(2)}s / {durationS.toFixed(2)}s
-          </span>
           {(activeSession.warnings ?? 0) > 0 && (
             <span className="fr-warn-pill" title="Corrupt JSONL lines skipped safely">
               {activeSession.warnings} skipped
             </span>
           )}
         </div>
-      </div>
+      </ScrollCue>
 
       {/* Row 2: CSP-Safe Interactive Range Scrubber */}
       <div className="fr-scrubber-row">
@@ -864,8 +868,8 @@ export function FlightRecorderBar({
           value={clampedIndex}
           onChange={(e) => seekTo(Number(e.target.value), true)}
         />
-        <span className="fr-scrubber-tok mono">
-          {currentFrame ? formatToken(currentFrame.token) : "—"}
+        <span className="fr-scrubber-time mono muted">
+          {elapsedS.toFixed(2)}s / {durationS.toFixed(2)}s
         </span>
       </div>
 
@@ -972,7 +976,7 @@ export function FlightRecorderBar({
                   y={LANE_TOOLS.top + 4}
                   width={blockW}
                   height={LANE_TOOLS.height - 8}
-                  rx={2}
+                  rx={0}
                   onClick={(e) => {
                     e.stopPropagation();
                     seekTo(item.frameIdx, true);
@@ -995,7 +999,7 @@ export function FlightRecorderBar({
                   y={LANE_LENS.top + 3}
                   width={8}
                   height={LANE_LENS.height - 6}
-                  rx={1.5}
+                  rx={0}
                   onClick={(e) => {
                     e.stopPropagation();
                     seekTo(idx, true);

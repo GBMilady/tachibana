@@ -9,9 +9,10 @@ import { errorText } from "../bus/errors";
 import { listen } from "../bus/events";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { ResizableSplit } from "../components/ui/ResizableSplit";
+import { ScrollCue } from "../components/ui/ScrollCue";
 import { OP } from "../gen/ids";
 import { setLabSubmodeRunner } from "../store/lab";
-import { models } from "../store/models";
+import { activeModelId, models } from "../store/models";
 import { status, useStore } from "../store/store";
 import { tables } from "../store/tables";
 import { TOPIC, topicId } from "../types/events";
@@ -74,6 +75,30 @@ export function Compositor({
   const [showLiveLogs, setShowLiveLogs] = useState(false);
   const [runState, setRunState] = useState<WorkflowRunResult | null>(null);
   const [bundleModal, setBundleModal] = useState<{ mode: "export" | "import"; text: string } | null>(null);
+
+  // Where the canvas has no room for both side panels one is open at a time: the palette, until
+  // something on the canvas is picked, and the inspector while it is.
+  const [side, setSide] = useState<{ rest: "left" | "none" | null; inspect: boolean }>({ rest: null, inspect: false });
+  const inspect = useCallback((on: boolean) => setSide((s) => (s.inspect === on ? s : { ...s, inspect: on })), []);
+  const pickNode = useCallback(
+    (id: string | null) => {
+      setSelectedNodeId(id);
+      if (id !== null) inspect(true);
+    },
+    [inspect],
+  );
+  const pickEdge = useCallback(
+    (id: string | null) => {
+      setSelectedEdgeId(id);
+      if (id !== null) inspect(true);
+    },
+    [inspect],
+  );
+
+  const nonePicked = selectedNodeId === null && selectedEdgeId === null;
+  useEffect(() => {
+    if (nonePicked) inspect(false);
+  }, [nonePicked, inspect]);
 
   const activeRunIdRef = useRef<string | null>(null);
   const logSeqRef = useRef(0);
@@ -441,8 +466,11 @@ export function Compositor({
       y: Math.round((64 + ((n - 1) % 4) * 72) / 16) * 16,
     };
     const initArgs: Record<string, unknown> = { ...(desc.default_arguments ?? {}) };
-    if (desc.inputs.some((p) => p.name === "model" && p.required) && !initArgs.model && modelState.current) {
-      initArgs.model = modelState.current;
+    const defaultModel = activeModelId(modelState);
+    if (desc.inputs.some((p) => p.name === "model" && p.required) && !initArgs.model && defaultModel) {
+      initArgs.model = defaultModel;
+    } else if (desc.kind === "input" && "model" in initArgs && !initArgs.model && defaultModel) {
+      initArgs.model = defaultModel;
     }
     const node: GraphNode = {
       id,
@@ -557,13 +585,18 @@ export function Compositor({
       maxLeft={420}
       minRight={260}
       maxRight={520}
+      minCenter={560}
+      solo={{
+        open: side.inspect ? "right" : side.rest,
+        onOpen: (open) => setSide((s) => (open === "right" ? { ...s, inspect: true } : { rest: s.inspect && open === "none" ? s.rest : open, inspect: false })),
+      }}
       leftLabel="Node palette"
       rightLabel="Node inspector"
       left={<NodePalette catalog={catalog} onAddNode={addDescriptorNode} />}
       center={
         <div className="comp-stage-col">
           {tabBar}
-          <div className="comp-toolbar">
+          <ScrollCue className="comp-toolbar-cue" trackClassName="comp-toolbar">
             <select className="plat-select" value="" onChange={(e) => void loadById(e.target.value)} aria-label="Load workflow template">
               <option value="">Load workflow…</option>
               {library.map((w) => (
@@ -584,56 +617,26 @@ export function Compositor({
                 {cancelling ? "Stopping…" : "■ Stop"}
               </button>
             ) : (
-              <button type="button" className="plat-btn primary" onClick={() => void runGraph()}>
+              <button type="button" className="plat-btn run" onClick={() => void runGraph()}>
                 ▸ Run
               </button>
             )}
             <button type="button" className="plat-btn" onClick={() => void validateNow()}>Validate</button>
-            <div className="comp-layout-grp" role="group" aria-label="Auto-layout direction">
-              <button
-                type="button"
-                className="plat-btn"
-                title="Auto-layout left-to-right (Dagre LR)"
-                onClick={() => {
-                  commitGraph(autoLayoutGraph(graph, "LR", nodeLayouts));
-                  setFitNonce((n) => n + 1);
-                }}
-              >
-                → Layout
-              </button>
-              <button
-                type="button"
-                className="plat-btn"
-                title="Auto-layout top-to-bottom (Dagre TB)"
-                onClick={() => {
-                  commitGraph(autoLayoutGraph(graph, "TB", nodeLayouts));
-                  setFitNonce((n) => n + 1);
-                }}
-              >
-                ↓ Layout
-              </button>
-            </div>
-            <button type="button" className="plat-btn" onClick={() => setFitNonce((n) => n + 1)}>Fit</button>
-            <button
-              type="button"
-              className={`plat-btn${snapToGrid ? " active" : ""}`}
-              aria-pressed={snapToGrid}
-              title="Toggle 16px snap-to-grid"
-              onClick={() => setSnapToGrid((s) => !s)}
-            >
-              Snap
-            </button>
-            <div className="comp-zoom-grp">
-              <button type="button" className="plat-btn" disabled={past.length === 0} title="Undo (Cmd+Z)" onClick={undo}>↶</button>
-              <button type="button" className="plat-btn" disabled={future.length === 0} title="Redo (Cmd+Shift+Z)" onClick={redo}>↷</button>
-            </div>
             <button type="button" className="plat-btn" onClick={() => void saveWorkflow()}>Save</button>
             <button type="button" className="plat-btn" onClick={() => void exportToScript()}>→ Notebook</button>
             <button type="button" className="plat-btn" onClick={() => onScheduleWorkflow(graph)}>Schedule</button>
-            <button type="button" className="plat-btn" onClick={() => setBundleModal({ mode: "export", text: JSON.stringify(graph, null, 2) })}>
+            <button
+              type="button"
+              className="plat-btn"
+              onClick={() => {
+                // (the inspector is where it is shown)
+                setBundleModal({ mode: "export", text: JSON.stringify(graph, null, 2) });
+                inspect(true);
+              }}
+            >
               JSON
             </button>
-          </div>
+          </ScrollCue>
 
           {(running || liveLogs.length > 0) && (
             <div className="comp-live-bar" role="status" aria-live="polite">
@@ -667,6 +670,47 @@ export function Compositor({
           )}
 
           <div className="comp-canvas comp-canvas-rf">
+            <div className="comp-toolbar comp-canvas-tools">
+              <div className="comp-layout-grp" role="group" aria-label="Auto-layout direction">
+                <button
+                  type="button"
+                  className="plat-btn"
+                  aria-label="Lay out left to right"
+                  title="Lay out left to right"
+                  onClick={() => {
+                    commitGraph(autoLayoutGraph(graph, "LR", nodeLayouts));
+                    setFitNonce((n) => n + 1);
+                  }}
+                >
+                  Layout →
+                </button>
+                <button
+                  type="button"
+                  className="plat-btn"
+                  aria-label="Lay out top to bottom"
+                  title="Lay out top to bottom"
+                  onClick={() => {
+                    commitGraph(autoLayoutGraph(graph, "TB", nodeLayouts));
+                    setFitNonce((n) => n + 1);
+                  }}
+                >
+                  ↓
+                </button>
+              </div>
+              <button
+                type="button"
+                className={`plat-btn${snapToGrid ? " active" : ""}`}
+                aria-pressed={snapToGrid}
+                title="Toggle 16px snap-to-grid"
+                onClick={() => setSnapToGrid((s) => !s)}
+              >
+                Snap
+              </button>
+              <div className="comp-zoom-grp">
+                <button type="button" className="plat-btn" disabled={past.length === 0} aria-label="Undo" title="Undo (Cmd+Z)" onClick={undo}>↶</button>
+                <button type="button" className="plat-btn" disabled={future.length === 0} aria-label="Redo" title="Redo (Cmd+Shift+Z)" onClick={redo}>↷</button>
+              </div>
+            </div>
             <ErrorBoundary label="DAG Compositor Canvas" resetKey={graph.id}>
               <Suspense fallback={<div className="plat-sub comp-rf-loading">Loading React Flow DAG canvas…</div>}>
                 <LazyFlowCanvas
@@ -679,8 +723,8 @@ export function Compositor({
                   selectedNodeId={selectedNodeId}
                   selectedEdgeId={selectedEdgeId}
                   fitNonce={fitNonce}
-                  onSelectNode={setSelectedNodeId}
-                  onSelectEdge={setSelectedEdgeId}
+                  onSelectNode={pickNode}
+                  onSelectEdge={pickEdge}
                   onMoveNodes={handleMoveNodes}
                   onWire={handleWire}
                   onDeleteNodes={deleteNodes}

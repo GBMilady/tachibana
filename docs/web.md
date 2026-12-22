@@ -163,7 +163,8 @@ input and output, the stop).
 Keys come from the action table the terminal uses, so a key does in the page what it does
 in the terminal. A browser keeps some chords for itself; where the terminal's key is one of
 those, the action table names the page's key, and the key reference (`?` twice) lists what
-applies. `Tab` moves between controls as in any page.
+applies. `Alt-A` opens the web-only **Artifacts** view from any screen in both Studio and
+Classic layouts (outside text inputs). `Tab` moves between controls as in any page.
 
 ## The self-test
 
@@ -269,9 +270,10 @@ and recorded Flight Recorder DAW replay, honest `basis_state`-driven Telemetry S
 `trace_flow`.
 
 In addition to the six TUI-parity views (`1`–`6`), the web UI includes:
-- **Lab 4-Mode Studio** (`5 Lab`, [workflows.md](workflows.md)): Form, Visual DAG
-  Compositor (click-and-drag wires with Dagre LR/TB auto-layout), Jupyter-style
-  TachibanaScript Notebook (with bi-directional DAG compilation), and Schedules & Timers.
+- **Lab 4-Mode Studio** (`5 Lab`, [workflows.md](workflows.md)): `Form`, `Compositor`
+  (click-and-drag visual DAG wires with Dagre LR/TB auto-layout), `Notebook`
+  (Jupyter-style TachibanaScript with bi-directional DAG compilation), and `Schedules`
+  (cron & interval timers).
 - **Cluster Mesh** (`8 Cluster`, `#/cluster`, [cluster.md](cluster.md)): multi-node
   topology, peer registration, UI target-node routing, and parallel cluster broadcasts.
 - **Agent Harness** (`9 Harness`, `#/harness`, [agent-harness.md](agent-harness.md)):
@@ -280,6 +282,8 @@ In addition to the six TUI-parity views (`1`–`6`), the web UI includes:
 - **Security & RBAC** (`0 Security`, `#/security`, [security.md](security.md)): Login Gate
   when served by `tachibana serve`, user management, scoped `tch_...` API keys, and the
   live audit log.
+- **Artifacts Hub** (`Alt-A`, `#/artifacts`): unified experiment lineage browser with
+  structured A/B diffing and one-click `Fork in DAG` replay.
 
 At runtime the bundled frontend uses React 19 (`react`, `react-dom`), Three.js (`three`),
 Apache ECharts 6 (`echarts`), KaTeX and rich Markdown (`katex`, `react-markdown`,

@@ -7,40 +7,48 @@
   justify-content: center;
   height: 100%;
   width: 100%;
-  background: radial-gradient(circle at 50% 20%, color-mix(in srgb, var(--accent) 12%, var(--surface)), var(--surface) 70%);
+  /* the canvas grid of the Lab, fading out from the one thing to do here */
+  background-color: var(--surface);
+  background-image:
+    radial-gradient(circle at 50% 46%, transparent 0, var(--surface) 62%),
+    linear-gradient(to right, var(--hairline-subtle) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--hairline-subtle) 1px, transparent 1px);
+  background-size: 100% 100%, 32px 32px, 32px 32px;
+  background-position: center;
   padding: var(--s4);
 }
 
 .login-card {
   width: 100%;
-  max-width: 420px;
+  max-width: 360px;
   background: var(--surface-1);
   border: 1px solid var(--hairline-strong);
+  border-top: 2px solid var(--accent);
   border-radius: 0;
-  padding: 24px;
+  padding: 22px 24px 20px;
   box-shadow: var(--float-shadow);
   display: flex;
   flex-direction: column;
   gap: var(--s4);
 }
 
-.login-brand {
-  font-family: var(--mono);
-  font-size: var(--t-key);
-  letter-spacing: 0.14em;
-  color: var(--accent);
+.login-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s3);
 }
 
 .login-title {
-  font-size: 1.15rem;
-  font-weight: 600;
-  margin-top: 4px;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--accent);
 }
 
 .login-sub {
   font-size: var(--t-small);
   color: var(--muted);
-  margin-top: 2px;
 }
 
 .login-tabs {
@@ -226,16 +234,68 @@
 .plat-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--s3);
-  border-bottom: 1px solid var(--hairline);
-  padding-bottom: var(--s2);
   flex-wrap: wrap;
   flex-shrink: 0;
 }
 
+.plat-head > .plat-actions {
+  margin-left: auto;
+}
+
+/* figures side by side, parted by a hairline: a label over its number, no boxes */
+.plat-figures {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: var(--s2) 0;
+}
+
+.plat-figures > div {
+  padding: 0 var(--s6);
+  border-left: 1px solid var(--hairline);
+}
+
+.plat-figures > div:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.plat-figures dt {
+  font-size: var(--t-key);
+  line-height: 16px;
+  color: var(--muted);
+}
+
+.plat-figures dd {
+  font-family: var(--mono);
+  font-size: 1.0625rem;
+  font-weight: 500;
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* a card's facts: names in one column, values in the next */
+.plat-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0 var(--s4);
+  font-size: var(--t-small);
+  line-height: 22px;
+}
+
+.plat-facts dt {
+  color: var(--muted);
+}
+
+.plat-facts dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .plat-title {
-  font-size: 1rem;
+  font-size: var(--t-read);
+  line-height: 20px;
   font-weight: 600;
   color: var(--text);
 }
@@ -275,6 +335,22 @@
   border-color: var(--hairline-strong);
 }
 
+/* a second way to what the bar's Run does: the accent as ink, not as fill */
+.plat-btn.run,
+.comp-toolbar .plat-btn.run {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* chosen, not offered: the soft accent and its rule, never the filled button */
+.plat-btn.active {
+  background: var(--accent-soft);
+  color: var(--text);
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
 .plat-btn.primary {
   height: var(--ctl-h);
   padding: 0 12px;
@@ -289,6 +365,13 @@
 .plat-btn.primary:hover {
   background: color-mix(in srgb, var(--accent) 88%, var(--text));
   border-color: var(--accent);
+}
+
+.plat-btn.primary:disabled {
+  background: var(--surface-1);
+  border-color: var(--hairline-subtle);
+  color: var(--muted);
+  opacity: 0.6;
 }
 
 .plat-btn.good {
@@ -311,34 +394,6 @@
 .plat-btn.danger:hover {
   background: color-mix(in srgb, var(--error) 18%, var(--surface-1));
   border-color: var(--error);
-}
-
-.plat-kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: var(--s3);
-  flex-shrink: 0;
-}
-
-.plat-kpi {
-  background: var(--surface-1);
-  border: 1px solid var(--hairline-subtle);
-  border-radius: 0;
-  padding: var(--s3);
-}
-
-.plat-kpi-label {
-  font-size: var(--t-key);
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-}
-
-.plat-kpi-val {
-  font-family: var(--mono);
-  font-size: 1.15rem;
-  font-weight: 600;
-  margin-top: 2px;
 }
 
 .plat-grid {
@@ -382,6 +437,7 @@
 .plat-card-head {
   display: flex;
   align-items: center;
+  min-height: 24px;
   justify-content: space-between;
   gap: var(--s2);
 }
@@ -483,6 +539,11 @@
   word-break: break-word;
 }
 
+/* a config to be copied stands in full */
+.plat-pre.whole {
+  max-height: none;
+}
+
 .plat-table {
   width: 100%;
   font-size: var(--t-small);
@@ -493,22 +554,35 @@
   text-align: left;
   color: var(--muted);
   font-size: var(--t-key);
+  font-weight: 500;
+  line-height: 18px;
   border-bottom: 1px solid var(--hairline);
-  padding: 5px 6px;
+  padding: 5px 8px;
+}
+
+.plat-table tbody tr:hover {
+  background: var(--hover);
 }
 
 .plat-table td {
   border-bottom: 1px solid var(--hairline-subtle);
-  padding: 6px 6px;
+  padding: 5px 8px;
   font-family: var(--mono);
   font-size: var(--t-key);
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
   vertical-align: middle;
+}
+
+.plat-card-head .plat-btn {
+  height: var(--ctl-h-xs);
+  padding: 0 9px;
 }
 
 .plat-table .plat-btn {
   height: var(--ctl-h-xs);
   padding: 0 8px;
-  font-size: 11px;
+  font-size: var(--t-key);
 }
 
 .plat-secret-banner {

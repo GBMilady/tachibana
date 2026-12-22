@@ -98,11 +98,12 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 
 /* ------------------------------------------------------------------ the frame of the app */
 
-.app {
-  height: 100%;
-  display: grid;
-  grid-template-rows: var(--bar-h) auto minmax(0, 1fr) var(--bar-h) minmax(26px, auto);
-}
+/* a column, not rows by number: a web-only console has no strip, and the status line still
+   stands on the window's foot */
+.app { height: 100%; display: flex; flex-direction: column; }
+.app > .body { flex: 1 1 0; }
+.app > .menubar { flex: 0 0 var(--bar-h); }
+.app > .tabs { flex: none; }
 
 /* menu bar: lamp, wordmark, the menus, then the one filled control, then its live readout */
 .menubar {
@@ -120,7 +121,6 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 .lamp[data-on="true"] { background: var(--busy); animation: lamp 1s steps(2, jump-none) infinite; }
 @keyframes lamp { 50% { opacity: 0.35; } }
 .wordmark { font-weight: 700; letter-spacing: -0.01em; color: var(--accent); margin-right: var(--s3); }
-.wordmark-sub { color: var(--text); margin-right: var(--s3); }
 .menus { display: flex; align-items: stretch; height: 100%; }
 .menu-name {
   padding: 0 10px; height: 100%; display: flex; align-items: center; color: var(--text);
@@ -141,7 +141,6 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 .primary:disabled { background: var(--surface-1); color: var(--faint); cursor: default; box-shadow: inset 0 0 0 1px var(--hairline-subtle); }
 .primary .glyph { font-family: var(--mono); font-size: var(--t-small); }
 .readout { margin-left: var(--s3); color: var(--muted); font-size: var(--t-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 0; min-width: 0; }
-.readout b { color: var(--text); font-weight: 400; font-family: var(--mono); }
 
 /* tabs: horizontally scrollable tab rail on the left, pinned auth & memory tail on the right,
    so 10 tabs never collide or squash at narrow/split-screen window widths. */
@@ -169,12 +168,12 @@ kbd { font-size: var(--t-key); color: var(--faint); }
   position: relative;
   flex: 0 0 auto;
   padding: 5px var(--s3) 6px var(--s3);
-  min-width: 92px;
+  min-width: 84px;
   color: var(--muted);
-  display: grid; grid-template-columns: auto 1fr; column-gap: 6px;
+  display: grid; grid-template-columns: auto 1fr; align-content: start; column-gap: 6px;
   line-height: 18px;
 }
-.tab .digit { font-family: var(--mono); font-size: var(--t-small); color: var(--faint); }
+.tab .digit { font-family: var(--mono); font-size: var(--t-small); color: var(--muted); }
 .tab .name { white-space: nowrap; }
 .tab .info {
   grid-column: 2; font-size: var(--t-small); line-height: 16px; color: var(--faint); white-space: nowrap;
@@ -224,26 +223,26 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 }
 .strip::-webkit-scrollbar { display: none; }
 .strip > * { flex: none; }
-.strip .note { margin-left: auto; color: var(--muted); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; padding-left: var(--s4); flex: 0 1 auto; }
-.strip .note .mono { color: var(--text); }
+.strip .note { margin-left: auto; align-self: center; color: var(--muted); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; padding-left: var(--s4); flex: 0 1 auto; }
 
 /* status: the message at the left, the keys of the focused pane at the right */
 .status {
   display: flex; align-items: center; gap: var(--s4);
-  padding: 2px var(--s3);
-  min-height: 26px;
+  padding: 0 var(--s3);
+  flex: none; height: 26px;
   background: var(--surface-1);
   border-top: 1px solid var(--hairline-subtle);
   font-size: var(--t-small);
   min-width: 0; white-space: nowrap;
 }
-.status .message { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; color: var(--text); }
+.status .message { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: none; max-width: 72%; color: var(--text); }
 .status .message[data-kind="warn"] { color: var(--warn); font-weight: 600; }
 .status .message[data-kind="error"] { color: var(--error); font-weight: 600; }
-/* the message is read first: whole-word hint items wrap cleanly when medium width is tight */
-.hints { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px var(--s4); flex: 0 1 auto; margin-left: auto; min-width: 0; }
-.hint { flex: none; }
-.hint { color: var(--muted); }
+/* the message is read first and the line stays one line: a hint that has no room wraps out of
+   sight whole, the least needed first (`low` stands after the first two and the last two) */
+.hints { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 var(--s4); flex: 1 1 0; min-width: 0; height: 26px; line-height: 26px; overflow: hidden; }
+.hint { flex: none; color: var(--muted); }
+.hint.low { order: 1; }
 .hint kbd { color: var(--text); margin-right: 5px; font-size: var(--t-key); }
 .hint:hover { color: var(--text); }
 
@@ -313,7 +312,6 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 .ctl:hover .v, .ctl:focus-within .v { margin: 0 -2px; }
 
 /* chip: a value with its name, a slot, a badge. Never filled. */
-.chip { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
 .badge { font-size: var(--t-small); font-weight: 600; letter-spacing: 0.02em; white-space: nowrap; }
 
 /* text field: quiet tonal fill with subtle hairline edge, accented on focus */
@@ -339,10 +337,20 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 .pane:focus .item[aria-selected="true"]::before, .pane:focus-within .item[aria-selected="true"]::before { content: "\25B8"; }
 .item .line2 { grid-column: 2 / -1; color: var(--muted); font-size: var(--t-key); font-family: var(--mono); line-height: 18px; padding-bottom: 4px; display: flex; gap: var(--s2); white-space: nowrap; overflow: hidden; }
 .item .line2 > * { flex: none; }
-.item .line2 b { font-weight: 400; color: var(--text); }
 .item[aria-disabled="true"] { color: var(--faint); }
 .group-name { padding-left: var(--gutter); color: var(--muted); height: var(--row); display: flex; align-items: center; }
 .item.indent { grid-template-columns: calc(var(--gutter) + 10px) minmax(0, 1fr) auto; }
+
+/* The cursor fill stands between the surface and the text, and in some themes on top of the
+   quiet greys: on it they are made from the text. */
+.pane:focus .item[aria-selected="true"], .pane:focus-within .item[aria-selected="true"],
+.dialog .list .item[aria-selected="true"],
+.pane:focus .table tr[aria-selected="true"], .pane:focus-within .table tr[aria-selected="true"],
+.pane:focus .ruled.fold[aria-selected="true"], .pane:focus-within .ruled.fold[aria-selected="true"],
+.menu-entry[data-active="true"], .choice[data-active="true"] {
+  --muted: color-mix(in srgb, var(--text) 80%, var(--sel));
+  --faint: color-mix(in srgb, var(--text) 62%, var(--sel));
+}
 
 /* definition rows: label and value, used by Detail, State, the inspector, summaries */
 .rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--s4); padding: 0 var(--s3) var(--s2) var(--gutter); }
@@ -460,7 +468,6 @@ kbd { font-size: var(--t-key); color: var(--faint); }
   :root { --pick: 400px; }
 }
 @media (max-width: 1439px) {
-  .strip .when-wide { display: none; }
 }
 /* Fold Classic's 7 top menus into `Menu ▾` early enough that Run, Cmd+K, and Studio never clip */
 @media (max-width: 1020px) {
@@ -475,11 +482,7 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 @media (max-width: 899px) {
   :root { --pick: 256px; }
   .ctl .long { display: none; }
-  .wordmark-sub { display: none; }
-  .hints .hint.low { display: none; }
   .rows { column-gap: var(--s3); padding-left: var(--s3); }
-  .side-popup { position: absolute; top: 0; bottom: 0; left: 0; width: min(320px, 86%); z-index: 5; background: var(--surface); border-right: 1px solid var(--float-edge); box-shadow: var(--float-shadow); }
-  .side-popup:not([data-open="true"]) { display: none; }
 }
 @media (max-width: 740px) {
   .readout { display: none; }
@@ -490,7 +493,6 @@ kbd { font-size: var(--t-key); color: var(--faint); }
   .body { grid-template-columns: minmax(0, 1fr); }
   .btn.when-fold { display: inline-flex; }
   .body > .col.pick { display: none; }
-  .body > .col.pick[data-open="true"] { display: flex; position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: min(320px, 86%); background: var(--surface); border-right: 1px solid var(--float-edge); box-shadow: var(--float-shadow); }
   .menubar { padding: 0 var(--s2); gap: var(--s1); }
   .lamp { margin: 0 var(--s1); }
   .wordmark { margin-right: var(--s1); letter-spacing: 0.04em; font-size: var(--t-small); }
@@ -502,11 +504,11 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 }
 /* short windows give the tab info line back to the view, as the terminal does below 30 rows */
 @media (max-height: 560px) {
-  .tab .info, .memory .info { display: none; }
+  .tab .info, .memory .label, .memory .policy { display: none; }
 }
 
 /* density: compact removes the tab info line everywhere; roomy opens the rows */
-[data-density="compact"] .tab .info, [data-density="compact"] .memory .info { display: none; }
+[data-density="compact"] .tab .info, [data-density="compact"] .memory .label, [data-density="compact"] .memory .policy { display: none; }
 [data-density="roomy"] { --row: 28px; --bar-h: 36px; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -585,8 +587,6 @@ kbd { font-size: var(--t-key); color: var(--faint); }
 @media (max-width: 899px) {
   .btn.only-narrow { display: inline-flex; }
   .title.only-narrow { display: flex; }
-  .side-popup + .col { border-left: 0; }
-  .side-popup.at-right { left: auto; right: 0; border-right: 0; border-left: 1px solid var(--float-edge); }
 }
 @media (max-width: 699px) {
   .btn.only-tiny { display: inline-flex; }

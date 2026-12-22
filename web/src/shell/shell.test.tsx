@@ -1,7 +1,8 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setView } from "../actions/effects";
+import { openDialog, setView } from "../actions/effects";
+import { bindingOf, isBrowsers, isClaimed, isTyped } from "../actions/keys";
 import { call, quit } from "../bus/client";
 import type * as Client from "../bus/client";
 import type * as Events from "../bus/events";
@@ -13,9 +14,10 @@ import { useLayoutStore } from "../store/layout";
 import { resources } from "../store/resources";
 import { settings } from "../store/settings";
 import { status, ui } from "../store/store";
-import { menuEntries, stripControls, tables } from "../store/tables";
+import { menuEntries, stripControls, tables, viewDef } from "../store/tables";
 import { App } from "./App";
 import { openMenu } from "./menus";
+import { listWebViews } from "./viewRegistry";
 
 vi.mock("../bus/client", async (original) => ({ ...(await original<typeof Client>()), call: vi.fn(), quit: vi.fn(async () => undefined) }));
 vi.mock("../bus/events", async (original) => ({ ...(await original<typeof Events>()), startStream: vi.fn(() => ({ close: () => undefined })) }));
@@ -144,6 +146,51 @@ describe("the shell", () => {
     // server has none to give (a run to its end is views/run-views.test.tsx)
     await user.keyboard("1{Enter}");
     expect(await screen.findByText("× failed: the plan names no side to run")).toBeTruthy();
+  });
+
+  it("opens each workspace of the page by the key it shows, a key nothing else in any view has", async () => {
+    const user = await open();
+    const webViews = listWebViews();
+    const keys = webViews.map((v) => v.key);
+    expect(webViews.find((v) => v.id === "artifacts")?.key).toBe("Alt-A");
+    expect(keys.every(Boolean)).toBe(true);
+    expect(new Set([...keys, ...d.views.map((v) => v.key)]).size).toBe(keys.length + d.views.length);
+    for (const key of keys) {
+      expect(isClaimed(key)).toBe(false);
+      for (const on of ["mac", "other"] as const) {
+        expect(isBrowsers(key, on)).toBe(false);
+        for (const v of d.views) expect(bindingOf(d, v.id, key, on), `${key} in ${v.id} on ${on}`).toBeNull();
+      }
+    }
+    // the op browser of the Lab and the groups of Settings take every bare letter as a filter
+    expect(isTyped("Alt-A")).toBe(false);
+
+    for (const from of [VIEW.playground, VIEW.arena, VIEW.lab, VIEW.settings]) {
+      act(() => setView(from));
+      await screen.findByRole("tab", { selected: true, name: new RegExp(viewDef(d, from).name) });
+      await user.keyboard("{Alt>}a{/Alt}");
+      expect(ui.get().webTab, `from ${from}`).toBe("artifacts");
+    }
+    expect(screen.getByRole("button", { name: /Artifacts/, pressed: true }).textContent).toContain("Alt-A");
+    expect(location.hash).toBe("#/artifacts");
+    // from one workspace to another, and back to a view of the table
+    await user.keyboard("8");
+    expect(ui.get().webTab).toBe("cluster");
+    await user.keyboard("{Alt>}a{/Alt}");
+    expect(ui.get().webTab).toBe("artifacts");
+    await user.keyboard("1");
+    expect(ui.get().webTab).toBeNull();
+
+    // in a text box the chord is the box's: it types a letter on a Mac
+    (await screen.findByRole("textbox", { name: "Prompt" })).focus();
+    await user.keyboard("{Alt>}a{/Alt}");
+    expect(ui.get().webTab).toBeNull();
+    await user.keyboard("{Escape}");
+
+    // the key reference lists them after the table's
+    act(() => openDialog({ builtin: "keys" }));
+    const rows = Array.from(screen.getByRole("dialog", { name: "All keys" }).querySelectorAll("dt.mono")).map((t) => `${t.textContent} ${t.nextElementSibling?.textContent}`);
+    expect(rows.slice(-webViews.length)).toEqual(webViews.map((v) => `${v.key} ${v.title}`));
   });
 
   it("steps a control of the strip by its setting and stops at the limit", async () => {

@@ -17,6 +17,20 @@ export interface ScrollCueProps {
   dataPane?: string;
   onKeyDown?: (e: ReactKeyboardEvent<HTMLDivElement>) => void;
   stepPx?: number;
+  /** What is current in the track (a tab's id, a step). When it changes, the item marked
+      selected or pressed is brought clear of the edges. */
+  follow?: string | number;
+}
+
+/** Scrolls the track so that its selected or pressed item is clear of the chevrons and fades. */
+function keepClear(el: HTMLElement) {
+  const at = el.querySelector<HTMLElement>('[aria-selected="true"], [aria-pressed="true"]');
+  if (!at) return;
+  const box = el.getBoundingClientRect();
+  const item = at.getBoundingClientRect();
+  const edge = 32;
+  if (item.left < box.left + edge) el.scrollLeft -= box.left + edge - item.left;
+  else if (item.right > box.right - edge) el.scrollLeft += item.right - (box.right - edge);
 }
 
 export function ScrollCue({
@@ -29,8 +43,11 @@ export function ScrollCue({
   dataPane,
   onKeyDown,
   stepPx = 180,
+  follow,
 }: ScrollCueProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const sizeRef = useRef("");
+  const follows = follow !== undefined;
   const [edges, setEdges] = useState({ left: false, right: false, overflow: false });
 
   const measure = useCallback(() => {
@@ -55,7 +72,12 @@ export function ScrollCue({
     el.addEventListener("scroll", onScroll, { passive: true });
     let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => measure());
+      ro = new ResizeObserver(() => {
+        measure();
+        const size = `${el.clientWidth}/${el.scrollWidth}`;
+        if (follows && sizeRef.current !== "" && sizeRef.current !== size) keepClear(el);
+        sizeRef.current = size;
+      });
       ro.observe(el);
       Array.from(el.children).forEach((child) => ro?.observe(child));
     }
@@ -65,7 +87,13 @@ export function ScrollCue({
       ro?.disconnect();
       if (raf && typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(raf);
     };
-  }, [measure, children]);
+  }, [measure, children, follows]);
+
+  // (the track also narrows after the fact, as a readout beside it arrives: what is current is
+  // brought back then, but not on a plain re-render, which would undo the user's own scroll)
+  useEffect(() => {
+    if (follow !== undefined && trackRef.current) keepClear(trackRef.current);
+  }, [follow, edges.overflow]);
 
   const nudge = (dir: -1 | 1) => {
     const el = trackRef.current;

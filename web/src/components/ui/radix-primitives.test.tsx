@@ -286,6 +286,53 @@ describe("ResizableSplit (react-resizable-panels desktop + narrow mobile drawer 
     expect(screen.getByText("DRAWER_RIGHT")).toBeTruthy();
   });
 
+  it("opens one panel at a time where both leave the center less than it asks for, and both where they fit", async () => {
+    const user = userEvent.setup();
+    function Stage() {
+      const [open, setOpen] = useState<"left" | "right" | "none" | null>(null);
+      return (
+        <ResizableSplit
+          dockId="solo-dock"
+          left={<div>SOLO_LEFT</div>}
+          center={<button onClick={() => setOpen("right")}>pick</button>}
+          right={<div>SOLO_RIGHT</div>}
+          minLeft={210}
+          minRight={260}
+          minCenter={520}
+          leftLabel="Palette"
+          rightLabel="Inspector"
+          solo={{ open, onOpen: setOpen }}
+        />
+      );
+    }
+
+    // 210 + 260 + 520 = 990: one pixel short
+    installMockResizeObserver(989);
+    const first = render(<Stage />);
+    expect(screen.getByText("SOLO_LEFT")).toBeTruthy();
+    expect(screen.queryByText("SOLO_RIGHT")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "pick" }));
+    expect(screen.queryByText("SOLO_LEFT")).toBeNull();
+    expect(screen.getByText("SOLO_RIGHT")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Show Palette" }));
+    expect(screen.getByText("SOLO_LEFT")).toBeTruthy();
+    expect(screen.queryByText("SOLO_RIGHT")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Hide Palette" }));
+    expect(screen.queryByText("SOLO_LEFT")).toBeNull();
+    // what a crowded window did is not what the user did with the panels in a wide one
+    expect(useLayoutStore.getState().docks["solo-dock"]).toBeUndefined();
+    first.unmount();
+
+    installMockResizeObserver(990);
+    const { container } = render(<Stage />);
+    expect(screen.getByText("SOLO_LEFT")).toBeTruthy();
+    expect(screen.getByText("SOLO_RIGHT")).toBeTruthy();
+    // the panels give way to the center, down to their own least width
+    const split = container.querySelector<HTMLElement>(".rsplit")!;
+    expect(split.style.getPropertyValue("--split-left")).toBe("210px");
+    expect(split.style.getPropertyValue("--split-right")).toBe("260px");
+  });
+
   it("falls back cleanly when ResizeObserver is unavailable and supports keyboard sash resize", () => {
     Object.defineProperty(window, "ResizeObserver", {
       configurable: true,

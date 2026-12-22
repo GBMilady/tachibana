@@ -140,9 +140,9 @@ export function ActivityCenter() {
           ) : null}
 
           <div className="activity-section">
-            <div className="rx-menu-label">Running Jobs ({liveJobs.length})</div>
+            <div className="rx-menu-label">Jobs</div>
             {liveJobs.length === 0 ? (
-              <div className="activity-empty">No active background jobs.</div>
+              <div className="activity-empty">None running</div>
             ) : (
               liveJobs.map((j) => (
                 <div key={j.job_id} className="activity-job-row">
@@ -168,7 +168,7 @@ export function ActivityCenter() {
 
           <div className="activity-section">
             <div className="activity-head">
-              <span className="rx-menu-label">Recent Notices ({history.length})</span>
+              <span className="rx-menu-label">Notices</span>
               {history.length > 0 ? (
                 <button
                   type="button"
@@ -181,7 +181,7 @@ export function ActivityCenter() {
               ) : null}
             </div>
             {history.length === 0 ? (
-              <div className="activity-empty">No recent notices.</div>
+              <div className="activity-empty">None</div>
             ) : (
               <div className="activity-log">
                 {history.slice(0, 8).map((n) => (

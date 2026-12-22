@@ -36,11 +36,26 @@
   padding-bottom: var(--s4);
 }
 
-.x3d-run-btn {
-  margin-left: 0;
+/* (no pane marker to leave room for here: titles stand over their rows) */
+.x3d-dock .title::before,
+.x3d-dock .ruled::before {
+  display: none;
+}
+
+.x3d-dock .title,
+.x3d-dock .ruled {
+  padding-left: var(--gutter);
+}
+
+.x3d-dock .x3d-run-btn {
   height: var(--ctl-h-xs);
   padding: 0 10px 0 8px;
-  border-radius: 0;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.x3d-run-btn .glyph {
+  font-family: var(--mono);
   font-size: var(--t-small);
 }
 
@@ -380,10 +395,6 @@
   font-size: var(--t-small);
 }
 
-.x3d-sweep-head {
-  font-size: var(--t-key);
-}
-
 .x3d-sweep-row {
   display: grid;
   grid-template-columns: 48px 72px minmax(0, 1fr);
@@ -394,9 +405,11 @@
 /* ---------------------------------------------------------- 3D WebGL stage & HUD overlays */
 
 .x3d-stage {
+  /* (the overlays answer to the stage's own size, whatever the docks leave it) */
+  container: stage / size;
   position: relative;
   flex: 1 1 0;
-  min-height: 220px;
+  min-height: 180px;
   overflow: hidden;
   background: var(--surface);
 }
@@ -430,27 +443,62 @@
   right: 92px;
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s2);
+  align-items: flex-start;
+  gap: 6px var(--s2);
   pointer-events: none;
 }
 
+/* one line each: what does not fit scrolls under a chevron, and never stacks over the scene */
 .x3d-modes,
 .x3d-cam-bar,
 .x3d-subhud {
   pointer-events: auto;
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 0;
   max-width: 100%;
   padding: 0;
-  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--hairline);
   border-radius: 0;
+}
+
+.x3d-modes.scroll-cue-wrap,
+.x3d-cam-bar.scroll-cue-wrap {
+  flex: 0 1 auto;
+}
+
+.x3d-hud-track {
+  align-items: center;
+}
+
+.x3d-hud-track > * {
+  flex: none;
+}
+
+.x3d-hud-meta {
+  position: absolute;
+  left: var(--s2);
+  right: 96px;
+  bottom: var(--s2);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  pointer-events: none;
+}
+
+/* a low stage keeps the scene and the scenes' names; the rest is a key away */
+@container stage (max-height: 300px) {
+  .x3d-cam-bar,
+  .x3d-hud-meta {
+    display: none;
+  }
+  .x3d-gizmo {
+    transform: scale(0.8);
+    transform-origin: bottom right;
+  }
 }
 
 .x3d-modes .btn,
@@ -498,22 +546,13 @@
   padding: 0 var(--s2);
 }
 
-.x3d-hud-meta {
-  position: absolute;
-  left: var(--s2);
-  right: 96px;
-  bottom: var(--s2);
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s1);
-  pointer-events: none;
-}
-
 .x3d-pill {
-  padding: 2px var(--s2);
+  white-space: nowrap;
+  padding: 0 var(--s2);
   font-size: var(--t-key);
+  line-height: 20px;
   font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   border: 1px solid var(--hairline);
@@ -594,11 +633,14 @@
 .x3d-deck-tabs {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 0;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .x3d-deck-tab {
+  flex: none;
+  white-space: nowrap;
   height: 24px;
   padding: 0 var(--s2);
   border: 0;
@@ -635,6 +677,10 @@
   margin-left: auto;
 }
 
+.x3d-archive-input {
+  width: 168px;
+}
+
 .x3d-deck-actions .btn {
   border: 0;
   border-radius: 0;
@@ -668,7 +714,7 @@
 
 .x3d-telemetry-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr));
   gap: var(--s2);
   padding: var(--s2);
   align-items: start;
@@ -724,19 +770,38 @@
   margin: 0 var(--s1);
 }
 
-.x3d-speeds {
-  display: inline-flex;
-  gap: 0;
+.x3d-transport .x3d-speed {
+  background: transparent;
+  border-color: transparent;
+}
+
+.x3d-transport .x3d-speed:hover {
+  background: var(--surface-2);
+}
+
+.x3d-traverse {
+  display: flex;
+  align-items: center;
+  flex: 1 1 250px;
+  gap: var(--s2);
+  min-width: 0;
 }
 
 .x3d-depth-scrub {
-  display: inline-flex;
+  min-width: 0;
+  display: flex;
   align-items: center;
+  flex: 1 1 180px;
   gap: var(--s2);
 }
 
+.x3d-depth-scrub input[type="range"] {
+  flex: 1 1 60px;
+}
+
 .x3d-depth-val {
-  min-width: 92px;
+  min-width: 10ch;
+  text-align: right;
   font-size: var(--t-key);
   font-variant-numeric: tabular-nums;
   color: var(--accent);
@@ -796,11 +861,6 @@
   border-color: transparent;
   box-shadow: inset 0 -2px 0 var(--accent);
   font-weight: 700;
-}
-
-.x3d-ribbon-empty {
-  font-size: var(--t-small);
-  padding: 0 var(--s1);
 }
 
 /* ---------------------------------------------------------- right telemetry inspector */
@@ -869,7 +929,7 @@
 
 .x3d-lens-row {
   display: grid;
-  grid-template-columns: 62px minmax(0, 1fr);
+  grid-template-columns: 72px minmax(0, 1fr);
   align-items: center;
   gap: var(--s2);
   padding: 2px var(--s1);
@@ -977,7 +1037,7 @@
   width: 76px;
   height: 76px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   border: 1px solid var(--hairline-strong);
@@ -1107,10 +1167,16 @@
   display: flex;
   align-items: center;
   gap: 0;
-  padding: 2px var(--s2) 2px calc(var(--gutter) - var(--s1));
+  height: 29px;
+  padding: 0 var(--s2) 0 calc(var(--gutter) - var(--s2));
   background: var(--surface-1);
   border-bottom: 1px solid var(--hairline);
   flex: none;
+}
+
+.x3d-rtabs .btn.small {
+  height: 28px;
+  padding: 0 var(--s2);
 }
 
 .x3d-rtabs .btn {
@@ -1131,37 +1197,6 @@
   color: var(--accent);
   box-shadow: inset 0 -2px 0 var(--accent);
   font-weight: 600;
-}
-
-.x3d-idle-guide {
-  font-size: var(--t-small);
-  line-height: 18px;
-}
-
-.x3d-key-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: var(--s2);
-  background: var(--surface-1);
-  border: 1px solid var(--hairline-subtle);
-  border-radius: 0;
-  font-size: var(--t-key);
-}
-
-.x3d-key-list > div {
-  display: grid;
-  grid-template-columns: 74px minmax(0, 1fr);
-  gap: var(--s2);
-}
-
-.x3d-key-list dt {
-  color: var(--focus);
-  font-weight: 700;
-}
-
-.x3d-key-list dd {
-  color: var(--muted);
 }
 
 /* -------------------------------------------------------- 12-slot Save / Load Experiment Bank */
@@ -1293,30 +1328,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Web-only 3D Observatory tab accent in the top tab strip */
+/* the web-only consoles stand after the terminal's own views, past one rule */
 .tab.web-only {
+  min-width: 0;
+}
+
+.tab:not(.web-only) + .tab.web-only {
   border-left: 1px solid var(--hairline);
 }
 
-@media (max-width: 1180px) {
-  .x3d-shell {
-    grid-template-columns: 268px minmax(0, 1fr) 264px;
-  }
-  .x3d-telemetry-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 899px) {
-  .x3d-shell {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(320px, 1fr) auto auto;
-    overflow: auto;
-  }
-  .x3d-center {
-    order: -1;
-    border-left: 0;
-    border-right: 0;
-    border-bottom: 1px solid var(--hairline);
-  }
-}

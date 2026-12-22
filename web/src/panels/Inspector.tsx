@@ -2,9 +2,8 @@
 // stand here as labelled rows (the same rows of the action table, drawn as rows), and under
 // them what the last run was, the key to the log-prob colours, and the flag of the output.
 
-import type { ReactNode } from "react";
 import { HeatLegend } from "../controls/Tokens";
-import { Row, Rows, WideRow } from "../controls/Rows";
+import { Row, Rows } from "../controls/Rows";
 import { Ruled } from "../controls/Ruled";
 import { TextButton } from "../controls/TextButton";
 import { tip } from "../controls/tip";
@@ -63,14 +62,9 @@ export function primeText(prime: { prompt_tokens: number; ms?: number } | null):
   return prime.ms === undefined ? `${prime.prompt_tokens} tokens` : `${prime.prompt_tokens} tokens in ${Math.round(prime.ms)} ms`;
 }
 
-export interface PlaygroundInspectorProps {
-  run: RunMirror;
-  /** The two flag buttons and what was flagged. */
-  flags: ReactNode;
-}
-
-/** The playground's third column. */
-export function PlaygroundInspector({ run, flags }: PlaygroundInspectorProps) {
+/** The playground's third column. The output's title names the model and the variant, and
+    holds its flags; here stands what only a figure says, once there is a run. */
+export function PlaygroundInspector({ run }: { run: RunMirror }) {
   const sources = useSources();
   const side = run.sides[0];
   const tp = targetProfileOf(useStore(models, (ms) => ms.list.find((x) => x.id === side?.modelId) ?? currentModel(ms)));
@@ -79,20 +73,13 @@ export function PlaygroundInspector({ run, flags }: PlaygroundInspectorProps) {
   return (
     <div className="col inspect scroll">
       <RunSettings view={VIEW.playground} />
-      <section className="pane" aria-label="This run">
-        <Ruled name="This run" sub />
-        <Rows>
-          {!side ? (
-            <WideRow className="muted">Nothing has run yet.</WideRow>
-          ) : (
-            <>
-              <Row label="Model">{side.name}</Row>
-              <Row label="Variant" className={side.variant?.quant === "fp32" ? "fp32" : "n64"}>
-                {side.variant?.label ?? ""}
-              </Row>
+      {side ? (
+        <section className="pane" aria-label="This run">
+          <Ruled name="This run" sub />
+          <Rows>
               <Row label="Prompt">{primeText(side.prime) || "-"}</Row>
               <Row label="Generated">{isLive(run) && run.maxTokens !== null ? `${side.generated} of ${run.maxTokens} tokens` : `${side.generated} tokens`}</Row>
-              <Row label={`Speed (${tp.hostLabel})`}>{side.macTps === null ? "-" : `${figure(side.macTps, 0)} tok/s ${tp.hostLabel}`}</Row>
+              <Row label={`Speed (${tp.hostLabel})`}>{side.macTps === null ? "-" : `${figure(side.macTps, 0)} tok/s`}</Row>
               <Row label={`Speed (${tp.targetLabel})`} className="n64">
                 {side.n64Tps === null ? "-" : `${figure(side.n64Tps, 1)} tok/s`}
               </Row>
@@ -100,20 +87,22 @@ export function PlaygroundInspector({ run, flags }: PlaygroundInspectorProps) {
               <Row label="Seed" mono>
                 {run.seed === null ? "-" : String(run.seed)}
               </Row>
-            </>
-          )}
-        </Rows>
-      </section>
+              {side.prime && side.prime.dropped > 0 ? (
+                <Row label="Dropped" className="warn">
+                  {side.prime.dropped} tokens: the prompt was longer than the context
+                </Row>
+              ) : null}
+          </Rows>
+        </section>
+      ) : null}
+      {heatOn ? (
       <section className="pane" aria-label="Log-prob colours" data-tip={tip.action(ACTION.sampling_heat)}>
-        <Ruled name="Log-prob colours" sub tail={heatOn ? "on" : "off"} />
+        <Ruled name="Log-prob colours" sub />
         <div className="pad">
           <HeatLegend heat={steps} long />
         </div>
       </section>
-      <section className="pane" aria-label="Flag this output">
-        <Ruled name="Flag this output" sub />
-        <div className="pad flag-row">{flags}</div>
-      </section>
+      ) : null}
     </div>
   );
 }

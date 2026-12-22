@@ -10,6 +10,7 @@ import { LineChart } from "../components/ui/MetricChart";
 import { Ruled } from "../controls/Ruled";
 import { TextButton } from "../controls/TextButton";
 import { Title } from "../controls/Title";
+import { tip } from "../controls/tip";
 import { modelNativeQuant, models, modelSupportsFp32 } from "../store/models";
 import { presets } from "../store/runs";
 import { status, useStore } from "../store/store";
@@ -120,12 +121,12 @@ export function SurgeryDock() {
   return (
     <aside className="col x3d-dock" aria-label="Observatory controls and surgery rack">
       <Title
-        name="Observatory"
-        meta={s.running ? "live" : `${s.interventions.filter((i) => i.enabled).length + s.doses.filter((d) => d.enabled).length} edits${s.editsDirty && s.report ? " · unapplied" : ""}`}
+        name="Trace"
+        meta={s.editsDirty && s.report ? <span className="warn">edits not applied</span> : undefined}
         actions={
           <button
             type="button"
-            className="primary x3d-run-btn"
+            className="btn x3d-run-btn"
             onClick={() => (s.running ? stopFlow() : void runFlow())}
           >
             <span className="glyph">{s.running ? "■" : "▸"}</span>
@@ -137,7 +138,6 @@ export function SurgeryDock() {
       <div className="scroll x3d-dock-scroll">
         {/* 1. Model, Precision & Prompt */}
         <section className="x3d-group">
-          <Ruled name="Target & Prompt" />
           <div className="x3d-pad">
             <div className="x3d-row">
               <label className="x3d-lbl muted" htmlFor="x3d-model">model</label>
@@ -162,13 +162,12 @@ export function SurgeryDock() {
               </select>
             </div>
 
-            <div className="x3d-row x3d-row-wrap">
+            <div className="x3d-row x3d-row-wrap" data-tip={fp32Allowed ? undefined : tip.text("N64-QAT only", precisionNote ?? "This checkpoint has no FP32 weights. Pair it with an FP32 model in Compare A/B for quant diffs.")}>
               <span className="x3d-lbl muted">quant</span>
               <TextButton
                 className="small"
                 pressed={s.quant === "fp32"}
                 disabled={!fp32Allowed}
-                tip={fp32Allowed ? "Run in native full-precision FP32" : (precisionNote ?? "Quantized QAT checkpoint — native inference runs in N64-QAT only.")}
                 onPress={() => patchExplore({ quant: "fp32" })}
               >
                 FP32
@@ -183,11 +182,6 @@ export function SurgeryDock() {
                 Auto-run
               </TextButton>
             </div>
-            {!fp32Allowed ? (
-              <p className="faint x3d-hint">
-                QAT-only checkpoint ({precisionScheme}): runs natively in N64-QAT. Pair with an FP32 model in Slots/Compare A/B for quant diffs.
-              </p>
-            ) : null}
 
             <div className="x3d-row x3d-nums">
               <label className="x3d-num-field">
@@ -235,8 +229,7 @@ export function SurgeryDock() {
             />
             {presetList.length > 0 ? (
               <div className="x3d-preset-row">
-                <span className="muted">presets</span>
-                {presetList.slice(0, 4).map((pr, i) => (
+                                {presetList.slice(0, 4).map((pr, i) => (
                   <TextButton key={i} className="small" onPress={() => patchExplore({ prompt: pr.text })}>
                     {pr.id.slice(0, 14)}
                   </TextButton>
@@ -249,8 +242,8 @@ export function SurgeryDock() {
         {/* 2. Neuron Surgery Rack (Ablate / Boost / Clamp + MoE Router Overrides) */}
         <section className="x3d-group">
           <Ruled
-            name="Neuron Surgery"
-            meta={String(s.interventions.length)}
+            name="Neuron surgery"
+            meta={s.interventions.length > 0 ? String(s.interventions.length) : undefined}
             tail={
               <span className="x3d-tail-btns">
                 <TextButton className="small" pressed={showFindForm} onPress={() => setShowFindForm(!showFindForm)}>
@@ -414,7 +407,7 @@ export function SurgeryDock() {
 
             {/* Active Interventions List */}
             {s.interventions.length === 0 ? (
-              <p className="faint x3d-hint">Click a neuron or expert in 3D to stage an edit.</p>
+              <p className="faint x3d-hint">Click a neuron or expert in the scene to stage an edit.</p>
             ) : (
               <ul className="x3d-edit-list">
                 {s.interventions.map((iv) => (
@@ -473,11 +466,11 @@ export function SurgeryDock() {
         {/* 3. Steering Vector Dosing Lab */}
         <section className="x3d-group">
           <Ruled
-            name="Steering & Dosing"
-            meta={String(s.doses.length)}
+            name="Steering"
+            meta={s.doses.length > 0 ? String(s.doses.length) : undefined}
             tail={
               <TextButton className="small" pressed={showFitForm} onPress={() => setShowFitForm(!showFitForm)}>
-                {showFitForm ? "hide fit" : "+ fit vector"}
+                {showFitForm ? "hide fit" : "fit vector"}
               </TextButton>
             }
           />
@@ -571,9 +564,7 @@ export function SurgeryDock() {
                   </li>
                 ))}
               </ul>
-            ) : (
-              <p className="faint x3d-hint">Fit a contrastive vector, or add a PC direction.</p>
-            )}
+            ) : null}
 
             {/* Dose Sweep Telemetry Chart + Table */}
             {s.doseSweep.length > 0 ? (

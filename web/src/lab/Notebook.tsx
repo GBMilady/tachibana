@@ -9,6 +9,7 @@ import { openExplore } from "../actions/effects";
 import { call, cancel } from "../bus/client";
 import { errorText } from "../bus/errors";
 import { CodeEditor } from "../components/ui/CodeEditor";
+import { ScrollCue } from "../components/ui/ScrollCue";
 import { OP } from "../gen/ids";
 import { setLabSubmodeRunner } from "../store/lab";
 import { status, useStore } from "../store/store";
@@ -403,7 +404,7 @@ export function Notebook({
     <div className="nb-shell">
       <div className="nb-main">
         {tabBar}
-        <div className="comp-toolbar">
+        <ScrollCue className="comp-toolbar-cue" trackClassName="comp-toolbar">
           <select className="plat-select" value="" onChange={(e) => void loadNotebook(e.target.value)} aria-label="Load notebook">
             <option value="">Load notebook…</option>
             {library.map((n) => (
@@ -424,7 +425,7 @@ export function Notebook({
               ■ Stop{sliceProgress ? ` (${sliceProgress.done}/${sliceProgress.total})` : ""}
             </button>
           ) : (
-            <button type="button" className="plat-btn primary" onClick={() => void runSlice(doc.cells, true)}>
+            <button type="button" className="plat-btn run" onClick={() => void runSlice(doc.cells, true)}>
               ▸ Run All
             </button>
           )}
@@ -437,7 +438,7 @@ export function Notebook({
           <button type="button" className="plat-btn" onClick={() => onScheduleScript(combinedSource(), doc.name)}>
             Schedule
           </button>
-        </div>
+        </ScrollCue>
 
         <div className="nb-cells">
           {doc.cells.map((cell, idx) => {
@@ -459,7 +460,7 @@ export function Notebook({
                   <div className="plat-actions">
                     {cell.kind === "code" ? (
                       <>
-                        <button type="button" className="plat-btn primary" disabled={runningCell !== null} onClick={() => void runCell(cell)}>
+                        <button type="button" className="plat-btn run" disabled={runningCell !== null} onClick={() => void runCell(cell)}>
                           {busy ? "…" : "▸ Run"}
                         </button>
                         {idx < doc.cells.length - 1 ? (
@@ -577,9 +578,9 @@ export function Notebook({
 
         {sideTab === "scope" && (
           <>
-            <div className="plat-sub mono">kernel {kernelId} · {execCounter} runs</div>
+            <div className="plat-sub mono cut">{kernelId} · {execCounter} runs</div>
             {Object.keys(scopeVars).length === 0 ? (
-              <div className="plat-sub">No variables in scope. Run a code cell (Ctrl/Cmd+Enter).</div>
+              <div className="plat-sub">No variables yet</div>
             ) : (
               Object.entries(scopeVars).map(([k, v]) => (
                 <div key={k} className="plat-card">
@@ -618,7 +619,7 @@ export function Notebook({
                 <div key={d.id} className="plat-card nb-op-card">
                   <div className="plat-card-head">
                     <strong className="mono cut">@{d.id}</strong>
-                    <button type="button" className="plat-btn primary" onClick={() => insertOpSnippet(d)}>Insert</button>
+                    <button type="button" className="plat-btn" onClick={() => insertOpSnippet(d)}>Insert</button>
                   </div>
                   <div className="plat-sub">{d.summary}</div>
                   <div className="comp-field-help mono">

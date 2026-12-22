@@ -403,7 +403,7 @@ export function HeatTokenStream({
           </div>
         ) : (
           <div className="hts-inspector-idle">
-            Hover or click any token in the stream to inspect per-token telemetry (n_gen, V, TURB, CONF, suppression gap, top concept).
+            Point at a token to read its telemetry.
           </div>
         )}
       </footer>

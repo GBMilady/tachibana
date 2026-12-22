@@ -1,12 +1,14 @@
 // All keys: generated from the action table (the rows with `help`), the view in front
 // first, then what holds everywhere, then the other views. A key is shown as a browser on
-// this platform takes it; where that is not the terminal's key, the terminal's follows.
+// this platform takes it; where that is not the terminal's key, the terminal's follows. The
+// page's own workspaces are not in the table: their keys are the view registry's.
 
 import { Fragment } from "react";
 import { platform, shownKeys } from "../actions/keys";
 import { Rows } from "../controls/Rows";
 import { keyReference } from "../store/tables";
 import type { Sources } from "./readout";
+import { listWebViews, webViewForKey } from "./viewRegistry";
 
 export function KeyReference({ sources }: { sources: Sources }) {
   const on = platform();
@@ -31,6 +33,15 @@ export function KeyReference({ sources }: { sources: Sources }) {
           })}
         </Fragment>
       ))}
+      <dt className="wide head">Workspaces of the page</dt>
+      {listWebViews()
+        .filter((v) => webViewForKey(v.key)?.id === v.id)
+        .map((v) => (
+          <Fragment key={v.id}>
+            <dt className="mono">{v.key}</dt>
+            <dd>{v.title}</dd>
+          </Fragment>
+        ))}
     </Rows>
   );
 }

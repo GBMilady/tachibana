@@ -7,7 +7,6 @@ import { useState } from "react";
 import { Meter } from "../controls/Meter";
 import { Ruled } from "../controls/Ruled";
 import { TextButton } from "../controls/TextButton";
-import { Title } from "../controls/Title";
 import { useStore } from "../store/store";
 import { ComparePanel, SlotsPanel } from "./SlotsComparePanel";
 import {
@@ -42,20 +41,15 @@ export function TelemetryInspector() {
               ? Math.min(rep.arch.n_layers - 1, s.depthIndex - 1)
               : Math.max(0, (rep?.arch.n_layers ?? 1) - 1);
   const activeLayer = activeStep?.layers[activeLayerIdx];
-  const savedCount = s.slots.filter(Boolean).length;
 
   return (
     <aside className="col x3d-inspector" aria-label="Telemetry, save slots, and A/B comparison">
-      <Title
-        name={tab === "telemetry" ? "Telemetry" : tab === "slots" ? "Save Slots" : "Compare A/B"}
-        meta={activeStep ? `step ${activeStep.step + 1} · "${activeStep.piece.replace(/\n/g, "↵")}"` : "idle"}
-      />
       <div className="x3d-rtabs" role="tablist" aria-label="Inspector sections">
         <TextButton className="small" pressed={tab === "telemetry"} onPress={() => setTab("telemetry")}>
           Telemetry
         </TextButton>
         <TextButton className="small" pressed={tab === "slots"} onPress={() => setTab("slots")}>
-          Slots ({savedCount}/12)
+          Slots
         </TextButton>
         <TextButton className="small" pressed={tab === "compare"} onPress={() => setTab("compare")}>
           Compare A/B{s.compareB !== null ? " ●" : ""}
@@ -69,22 +63,7 @@ export function TelemetryInspector() {
         {tab === "telemetry" ? (
           <>
             {!rep && !sel ? (
-              <section className="x3d-group">
-                <Ruled name="Observatory Guide" />
-                <div className="x3d-pad x3d-idle-guide">
-                  <p className="muted">Run a trace to inspect residual streams, logit-lens convergence, top neurons, and steering diffs.</p>
-                  <dl className="x3d-key-list mono">
-                    <div><dt>R</dt><dd>Run / stop trace</dd></div>
-                    <div><dt>1–7</dt><dd>Switch 3D mode</dd></div>
-                    <div><dt>C</dt><dd>3rd-person chase cam</dd></div>
-                    <div><dt>Space</dt><dd>Play / pause glide</dd></div>
-                    <div><dt>← / →</dt><dd>Step tokens</dd></div>
-                    <div><dt>↑ / ↓</dt><dd>Isolate layer depth</dd></div>
-                    <div><dt>G / O / 0</dt><dd>Ghost · Orbit · Reset</dd></div>
-                  </dl>
-                  <p className="faint">Click any neuron, expert pod, or glass layer in 3D to stage Ablate / Boost / Clamp edits, then save runs to Slots S01–S12 for A/B comparison.</p>
-                </div>
-              </section>
+              <p className="empty">Run a trace to read its logit lens, top neurons and output.</p>
             ) : null}
 
             {/* 1. Selected 3D Element & One-Click Surgical Actions */}
@@ -217,7 +196,7 @@ export function TelemetryInspector() {
                 />
                 <div className="x3d-pad">
                   <div className="x3d-out-block">
-                    <span className="muted x3d-out-lbl">{rep.compare_base ? "edited" : "output"}</span>
+                    {rep.compare_base ? <span className="muted x3d-out-lbl">edited</span> : null}
                     <p className="mono x3d-out-text">{rep.edited_text || "—"}</p>
                   </div>
                   {rep.compare_base ? (
@@ -233,7 +212,7 @@ export function TelemetryInspector() {
             {/* 3. Logit Lens Depth Ladder */}
             {rep && activeStep ? (
               <section className="x3d-group">
-                <Ruled name="Logit Lens Ladder" meta={`H=${activeStep.entropy.toFixed(2)}`} />
+                <Ruled name="Logit lens" meta={`H ${activeStep.entropy.toFixed(2)}`} />
                 <div className="x3d-pad x3d-lens-list">
                   {rep.depths.map((dn, d) => {
                     const top = activeStep.depth_lens[d]?.[0];
@@ -268,7 +247,7 @@ export function TelemetryInspector() {
             {/* 4. Top Firing Neurons for Active Layer (One-Click Surgery!) */}
             {activeLayer && activeLayer.top_neurons.length > 0 ? (
               <section className="x3d-group">
-                <Ruled name={`Top Neurons · L${activeLayer.layer}`} meta={`${(activeLayer.sparsity * 100).toFixed(0)}% zero`} />
+                <Ruled name={`Top neurons L${activeLayer.layer}`} meta={`${(activeLayer.sparsity * 100).toFixed(0)}% zero`} />
                 <div className="x3d-pad x3d-neuron-list">
                   {activeLayer.top_neurons.slice(0, 10).map((nh) => (
                     <div key={`${nh.target}-${nh.expert ?? "d"}-${nh.index}`} className="x3d-nh-row">

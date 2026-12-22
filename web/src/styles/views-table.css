@@ -158,6 +158,8 @@
 .jobs-pane { flex: none; max-height: 34%; min-height: 76px; border-top: 1px solid var(--hairline); }
 .item.job { grid-template-columns: var(--gutter) minmax(8ch, 14ch) minmax(max-content, 1fr) minmax(0, 12ch) max-content; align-items: center; border-bottom: 1px solid var(--hairline-subtle); min-height: 26px; }
 .item.job .meter .val { white-space: nowrap; }
+.jobs-pane.is-empty { min-height: 0; }
+.jobs-pane.is-empty > .list { display: none; }
 .error-text { color: var(--error); }
 .raw-form {
   min-height: 220px;

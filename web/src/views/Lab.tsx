@@ -48,7 +48,7 @@ import {
   updateActiveNotebook,
 } from "../store/drafts";
 import { models } from "../store/models";
-import { argumentsOf, cancelCall, cancelJob, closeResult, fillForm, followLab, formOf, lab, labSubmodeRunner, loadForm, loadFormFile, openJob, openResultFile, opKind, runCall, saveForm, selectOp, setLabMode, showResult, toggleRawAll, touch } from "../store/lab";
+import { argumentsOf, cancelCall, cancelJob, closeResult, fillForm, followLab, formOf, lab, labSubmodeRunner, loadForm, loadFormFile, openJob, openResultFile, runCall, saveForm, selectOp, setLabMode, showResult, toggleRawAll, touch } from "../store/lab";
 import type { LabMode, LabState } from "../store/lab";
 import { registerView, setViewShell, status, ui, useStore } from "../store/store";
 import { tables } from "../store/tables";
@@ -168,8 +168,8 @@ function report(): void {
       running: false,
       canRun: false,
       info: "timers",
-      readout: "Schedules & Timers",
-      note: "Cron, interval, or one-shot triggers managed on the server",
+      readout: "",
+      note: "",
     });
     return;
   }
@@ -179,10 +179,7 @@ function report(): void {
     canRun: sub?.canRun ?? false,
     info: sub?.info ?? (l.mode === "compositor" ? "DAG" : "Script"),
     readout: sub?.readout ?? "",
-    note:
-      l.mode === "compositor"
-        ? "Visual DAG Compositor · connect nodes and Run DAG"
-        : "TachibanaScript Notebook · Shift+Enter runs a cell",
+    note: "",
   });
 }
 
@@ -377,12 +374,10 @@ function Jobs({ l, list }: { l: LabState; list: JobStatus[] }) {
   const rows = jobRows(l, list);
   const live = list.filter(isLive).length + l.calls.length;
   const at = rows.find((r) => r.id === l.jobAt)?.id ?? rows[0]?.id;
-  const kind = l.op ? opKind(l.op) : undefined;
   return (
-    <Pane id={PANE.jobs} className="jobs-pane" label="Jobs" tip={tip.text("Jobs", "The operations that run as jobs, newest first, and this page's calls that have not answered. Enter opens a job's result, c cancels.")}>
+    <Pane id={PANE.jobs} className={rows.length === 0 ? "jobs-pane is-empty" : "jobs-pane"} label="Jobs" tip={tip.text("Jobs", "The operations that run as jobs, newest first, and this page's calls that have not answered. Enter opens a job's result, c cancels.")}>
       <Ruled name="Jobs" meta={live ? `${live} running` : rows.length ? "none running" : "none"} />
       <div className="list scroll" role="listbox" aria-label="Jobs">
-        {rows.length === 0 ? <p className="empty">{kind === "job" ? `${l.op} runs here as a job, beside the others.` : `${l.op || "The operation"} returns at once. Operations marked job run here, side by side.`}</p> : null}
         {rows.map((row) => {
           const call = row.call ? l.calls.find((c) => c.callId === row.id) : undefined;
           const job = row.call ? undefined : list.find((j) => j.job_id === row.id);
@@ -519,21 +514,15 @@ export function Lab() {
             Form
           </button>
           <button type="button" aria-pressed={mode === "compositor"} className={`lab-mode-tab${mode === "compositor" ? " active" : ""}`} onClick={() => setMode("compositor")}>
-            Compositor (DAG)
+            Compositor
           </button>
           <button type="button" aria-pressed={mode === "notebook"} className={`lab-mode-tab${mode === "notebook" ? " active" : ""}`} onClick={() => setMode("notebook")}>
-            Notebook (Script)
+            Notebook
           </button>
           <button type="button" aria-pressed={mode === "schedules"} className={`lab-mode-tab${mode === "schedules" ? " active" : ""}`} onClick={() => setMode("schedules")}>
-            Schedules &amp; Timers
+            Schedules
           </button>
         </ScrollCue>
-        <span className="plat-sub">
-          {mode === "form" && `${d.ops.length} operations`}
-          {mode === "compositor" && `${graph.nodes.length} nodes · ${graph.edges.length} wires`}
-          {mode === "notebook" && `${notebook.cells.length} cells`}
-          {mode === "schedules" && "Cron, interval or one-shot triggers"}
-        </span>
       </div>
 
       {mode === "form" && (

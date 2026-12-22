@@ -136,9 +136,6 @@ export function LayerDiffStrip({
       <header className="lds-header">
         <div className="lds-title-group">
           <span className="lds-title">{title}</span>
-          <span className="lds-pipeline" aria-label="Layer progression">
-            {"L_early → L_mid → L_surface"}
-          </span>
           {previewBadge ? (
             <span className="lds-kl-badge" data-testid="lds-preview-badge">
               {previewBadge}

@@ -71,6 +71,7 @@
 /* ------------------------------------------------------------------ HeatTokenStream */
 
 .hts-root {
+  container: hts / inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -335,6 +336,7 @@
 /* ------------------------------------------------------------------ LayerDiffStrip */
 
 .lds-root {
+  container: lds / inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--s3);
@@ -369,12 +371,6 @@
   font-weight: 600;
   letter-spacing: 0.03em;
   color: var(--text);
-}
-
-.lds-pipeline {
-  font-family: var(--mono);
-  font-size: var(--t-key);
-  color: var(--muted);
 }
 
 .lds-non-output-pill {
@@ -530,6 +526,9 @@
   color: var(--text);
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lds-concepts {
@@ -732,9 +731,10 @@
   color: var(--warn);
 }
 
-/* ------------------------------------------------------------------ Responsive <= 768px & 390px */
+/* ------------------------------------------------------------------ narrow: by the panel's own
+   width, since both stand in a deck between two docks and say nothing about the window's */
 
-@media (max-width: 768px) {
+@container hts (max-width: 640px) {
   .hts-inspector-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -743,7 +743,9 @@
   .hts-insp-concept {
     grid-column: 1 / -1;
   }
+}
 
+@container lds (max-width: 760px) {
   .lds-strip {
     grid-template-columns: 1fr;
   }
@@ -757,7 +759,7 @@
   }
 }
 
-@media (max-width: 480px) {
+@container hts (max-width: 420px) {
   .hts-header,
   .hts-flow,
   .hts-inspector {
@@ -768,14 +770,9 @@
   .hts-inspector-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
 
-  .lds-root {
-    padding: var(--s2);
-  }
-
-  .lds-metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+@container lds (max-width: 420px) {
 
   .lds-events-grid {
     grid-template-columns: 1fr;

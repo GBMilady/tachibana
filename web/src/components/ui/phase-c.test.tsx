@@ -12,21 +12,9 @@ import { cacheSlotReport, hydrateSlotReports, slotReportCache } from "../../expl
 import type { FlowReport } from "../../explore/types";
 import { OP } from "../../gen/ids";
 import { Compositor } from "../../lab/Compositor";
-import {
-  activeDagTab,
-  closeDagTab,
-  createNewDagTab,
-  createNewNotebookTab,
-  DEFAULT_DAG,
-  drafts,
-  hasDirtyDrafts,
-  installBeforeUnloadGuard,
-  markActiveDagSaved,
-  resetDraftsForTest,
-  selectDagTab,
-  updateActiveDag,
-} from "../../store/drafts";
+import { activeDagTab, closeDagTab, createNewDagTab, createNewNotebookTab, DEFAULT_DAG, drafts, hasDirtyDrafts, installBeforeUnloadGuard, markActiveDagSaved, resetDraftsForTest, selectDagTab, updateActiveDag } from "../../store/drafts";
 import { resetIdbMemory } from "../../store/idb";
+import { models } from "../../store/models";
 import { ArtifactsView, computeArtifactDiff } from "../../views/ArtifactsView";
 import { DocTabBar } from "./DocTabBar";
 
@@ -43,6 +31,7 @@ vi.mock("../../bus/client", async (original) => {
 afterEach(() => {
   cleanup();
   mockCall.mockReset();
+  models.set({ root: "", list: [], current: "" });
   resetDraftsForTest();
   resetIdbMemory();
   slotReportCache.clear();
@@ -85,6 +74,37 @@ describe("Phase C — Multi-Document Drafts & IndexedDB Persistence", () => {
 
     createNewNotebookTab();
     expect(drafts.get().notebooks).toHaveLength(2);
+  });
+
+  it("hydrates the clean starter DAG input model when models load and never fakes a selected model in the inspector", () => {
+    // Initially before models load, starter DAG has an empty model
+    expect(activeDagTab().doc.nodes[0]?.arguments?.model).toBe("");
+    expect(activeDagTab().dirty).toBe(false);
+
+    // Once models load, the clean starter DAG fills in the active model without marking the tab dirty
+    models.set({
+      root: "/models",
+      list: [
+        { id: "tiny-dense", support: { status: "ok" } } as unknown as (typeof models extends { get(): { list: (infer M)[] } } ? M : never),
+      ],
+      current: "tiny-dense",
+    });
+    expect(activeDagTab().doc.nodes[0]?.arguments?.model).toBe("tiny-dense");
+    expect(activeDagTab().dirty).toBe(false);
+
+    // If a graph still has an empty input model, Compositor's inspector shows "(select model)" instead of pretending a model is picked
+    render(
+      <Compositor
+        graph={DEFAULT_DAG}
+        onChangeGraph={vi.fn()}
+        onOpenScript={vi.fn()}
+        onScheduleWorkflow={vi.fn()}
+      />,
+    );
+    const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    const modelSelect = selects.find((s) => Array.from(s.options).some((o) => o.text === "(select model)"));
+    expect(modelSelect).toBeTruthy();
+    expect(modelSelect!.value).toBe("");
   });
 
   it("persists and hydrates Observatory FlowReports through IndexedDB store", async () => {

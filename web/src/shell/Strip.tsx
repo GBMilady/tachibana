@@ -60,7 +60,8 @@ export function Strip({ sources }: { sources: Sources }) {
   // MoE top-k is a control only where a MoE model is in play; Lab non-form submodes manage their own toolbars
   const controls = subLab ? [] : stripControls(describe, view).filter((a) => a.value !== VALUE.top_k || shell.moe || model?.is_moe === true);
   const lead = subLab || !def.strip_lead ? undefined : rowOf(sources.settings, def.strip_lead.setting);
-  const note = shell.note || (subLab ? "" : def.strip_note) || "";
+  // (the table's own note says where the values went; with the inspector open they are in sight)
+  const note = shell.note || (subLab || shell.inspect ? "" : def.strip_note) || "";
 
   const key = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -71,6 +72,8 @@ export function Strip({ sources }: { sources: Sources }) {
     e.stopPropagation();
     all[(at + (e.key === "ArrowRight" ? 1 : all.length - 1)) % all.length]?.focus();
   };
+
+  if (controls.length === 0 && !lead && !note) return null;
 
   return (
     <ScrollCue
@@ -91,7 +94,7 @@ export function Strip({ sources }: { sources: Sources }) {
       {controls.map((a) => (
         <ActionControl key={a.id} action={a} sources={sources} className={shell.inspect && a.ctl !== "button" ? "when-narrow" : undefined} />
       ))}
-      {note ? <span className={shell.inspect && !shell.note ? "note when-wide" : "note"}>{note}</span> : null}
+      {note ? <span className="note">{note}</span> : null}
     </ScrollCue>
   );
 }

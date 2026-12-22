@@ -9,9 +9,11 @@ import { viewDef } from "../store/tables";
 import { openMenu, openMenuList } from "./menus";
 import type { Sources } from "./readout";
 import { RunButton } from "./RunButton";
+import { activeWebTabOf } from "./viewRegistry";
 
 export function MenuBar({ sources }: { sources: Sources }) {
   const menu = useStore(ui, (u) => u.menu);
+  const webTab = useStore(ui, activeWebTabOf);
   const setMode = useLayoutStore((s) => s.setMode);
   const openCommand = useLayoutStore((s) => s.openCommand);
   const def = viewDef(sources.describe, sources.view);
@@ -46,13 +48,13 @@ export function MenuBar({ sources }: { sources: Sources }) {
         Menu ▾
       </button>
       <RunButton sources={sources} />
-      <span className="readout">{sources.shell.readout}</span>
+      <span className="readout">{webTab ? "" : sources.shell.readout}</span>
       <span className="bar-util-group">
-        <button type="button" className="bar-util" title="Open Command Palette (⌘K)" onClick={() => openCommand("")}>
+        <button type="button" className="bar-util" aria-label="Command palette" onClick={() => openCommand("")}>
           <Search size={12} aria-hidden="true" />
           <span>⌘K</span>
         </button>
-        <button type="button" className="bar-util" title="Switch to modern Studio workbench layout" onClick={() => setMode("studio")}>
+        <button type="button" className="bar-util" title="Studio layout" onClick={() => setMode("studio")}>
           <LayoutDashboard size={12} aria-hidden="true" />
           <span>Studio</span>
         </button>

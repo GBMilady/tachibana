@@ -23,7 +23,8 @@ export function Menu({ sources }: { sources: Sources }) {
     if (index < 0) return;
     const lay = () => {
       const named = document.querySelector<HTMLElement>(`.menus [data-menu="${index}"]`);
-      const anchor = isShown(named) ? named : document.querySelector<HTMLElement>(".menu-fold");
+      // (the bar's own name, else whichever button folds the menus: Classic's below 1020 px, Studio's)
+      const anchor = isShown(named) ? named : document.querySelector<HTMLElement>('[data-menu="fold"]');
       const box = anchor?.getBoundingClientRect();
       if (!box || !ref.current) return;
       const vw = window.innerWidth;

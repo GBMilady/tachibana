@@ -24,7 +24,7 @@ function builtin(dialog: BuiltinDialog, sources: Sources): DialogSpec {
   const model = currentModel(models.get());
   switch (dialog.builtin) {
     case "keys":
-      return { title: "All keys", meta: "from the action table", wide: true, body: <KeyReference sources={sources} /> };
+      return { title: "All keys", wide: true, body: <KeyReference sources={sources} /> };
     case "about":
       return { title: `About ${sources.describe.about.name}`, body: <About sources={sources} /> };
     case "model_actions": {

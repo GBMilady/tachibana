@@ -129,23 +129,15 @@ export function SchedulesPanel({
 
   return (
     <div className="plat-view">
-      <div className="plat-head">
-        <div>
-          <div className="plat-title">Schedules</div>
-          <div className="plat-sub">Run a workflow or script on an interval, a 5-field cron, or once after a delay.</div>
-        </div>
-        <button type="button" className="plat-btn" onClick={() => void refresh()}>Refresh</button>
-      </div>
-
       <div className="plat-card">
-        <div className="plat-title">New Timer / Cron Schedule</div>
+        <div className="plat-title">New schedule</div>
         <div className="plat-form-row">
           <label className="login-field">
             <span>Name</span>
             <input className="plat-input" value={name} onChange={(e) => setName(e.target.value)} />
           </label>
           <div className="login-field">
-            <label htmlFor="sched-target-kind">Target Type</label>
+            <label htmlFor="sched-target-kind">Runs</label>
             <UiRadixSelect
               id="sched-target-kind"
               ariaLabel="Target Type"
@@ -178,8 +170,8 @@ export function SchedulesPanel({
           )}
           {triggerMode === "cron" && (
             <label className="login-field">
-              <span>Cron (`min hr dom mon dow`)</span>
-              <input className="plat-input" value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} />
+              <span>Cron</span>
+              <input className="plat-input" title="min hour day month weekday" value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} />
             </label>
           )}
           <UiSwitch
@@ -189,7 +181,7 @@ export function SchedulesPanel({
             className="plat-check"
           />
           <button type="button" className="plat-btn primary" onClick={() => void createSchedule()}>
-            Create Schedule
+            Create
           </button>
         </div>
 
@@ -204,14 +196,18 @@ export function SchedulesPanel({
           )
         ) : (
           <div className="login-field">
-            <span>TachibanaScript Source</span>
+            <span>Script</span>
             <CodeEditor language="tachibanascript" ariaLabel="Scheduled TachibanaScript source" minRows={4} value={scriptSource} onChange={(next) => setScriptSource(next)} />
           </div>
         )}
       </div>
 
       <div className="plat-card">
-        <div className="plat-title">Active &amp; Saved Schedules ({items.length})</div>
+        <div className="plat-card-head">
+          <div className="plat-title">Schedules</div>
+          <button type="button" className="plat-btn" onClick={() => void refresh()}>Refresh</button>
+        </div>
+        {items.length === 0 ? <div className="plat-sub">None yet</div> : (
         <table className="plat-table">
           <thead>
             <tr>
@@ -253,6 +249,7 @@ export function SchedulesPanel({
             ))}
           </tbody>
         </table>
+        )}
       </div>
     </div>
   );

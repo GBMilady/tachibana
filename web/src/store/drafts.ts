@@ -6,7 +6,7 @@ import { OP } from "../gen/ids";
 import type { WorkflowGraph } from "../lab/catalog";
 import type { NotebookDoc } from "../lab/Notebook";
 import { idbGet, idbPut } from "./idb";
-import { activeModelId } from "./models";
+import { activeModelId, models } from "./models";
 import { createStore } from "./store";
 
 const STORAGE_KEY = "tachibana.workbench.drafts.v1";
@@ -104,9 +104,35 @@ function makeTab<T>(prefix: "dag" | "nb", doc: T, markClean: boolean): DocTab<T>
   };
 }
 
+function fillStarterDagModel(tab: DocTab<WorkflowGraph>, modelId: string): DocTab<WorkflowGraph> {
+  if (!modelId || tab.dirty || tab.doc.id !== "custom-lab-dag") return tab;
+  let changed = false;
+  const nodes = tab.doc.nodes.map((node) => {
+    if (node.kind !== "input") return node;
+    const args = node.arguments ?? {};
+    if (!("model" in args) || (typeof args.model === "string" && args.model.trim() !== "")) return node;
+    changed = true;
+    return { ...node, arguments: { ...args, model: modelId } };
+  });
+  if (!changed) return tab;
+  const doc: WorkflowGraph = { ...tab.doc, nodes };
+  return { ...tab, doc, savedHash: snapshotHash(doc), dirty: false };
+}
+
+function hydrateStarterDagModelInState(state: DraftsState, modelId: string): DraftsState {
+  if (!modelId) return state;
+  let changed = false;
+  const dags = state.dags.map((tab) => {
+    const next = fillStarterDagModel(tab, modelId);
+    if (next !== tab) changed = true;
+    return next;
+  });
+  return changed ? { ...state, dags } : state;
+}
+
 function initialState(): DraftsState {
-  const dagTab = makeTab("dag", DEFAULT_DAG, true);
-  const nbTab = makeTab("nb", DEFAULT_NOTEBOOK, true);
+  const dagTab = makeTab("dag", buildDefaultDag(activeModelId()), true);
+  const nbTab = makeTab("nb", buildDefaultNotebook(activeModelId()), true);
   return {
     dags: [dagTab],
     activeDagTabId: dagTab.tabId,
@@ -134,7 +160,7 @@ function loadSyncDrafts(): DraftsState {
     const raw = typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null;
     if (raw) {
       const parsed = JSON.parse(raw) as unknown;
-      if (isValidDraftsState(parsed)) return parsed;
+      if (isValidDraftsState(parsed)) return hydrateStarterDagModelInState(parsed, activeModelId());
     }
   } catch {
     // ignore storage errors
@@ -143,6 +169,12 @@ function loadSyncDrafts(): DraftsState {
 }
 
 export const drafts = createStore<DraftsState>(loadSyncDrafts());
+
+models.subscribe(() => {
+  const id = activeModelId();
+  if (!id) return;
+  drafts.set((prev) => hydrateStarterDagModelInState(prev, id));
+});
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 function schedulePersist(state: DraftsState): void {
@@ -180,7 +212,7 @@ export async function hydrateDraftsFromIdb(): Promise<void> {
     if (localRaw) return;
     const stored = await idbGet<DraftsState>(IDB_KEY);
     if (isValidDraftsState(stored)) {
-      drafts.set(stored);
+      drafts.set(hydrateStarterDagModelInState(stored, activeModelId()));
     }
   } catch {
     // ignore

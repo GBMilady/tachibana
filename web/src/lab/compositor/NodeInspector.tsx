@@ -159,17 +159,25 @@ export function NodeInspector({
               {Object.entries(selectedNode.arguments ?? {}).map(([k, v]) => (
                 <div key={k} className="comp-kv-row">
                   <span className="mono">{k}</span>
-                  {k === "model" && modelList.length > 0 ? (
-                    <select
-                      className="plat-select"
-                      value={String(v ?? "")}
-                      onChange={(e) => updateNodeArg(selectedNode, k, e.target.value)}
-                    >
-                      {modelList.map((m) => (
-                        <option key={m.id} value={m.id}>{m.id}</option>
-                      ))}
-                    </select>
-                  ) : (
+                  {k === "model" && modelList.length > 0 ? (() => {
+                    const strVal = String(v ?? "");
+                    const hasMatch = strVal !== "" && modelList.some((m) => m.id === strVal);
+                    return (
+                      <select
+                        className="plat-select"
+                        value={strVal}
+                        onChange={(e) => updateNodeArg(selectedNode, k, e.target.value)}
+                      >
+                        <option value="">(select model)</option>
+                        {strVal !== "" && !hasMatch && (
+                          <option value={strVal}>{strVal}</option>
+                        )}
+                        {modelList.map((m) => (
+                          <option key={m.id} value={m.id}>{m.id}</option>
+                        ))}
+                      </select>
+                    );
+                  })() : (
                     <input
                       className="plat-input"
                       value={typeof v === "string" ? v : JSON.stringify(v)}
@@ -278,18 +286,25 @@ export function NodeInspector({
                               <option key={v} value={v}>{v}</option>
                             ))}
                           </select>
-                        ) : p.port_type === "model" && modelList.length > 0 ? (
-                          <select
-                            className="plat-select"
-                            value={String(curVal ?? "")}
-                            onChange={(e) => updateNodeArg(selectedNode, p.name, e.target.value || undefined)}
-                          >
-                            <option value="">(select model or wire)</option>
-                            {modelList.map((m) => (
-                              <option key={m.id} value={m.id}>{m.id}</option>
-                            ))}
-                          </select>
-                        ) : p.port_type === "boolean" ? (
+                        ) : p.port_type === "model" && modelList.length > 0 ? (() => {
+                          const strVal = String(curVal ?? "");
+                          const hasMatch = strVal !== "" && modelList.some((m) => m.id === strVal);
+                          return (
+                            <select
+                              className="plat-select"
+                              value={strVal}
+                              onChange={(e) => updateNodeArg(selectedNode, p.name, e.target.value || undefined)}
+                            >
+                              <option value="">(select model or wire)</option>
+                              {strVal !== "" && !hasMatch && (
+                                <option value={strVal}>{strVal}</option>
+                              )}
+                              {modelList.map((m) => (
+                                <option key={m.id} value={m.id}>{m.id}</option>
+                              ))}
+                            </select>
+                          );
+                        })() : p.port_type === "boolean" ? (
                           <label className="comp-check">
                             <input
                               type="checkbox"

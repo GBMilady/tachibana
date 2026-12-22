@@ -120,8 +120,7 @@ describe("Track D — ClusterPill / ClusterView shared cache compatibility", () 
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText("Cluster")).toBeTruthy();
-    expect(screen.getByText("Nodes Online")).toBeTruthy();
+    expect(await screen.findByText("Nodes Online")).toBeTruthy();
     expect(screen.getByText("18.0 GiB")).toBeTruthy();
     expect(screen.getByText("gpu1")).toBeTruthy();
   });
@@ -152,8 +151,7 @@ describe("Track D — ClusterPill / ClusterView shared cache compatibility", () 
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText("Cluster")).toBeTruthy();
-    expect(screen.getByText("Nodes Online")).toBeTruthy();
+    expect(await screen.findByText("Nodes Online")).toBeTruthy();
   });
 });
 
@@ -291,11 +289,11 @@ describe("Track D — ThemeDropdown, Notebook, TranscriptPane, CodeMirrorEditor,
       </QueryClientProvider>,
     );
 
-    await user.click(await screen.findByRole("button", { name: "Schedules & Timers" }));
+    await user.click(await screen.findByRole("button", { name: "Schedules" }));
     expect(viewShells.get()[VIEW.lab].canRun).toBe(false);
-    expect(viewShells.get()[VIEW.lab].readout).toBe("Schedules & Timers");
+    expect(viewShells.get()[VIEW.lab].info).toBe("timers");
 
-    await user.click(screen.getByRole("button", { name: "Notebook (Script)" }));
+    await user.click(screen.getByRole("button", { name: "Notebook" }));
     await waitFor(() => {
       expect(viewShells.get()[VIEW.lab].canRun).toBe(true);
       expect(viewShells.get()[VIEW.lab].readout).toContain("code cell");

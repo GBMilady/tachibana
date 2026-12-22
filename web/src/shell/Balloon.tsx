@@ -21,6 +21,8 @@ export interface TipContent {
   rows: [string, string][];
 }
 
+const TIP_KINDS = new Set(["action", "setting", "view", "model", "op", "text"]);
+
 /** What a tip says, or null when it names nothing the tables know. */
 export function tipContent(spec: string, s: Sources, list: Model[]): TipContent | null {
   const { kind, id } = parseTip(spec);
@@ -71,7 +73,8 @@ export function tipContent(spec: string, s: Sources, list: Model[]): TipContent 
     const at = id.indexOf("|");
     return at < 0 ? { title: id, text: "", rows } : { title: id.slice(0, at), text: id.slice(at + 1), rows };
   }
-  return null;
+  // words given as they are (`tip="Previous token (←)"`): a tip of no kind is its own title
+  return TIP_KINDS.has(kind) || !spec ? null : { title: spec, text: "", rows };
 }
 
 export function Balloon({ sources }: { sources: Sources }) {

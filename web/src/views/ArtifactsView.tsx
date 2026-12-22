@@ -516,34 +516,11 @@ export function ArtifactsView() {
 
   return (
     <div className="plat-view art-hub">
-      <div className="plat-head">
-        <div>
-          <div className="plat-title">Artifacts &amp; Experiment Lineage</div>
-          <div className="plat-sub">
-            Unified hub across <code>tachibana://artifact/*</code>, Harness playbooks, workflow outputs, and IndexedDB 3D Observatory slots.
-          </div>
-        </div>
-        <div className="plat-actions">
-          {(pinA || pinB) && (
-            <UiButton
-              variant={showCompare ? "primary" : "default"}
-              onClick={() => setShowCompare((v) => !v)}
-            >
-              {showCompare ? "Inspector View" : `Compare A/B (${pinA ? "A" : "—"}/${pinB ? "B" : "—"})`}
-            </UiButton>
-          )}
-          <UiButton onClick={refreshAll}>
-            {artifactsQ.isFetching || harnessQ.isFetching ? "Refreshing…" : "Refresh"}
-          </UiButton>
-        </div>
-      </div>
-
       <div className="art-hub-filters" role="group" aria-label="Filter artifacts by category">
         {CATEGORIES.map((c) => (
           <UiButton
             key={c.id}
             size="sm"
-            variant={category === c.id ? "primary" : "default"}
             active={category === c.id}
             aria-pressed={category === c.id}
             className="studio-chip"
@@ -552,9 +529,15 @@ export function ArtifactsView() {
             {c.label}
           </UiButton>
         ))}
-        <span className="plat-sub art-hub-count">
-          {rows.length} item{rows.length === 1 ? "" : "s"}
-        </span>
+        <span className="spacer" />
+        {(pinA || pinB) && (
+          <UiButton size="sm" active={showCompare} aria-pressed={showCompare} onClick={() => setShowCompare((v) => !v)}>
+            {`Compare A/B (${pinA ? "A" : "—"}/${pinB ? "B" : "—"})`}
+          </UiButton>
+        )}
+        <UiButton size="sm" onClick={refreshAll}>
+          {artifactsQ.isFetching || harnessQ.isFetching ? "Refreshing…" : "Refresh"}
+        </UiButton>
       </div>
 
       <ResizableSplit
@@ -569,9 +552,9 @@ export function ArtifactsView() {
             <DataTable
               data={rows}
               columns={columns}
-              searchPlaceholder="Search by URI, title, op, or lineage…"
+              searchPlaceholder="URI, title, op, lineage…"
               ariaLabel="Unified artifacts table"
-              emptyText="No artifacts captured yet. Run a DAG, Notebook, Harness playbook, or save a 3D Observatory slot."
+              emptyText="Nothing captured yet. A DAG, a notebook, a playbook or a saved slot lands here."
               virtualized
               maxHeight={540}
               getRowId={(r) => r.rowId}
@@ -610,7 +593,6 @@ export function ArtifactsView() {
                 <div className="art-hub-diff-modes" role="group" aria-label="Compare diff view mode">
                   <UiButton
                     size="sm"
-                    variant={compareMode === "structural" ? "primary" : "default"}
                     active={compareMode === "structural"}
                     aria-pressed={compareMode === "structural"}
                     onClick={() => setCompareMode("structural")}
@@ -619,7 +601,6 @@ export function ArtifactsView() {
                   </UiButton>
                   <UiButton
                     size="sm"
-                    variant={compareMode === "side-by-side" ? "primary" : "default"}
                     active={compareMode === "side-by-side"}
                     aria-pressed={compareMode === "side-by-side"}
                     onClick={() => setCompareMode("side-by-side")}
@@ -628,7 +609,6 @@ export function ArtifactsView() {
                   </UiButton>
                   <UiButton
                     size="sm"
-                    variant={compareMode === "unified" ? "primary" : "default"}
                     active={compareMode === "unified"}
                     aria-pressed={compareMode === "unified"}
                     onClick={() => setCompareMode("unified")}
@@ -639,7 +619,7 @@ export function ArtifactsView() {
                 {!pinA || !pinB || !comparePayloads ? (
                   <UiEmptyState
                     title="Pin two artifacts to diff"
-                    description="Click A and B on any two rows in the table to compare metrics, outputs, or recipes side by side."
+                    description="A and B on any two rows."
                   />
                 ) : compareMode === "structural" ? (
                   diffRows.length === 0 ? (
@@ -671,10 +651,7 @@ export function ArtifactsView() {
                 )}
               </div>
             ) : !selectedRow ? (
-              <UiEmptyState
-                title="Select an artifact"
-                description="Inspect any server artifact or saved Observatory slot to jump across Observatory, Lab DAGs, A/B Diff, or Training Export."
-              />
+              <p className="plat-sub">Select a row to read it.</p>
             ) : (
               <div className="art-hub-detail">
                 <div className="plat-card-head">
@@ -682,10 +659,12 @@ export function ArtifactsView() {
                   <UiBadge tone={selectedRow.source === "slot" ? "accent" : "good"}>{selectedRow.kind}</UiBadge>
                 </div>
                 <div className="plat-sub mono cut">{selectedRow.uri}</div>
-                <div className="art-hub-meta-row">
-                  <UiBadge>op: {selectedRow.op}</UiBadge>
-                  <UiBadge>lineage: {selectedRow.lineage}</UiBadge>
-                </div>
+                <dl className="plat-facts">
+                  <dt>op</dt>
+                  <dd className="mono">{selectedRow.op}</dd>
+                  <dt>lineage</dt>
+                  <dd className="mono">{selectedRow.lineage}</dd>
+                </dl>
                 {selectedRow.summary ? <div className="plat-sub">{selectedRow.summary}</div> : null}
 
                 <div className="art-hub-actions">

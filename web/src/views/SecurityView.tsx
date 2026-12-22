@@ -13,6 +13,11 @@ import { OP } from "../gen/ids";
 import { parseDeepLink } from "../shell/router";
 import { status } from "../store/store";
 
+interface Whoami {
+  principal?: { id?: string; name?: string; role?: string; auth_method?: string; allow_ops?: string[] | null; deny_ops?: string[] | null; budget?: { max_calls?: number } | null; budget_usage?: { calls?: number } | null } | null;
+  node?: { id?: string; name?: string } | null;
+}
+
 interface UserRow {
   username: string;
   role: string;
@@ -64,7 +69,7 @@ export function SecurityView() {
 
   const whoamiQ = useQuery({
     queryKey: QKEY.authWhoami,
-    queryFn: async () => (await call(OP.auth_whoami, {})) as Record<string, unknown>,
+    queryFn: async () => (await call(OP.auth_whoami, {})) as Whoami,
   });
 
   const usersQ = useQuery({
@@ -162,6 +167,7 @@ export function SecurityView() {
   const keys = keysQ.data ?? [];
   const audit = auditQ.data ?? [];
   const whoami = whoamiQ.data ?? null;
+  const me = whoami?.principal;
 
   const userColumns = useMemo<DataTableColumn<UserRow>[]>(
     () => [
@@ -245,11 +251,9 @@ export function SecurityView() {
         id: "verdict",
         header: "Verdict",
         accessorFn: (r) => (r.allowed ? "allow" : `deny: ${r.reason ?? ""}`),
-        cell: ({ row }) => (
-          <span className={`plat-badge ${row.original.allowed ? "ok" : "denied"}`}>
-            {row.original.allowed ? "allow" : `deny: ${row.original.reason ?? ""}`}
-          </span>
-        ),
+        // (only what was refused is marked: a column of green says nothing)
+        cell: ({ row }) =>
+          row.original.allowed ? <span className="faint">allow</span> : <span className="plat-badge denied">{`deny: ${row.original.reason ?? ""}`}</span>,
       },
       {
         accessorKey: "duration_ms",
@@ -262,28 +266,47 @@ export function SecurityView() {
 
   return (
     <div className="plat-view">
-      <div className="plat-head">
-        <div>
-          <div className="plat-title">Security &amp; Access</div>
-          <div className="plat-sub">
-            Manage accounts, mint scoped API keys for clients and cluster peers, and read the audit trail.
+      {me ? (
+        <dl className="plat-figures">
+          <div>
+            <dt>Signed in as</dt>
+            <dd>{me.name ?? me.id ?? "local"}</dd>
           </div>
-        </div>
-        <button type="button" className="plat-btn" onClick={refreshAll}>
-          {auditQ.isFetching || usersQ.isFetching ? "Refreshing…" : "Refresh"}
-        </button>
-      </div>
-
-      {whoami && (
-        <div className="plat-card">
-          <div className="plat-title">Active Principal</div>
-          <pre className="plat-pre">{JSON.stringify(whoami, null, 2)}</pre>
-        </div>
-      )}
+          <div>
+            <dt>Role</dt>
+            <dd>{me.role ?? "?"}</dd>
+          </div>
+          {me.auth_method && me.auth_method !== me.name ? (
+            <div>
+              <dt>Method</dt>
+              <dd>{me.auth_method}</dd>
+            </div>
+          ) : null}
+          <div>
+            <dt>Ops</dt>
+            <dd>
+              {me.allow_ops ? me.allow_ops.length : "all"}
+              {me.deny_ops?.length ? ` but ${me.deny_ops.length}` : ""}
+            </dd>
+          </div>
+          {me.budget?.max_calls ? (
+            <div>
+              <dt>Calls</dt>
+              <dd>{me.budget_usage?.calls ?? 0} / {me.budget.max_calls}</dd>
+            </div>
+          ) : null}
+          {whoami?.node?.id ? (
+            <div>
+              <dt>Node</dt>
+              <dd>{whoami.node.id}</dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : null}
 
       {mintedSecret && (
         <div className="plat-secret-banner">
-          <div><strong>NEW API KEY (shown once — copy now):</strong></div>
+          <div><strong>New API key. It is shown once: copy it now.</strong></div>
           <div><code>{mintedSecret}</code></div>
           <div className="plat-actions">
             <button type="button" className="plat-btn good" onClick={() => { void navigator.clipboard?.writeText(mintedSecret); status("Copied API key"); }}>
@@ -297,15 +320,15 @@ export function SecurityView() {
       <div className="plat-two">
         {/* Users */}
         <div className="plat-card">
-          <div className="plat-title">Users ({users.length})</div>
+          <div className="plat-title">Users</div>
           <div className="plat-form-row">
             <label className="login-field">
               <span>Username</span>
               <input className="plat-input" value={newUser} onChange={(e) => setNewUser(e.target.value)} />
             </label>
             <label className="login-field">
-              <span>Password (min 8)</span>
-              <input className="plat-input" type="password" value={newPass} onChange={(e) => setNewPass(e.target.value)} />
+              <span>Password</span>
+              <input className="plat-input" type="password" placeholder="8 or more" value={newPass} onChange={(e) => setNewPass(e.target.value)} />
             </label>
             <label className="login-field">
               <span>Role</span>
@@ -316,22 +339,22 @@ export function SecurityView() {
                 <option value="admin">admin</option>
               </select>
             </label>
-            <button type="button" className="plat-btn primary" disabled={upsertUserMut.isPending} onClick={() => upsertUserMut.mutate()}>
-              Add / Update
+            <button type="button" className="plat-btn primary" disabled={upsertUserMut.isPending || newUser.trim() === ""} onClick={() => upsertUserMut.mutate()}>
+              Save user
             </button>
           </div>
           <DataTable
             data={users}
             columns={userColumns}
             ariaLabel="Users table"
-            emptyText="No users found."
+            emptyText="None"
             getRowId={(u) => u.username}
           />
         </div>
 
         {/* Scoped API Keys */}
         <div className="plat-card">
-          <div className="plat-title">Scoped Bearer API Keys ({keys.length})</div>
+          <div className="plat-title">API keys</div>
           <div className="plat-form-row">
             <label className="login-field">
               <span>Label</span>
@@ -347,22 +370,22 @@ export function SecurityView() {
               </select>
             </label>
             <label className="login-field">
-              <span>Max Calls</span>
+              <span>Max calls</span>
               <input className="plat-input" type="number" min={1} placeholder="unlimited" value={keyMaxCalls} onChange={(e) => setKeyMaxCalls(e.target.value)} />
             </label>
             <label className="login-field">
-              <span>Allow Ops (csv, optional)</span>
-              <input className="plat-input" placeholder="models,trace_flow" value={keyAllowOps} onChange={(e) => setKeyAllowOps(e.target.value)} />
+              <span>Only these ops</span>
+              <input className="plat-input" placeholder="all" value={keyAllowOps} onChange={(e) => setKeyAllowOps(e.target.value)} />
             </label>
             <button type="button" className="plat-btn primary" disabled={createKeyMut.isPending} onClick={() => createKeyMut.mutate()}>
-              Mint Key
+              Mint key
             </button>
           </div>
           <DataTable
             data={keys}
             columns={keyColumns}
             ariaLabel="Scoped API keys table"
-            emptyText="No API keys minted."
+            emptyText="None"
             getRowId={(k) => k.id}
           />
         </div>
@@ -371,20 +394,24 @@ export function SecurityView() {
       {/* Virtualized, Sortable, Filterable Audit Log */}
       <div className="plat-card">
         <div className="plat-card-head">
-          <span className="plat-title">Structured Audit Log ({audit.length})</span>
+          <span className="plat-title">Audit log</span>
+          <span className="spacer" />
           <label className="plat-check">
             <input
               type="checkbox"
               checked={deniedOnly}
               onChange={(e) => setDeniedOnly(e.target.checked)}
             />
-            <span>Denied / Forbidden only</span>
+            <span>Denied only</span>
           </label>
+          <button type="button" className="plat-btn" onClick={refreshAll}>
+            {auditQ.isFetching || usersQ.isFetching ? "Refreshing…" : "Refresh"}
+          </button>
         </div>
         <DataTable
           data={audit}
           columns={auditColumns}
-          searchPlaceholder="Filter audit log by principal, op, origin, verdict…"
+          searchPlaceholder="Principal, op, origin, verdict…"
           ariaLabel="Structured audit log"
           emptyText="No audit entries."
           virtualized
