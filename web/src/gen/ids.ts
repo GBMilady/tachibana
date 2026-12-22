@@ -152,6 +152,13 @@ export const OP = {
   eval_receipt: "eval_receipt",
   neuron_carve: "neuron_carve",
   quant_policy: "quant_policy",
+  compute_canary: "compute_canary",
+  xray_lora: "xray_lora",
+  xray_probe: "xray_probe",
+  xray_diff: "xray_diff",
+  trace_diverge: "trace_diverge",
+  causal_sweep: "causal_sweep",
+  evidence_bundle: "evidence_bundle",
 } as const;
 export type OpId = (typeof OP)[keyof typeof OP];
 
@@ -304,6 +311,13 @@ export const OP_KIND: Record<OpName, "sync" | "job"> = {
   eval_receipt: "sync",
   neuron_carve: "sync",
   quant_policy: "sync",
+  compute_canary: "sync",
+  xray_lora: "sync",
+  xray_probe: "sync",
+  xray_diff: "sync",
+  trace_diverge: "sync",
+  causal_sweep: "sync",
+  evidence_bundle: "sync",
 };
 
 /** The ids of the action table (`describe`, `actions[].id`). */

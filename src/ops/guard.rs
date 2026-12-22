@@ -378,6 +378,9 @@ pub const OUTPUTS: &[Output] = &[
     file("bookmark_manage", "out_path"),
     dir("eval_receipt", "store"),
     file("eval_receipt", "out_path"),
+    dir("causal_sweep", "store"),
+    dir("evidence_bundle", "out_dir"),
+    dir("evidence_bundle", "store"),
 ];
 
 /// Why `path` may not be written by an op on a context whose models root is `root`, if it
@@ -628,35 +631,95 @@ pub fn admit(ctx: &Ctx, plan: &Plan, ov: &Overrides) -> Result<Vec<Reservation>>
 
 // ---- ops ---------------------------------------------------------------------------------------
 
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ResourcesArgs {
+    /// When true, include a concise machine-readable `agent_brief` with exact binding
+    /// headroom (`max_new_bytes`, `can_start`, `blocking[]`, `advice[]`) for autonomous harnesses.
+    #[serde(default)]
+    brief: bool,
+}
+
 pub fn resources_schema() -> Value {
-    json!({"type": "object", "properties": {}, "additionalProperties": false})
+    json!({
+        "type": "object",
+        "properties": {
+            "brief": {
+                "type": "boolean",
+                "default": false,
+                "description": "Include a structured machine-readable `agent_brief` with exact binding memory headroom, blockers, and suggested next ops (default false)."
+            }
+        },
+        "additionalProperties": false
+    })
 }
 
 /// `resources`: the machine probe, the books, the policy in force for this caller.
 pub fn resources_op(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
-    if a.as_object().map(|o| !o.is_empty()).unwrap_or(!a.is_null()) {
-        return Err(bad("resources takes no arguments (besides mem_guard)"));
-    }
+    let a: ResourcesArgs = if a.is_null() {
+        ResourcesArgs::default()
+    } else {
+        args(a)?
+    };
     let ov = current();
     let (policy, scope) = ctx.governor.effective_policy(&ov);
     let status = ctx.governor.status();
-    Ok(ctx.finish(
-        "resources",
-        json!({
-            "status": status,
+    let models_loaded = ctx.loaded();
+    let jobs_running = ctx.jobs.running();
+    let jobs_waiting = ctx.jobs.waiting();
+    let mut payload = json!({
+        "status": status,
+        "effective_policy": policy,
+        "effective_scope": scope,
+        "session": ov.session.as_ref().map(|s| json!({"id": s.id(), "label": s.label(), "policy": s.policy()})),
+        "models_loaded": models_loaded,
+        "chat_sessions": ctx.chats.len(),
+        "jobs_running": jobs_running,
+        "jobs_waiting": jobs_waiting,
+        "default_threads": ctx.default_threads(),
+        "overrides": resources::override_hints(),
+        "env": {"guard": resources::ENV_GUARD, "headroom_mb": resources::ENV_HEADROOM_MB, "safety": resources::ENV_SAFETY},
+    });
+    if a.brief {
+        let mut blocking: Vec<String> = Vec::new();
+        let mut advice: Vec<Value> = Vec::new();
+        let avail = status.system.available_bytes;
+        let headroom = status.headroom_bytes;
+        let reserved = status.reserved_bytes;
+        let max_new_bytes = avail.map(|av| {
+            av.saturating_add(status.released_credit_bytes)
+                .saturating_sub(headroom)
+                .saturating_sub(reserved)
+        });
+        if avail.is_none() {
+            blocking.push("memory_probe_unavailable".to_string());
+        } else if max_new_bytes == Some(0) {
+            blocking.push("memory_headroom_exhausted".to_string());
+            if !models_loaded.is_empty() {
+                advice.push(json!({"op": "model_unload", "arguments": {"all": true}}));
+            }
+        }
+        if jobs_waiting > 0 {
+            blocking.push(format!("jobs_waiting:{jobs_waiting}"));
+        }
+        let can_start = blocking.is_empty() || matches!(policy, Policy::Off | Policy::Warn);
+        payload["agent_brief"] = json!({
+            "schema": "tachibana/agent-brief/v1",
+            "can_start": can_start,
+            "max_new_bytes": max_new_bytes,
+            "available_bytes": avail,
+            "reserved_bytes": reserved,
+            "headroom_bytes": headroom,
             "effective_policy": policy,
-            "effective_scope": scope,
-            "session": ov.session.as_ref().map(|s| json!({"id": s.id(), "label": s.label(), "policy": s.policy()})),
-            "models_loaded": ctx.loaded(),
-            "chat_sessions": ctx.chats.len(),
-            "jobs_running": ctx.jobs.running(),
-            "jobs_waiting": ctx.jobs.waiting(),
-            "default_threads": ctx.default_threads(),
-            "overrides": resources::override_hints(),
-            "env": {"guard": resources::ENV_GUARD, "headroom_mb": resources::ENV_HEADROOM_MB, "safety": resources::ENV_SAFETY},
-        }),
-        &[],
-    ))
+            "blocking": blocking,
+            "loaded_model_count": models_loaded.len(),
+            "jobs_running": jobs_running,
+            "jobs_waiting": jobs_waiting,
+            "advice": advice,
+            "valid_for_ms": 5000,
+        });
+    }
+    Ok(ctx.finish("resources", payload, &[]))
 }
 
 #[derive(Debug, Deserialize)]

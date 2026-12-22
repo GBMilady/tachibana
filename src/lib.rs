@@ -4,7 +4,7 @@
 //! re-exported here (`blas`, `config`, `gen`, `lora`, `model`, `quant`, `sample`,
 //! `tok`, `variant`) so every consumer keeps a single stable module hierarchy.
 
-pub use tachibana_core::{arch, backend, batch, blas, capabilities, chat_template, config, gen, gguf, gpu, lora, model, peft, quant, quant_kernels, sample, state, tensor, tok, tokenizer, transformer, variant, workspace};
+pub use tachibana_core::{arch, backend, batch, blas, bytesource, capabilities, chat_template, config, gen, gguf, gpu, lora, model, peft, quant, quant_kernels, sample, spectral, state, tensor, tok, tokenizer, transformer, variant, workspace};
 
 pub mod agent;
 pub mod auth;

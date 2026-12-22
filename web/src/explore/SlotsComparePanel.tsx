@@ -214,7 +214,7 @@ export function ComparePanel() {
   const resA = resolveCompareRef(s, s.compareA ?? (s.report ? "live" : null));
   const resB = resolveCompareRef(s, s.compareB);
   const cmp = resA && resB ? computeCompare(resA.report, resA.label, resB.report, resB.label, s.step) : null;
-  const maxLayerDist = cmp ? Math.max(0.05, ...cmp.perLayer.map((l) => l.coordDist)) : 1;
+  const maxLayerDrift = cmp ? Math.max(0.05, ...cmp.perLayer.map((l) => l.relNormDelta)) : 1;
 
   return (
     <div className="x3d-cmp-wrap">
@@ -318,22 +318,25 @@ export function ComparePanel() {
           </section>
 
           <section className="x3d-group">
-            <Ruled name="Layer Residual Drift & Router" meta={`step ${s.step + 1}`} />
+            <Ruled name="Layer Norm Drift & Router" meta={`step ${s.step + 1}`} />
             <div className="x3d-pad x3d-lens-list">
+              <p className="faint x3d-hint">
+                Basis-independent scalar residual-norm delta across runs (3D trajectories use independent per-run PCA bases).
+              </p>
               {cmp.perLayer.length >= 2 ? (
                 <LineChart
-                  title="Residual Coordinate Drift"
+                  title="Relative Residual-Norm Drift"
                   height={112}
                   xLabel="depth"
-                  yLabel="‖Δh‖"
+                  yLabel="|Δ‖h‖|/max"
                   series={[
                     {
                       id: "drift",
-                      label: "‖h_B − h_A‖",
+                      label: "|‖h_B‖ − ‖h_A‖| / max",
                       tone: "accent",
                       points: cmp.perLayer.map((row, idx) => ({
                         x: idx,
-                        y: row.coordDist,
+                        y: row.relNormDelta,
                         label: row.depth.replace("resid_post.", "L"),
                       })),
                     },
@@ -349,9 +352,9 @@ export function ComparePanel() {
                         {row.routerJaccard !== null ? `J=${(row.routerJaccard * 100).toFixed(0)}%` : `Δsp ${((row.sparsityB - row.sparsityA) * 100).toFixed(0)}%`}
                       </span>
                     }
-                    fraction={Math.min(1, row.coordDist / maxLayerDist)}
-                    value={row.coordDist.toFixed(2)}
-                    tone={row.coordDist > maxLayerDist * 0.6 ? "n64" : undefined}
+                    fraction={Math.min(1, row.relNormDelta / maxLayerDrift)}
+                    value={`${(row.relNormDelta * 100).toFixed(1)}%`}
+                    tone={row.relNormDelta > maxLayerDrift * 0.6 ? "n64" : undefined}
                   />
                 </div>
               ))}

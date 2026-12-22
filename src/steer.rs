@@ -15,6 +15,7 @@
 //! scaled by the gain here and a clamp is divided by it before it is handed to the engine.
 
 pub mod carve;
+pub mod causal;
 pub mod controls;
 pub mod edit;
 pub mod find;
@@ -23,6 +24,8 @@ pub mod router;
 pub mod subspace_sketch;
 pub mod vector;
 pub mod xray;
+pub mod xray_catalog;
+pub mod xray_remote;
 
 /// The site names every interpretability package uses: the engine's `AnySite::label` and
 /// `AnySite::parse`, shared through `trace::site` (an attention pattern prints as

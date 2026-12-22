@@ -359,6 +359,10 @@ pub fn scrub(v: &Value, dir: &Path, client: &str) -> Value {
                 if s.len() == 16 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
                     return json!("<id>");
                 }
+                // an ephemeral process Ed25519 node pubkey: 64 lowercase hex digits
+                if matches!(key, Some("pubkey")) && s.len() == 64 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+                    return json!("<pubkey>");
+                }
                 for pref in ["key_", "wf-", "art-", "hrn-", "sch-", "node-", "peer-", "tch_"] {
                     let mut out = String::with_capacity(s.len());
                     let mut rest = s.as_str();

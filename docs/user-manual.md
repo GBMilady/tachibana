@@ -16,7 +16,7 @@ networked daemon. This manual is for the person using it. The
 - **Variant.** A model run in one precision mode and, for Mixture-of-Experts
   models, one top-k. "FP32" is full precision; "N64-QAT" is the quantized mode.
 - **Operation.** One capability in the registry: `generate`, `eval`, `trace_flow`,
-  `workflow_run`, `auth_key_create` and so on. There are 147 of them. The CLI, the
+  `workflow_run`, `auth_key_create` and so on. There are 154 of them. The CLI, the
   TUI, the web UI and MCP all call the same operations.
 - **Job.** A long operation (`eval`, `bench`, tracing, bulk runs) that runs in the
   background and is polled or cancelled.
@@ -174,7 +174,7 @@ The Web UI ships with two switchable layout modes persisted per browser:
   Strip, StatusLine) with quick `⌘K` and `Studio` toggles on the right of the bar.
 
 Press **`⌘K`** (macOS) or **`Ctrl+K`** (Linux/Windows) in either layout to open the
-global **Command Palette** and fuzzy-jump to any view, any of the 147 Lab operations,
+global **Command Palette** and fuzzy-jump to any view, any of the 154 Lab operations,
 any loaded model, any 3D Observatory mode, layout mode, or theme. In the 3D
 Observatory and Lab DAG Compositor, drag vertical dividers to resize side docks,
 double-click a divider to reset width, or use the top-right dock buttons to collapse
@@ -240,13 +240,13 @@ The Lab is one generic front end for every operation, in four modes:
 - **Compositor.** A React Flow visual DAG editor inside resizable, collapsible side
   docks with a MiniMap, zoom/fit controls, toggleable 16px snap-to-grid, box-select
   (`Shift+drag`), keyboard deletion, and Undo/Redo (`Cmd+Z` / `Cmd+Shift+Z`). Drop
-  nodes (Input, any of the 147 operations, Transform, Fanout, Script, Branch, Output),
+  nodes (Input, any of the 154 operations, Transform, Fanout, Script, Branch, Output),
   wire typed output sockets to typed input sockets, configure each wire's source path
   and destination argument, then validate and run. Independent nodes execute in parallel
   waves. Workflows can be saved, loaded, exported and imported as JSON.
 - **Notebook.** A Jupyter-style multi-cell editor for TachibanaScript powered by
   CodeMirror 6 (line numbers, bracket matching, code folding, `Mod+F` search, live `@op`
-  autocomplete across all 147 operations, `Shift+Enter` / `Mod+Enter` execution) and a
+  autocomplete across all 154 operations, `Shift+Enter` / `Mod+Enter` execution) and a
   persistent kernel: variables survive between cells. Notebooks can be compiled to a DAG
   and a DAG decompiled back to script.
 - **Schedules.** Create cron, interval or one-shot timers that run a saved workflow,

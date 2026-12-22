@@ -63,6 +63,28 @@ pub struct SiteReport {
     pub total_variance: f64,
     /// `(sum of eigenvalues)^2 / sum of squares`: the effective number of dimensions.
     pub participation_ratio: Option<f64>,
+    /// Analytical matched-`(N, d)` isotropic Gaussian Marchenko–Pastur null participation ratio
+    /// `d / (1 + (d + 1) / N)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mp_null_pr: Option<f64>,
+    /// Spectral concentration relative to matched Marchenko–Pastur null (`mp_null_pr / participation_ratio`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_tightness_vs_null: Option<f64>,
+    /// Sun et al. massive-activation ratio: `max_i Var(x_i) / median_i Var(x_i)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_over_median_coord_var: Option<f64>,
+    /// Participation ratio after removing top-`min(16, d/4)` highest-variance outlier channels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop16_outlier_pr: Option<f64>,
+    /// Participation ratio of the unit-variance correlation matrix `R_ij = C_ij / sqrt(C_ii C_jj)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zscore_corr_pr: Option<f64>,
+    /// Between-class vs within-class Fisher SNR across token classes (diagnoses Neural Collapse erasure).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_fisher_snr: Option<f64>,
+    /// Spectral shell diagnosis (`functional_thin_shell`, `trivial_zero_erasure`, `signal_collapse`, or `isotropic_or_unclassified`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_status: Option<String>,
     /// Share of the variance on the first principal axis.
     pub top_eigenvalue_share: Option<f64>,
     pub top_eigenvalues: Vec<f64>,
@@ -119,6 +141,8 @@ pub fn run(store: &Store, spec: &StatsSpec, cancel: &AtomicBool, progress: &mut 
         let d = meta.dim;
         let total_variance: f64 = st.variance.iter().sum();
         let (mut pr, mut share, mut top) = (None, None, Vec::new());
+        let mut drop16_outlier_pr: Option<f64> = None;
+        let mut zscore_corr_pr: Option<f64> = None;
         if meta.covariance.is_some() && meta.rows >= 2 {
             let cov = store.covariance(name)?;
             // sum of squared eigenvalues = squared Frobenius norm, no decomposition needed
@@ -127,12 +151,64 @@ pub fn run(store: &Store, spec: &StatsSpec, cancel: &AtomicBool, progress: &mut 
             if frob > 0.0 {
                 pr = Some(trace * trace / frob);
             }
+            // Sun et al. massive-activation guard: PR after dropping top-k variance channels
+            // plus scale-invariant correlation-matrix PR.
+            let drop_k = 16usize.min(d / 4);
+            if d > drop_k + 1 {
+                let mut order: Vec<usize> = (0..d).collect();
+                order.sort_by(|&a, &b| cov[b * d + b].total_cmp(&cov[a * d + a]));
+                let mut dropped = vec![false; d];
+                for &idx in order.iter().take(drop_k) {
+                    dropped[idx] = true;
+                }
+                let (mut sub_tr, mut sub_frob) = (0.0f64, 0.0f64);
+                for i in 0..d {
+                    if dropped[i] {
+                        continue;
+                    }
+                    sub_tr += cov[i * d + i];
+                    for j in 0..d {
+                        if dropped[j] {
+                            continue;
+                        }
+                        let v = cov[i * d + j];
+                        sub_frob += v * v;
+                    }
+                }
+                if sub_frob > 0.0 {
+                    drop16_outlier_pr = Some(sub_tr * sub_tr / sub_frob);
+                }
+            }
+            let stds: Vec<f64> = (0..d).map(|i| cov[i * d + i].max(0.0).sqrt()).collect();
+            let active_dims: Vec<usize> = (0..d).filter(|&i| stds[i] > 1e-12).collect();
+            if active_dims.len() >= 2 {
+                let corr_tr = active_dims.len() as f64;
+                let mut corr_frob = 0.0f64;
+                for &i in &active_dims {
+                    for &j in &active_dims {
+                        let r = cov[i * d + j] / (stds[i] * stds[j]);
+                        corr_frob += r * r;
+                    }
+                }
+                if corr_frob > 0.0 {
+                    zscore_corr_pr = Some(corr_tr * corr_tr / corr_frob);
+                }
+            }
             let Some((values, _)) = jacobi_eigh(&cov, d, cancel) else { return Ok(None) };
             if trace > 0.0 {
                 share = Some(values[0] / trace);
             }
             top = values.iter().take(8).cloned().collect();
         }
+        let mp_null_pr = if meta.rows >= 2 && d > 0 {
+            Some((d as f64) / (1.0 + ((d + 1) as f64) / (meta.rows as f64)))
+        } else {
+            None
+        };
+        let pr_tightness_vs_null = match (mp_null_pr, pr) {
+            (Some(null_pr), Some(real_pr)) if real_pr > 0.0 => Some(null_pr / real_pr),
+            _ => None,
+        };
         // anisotropy on a seeded sample of rows
         let sample = seeded_sample(meta.rows, spec.cosine_sample, spec.seed);
         let mut rows: Vec<Vec<f32>> = Vec::with_capacity(sample.len());
@@ -161,10 +237,16 @@ pub fn run(store: &Store, spec: &StatsSpec, cancel: &AtomicBool, progress: &mut 
         let mut sorted = st.variance.clone();
         sorted.sort_by(|a, b| a.total_cmp(b));
         let median = if sorted.is_empty() { 0.0 } else { sorted[sorted.len() / 2] };
+        let max_var = sorted.last().copied().unwrap_or(0.0);
+        let max_over_median_coord_var = if median > 1e-18 {
+            Some(max_var / median)
+        } else {
+            None
+        };
         let dead: Vec<usize> = (0..d).filter(|&i| st.variance[i] == 0.0).collect();
         let near: Vec<usize> = (0..d).filter(|&i| st.variance[i] > 0.0 && st.variance[i] < spec.near_constant_rel * median).collect();
         let mean_norm = st.mean.iter().map(|x| x * x).sum::<f64>().sqrt();
-        let classes = st
+        let classes: Vec<ClassRow> = st
             .classes
             .iter()
             .map(|c| {
@@ -180,6 +262,37 @@ pub fn run(store: &Store, spec: &StatsSpec, cancel: &AtomicBool, progress: &mut 
                 ClassRow { class: c.class.clone(), rows: c.rows, norm_mean: c.norm_mean, cosine_to_mean: cosine, offset_norm: offset }
             })
             .collect();
+        // Between-class variance `sum_c (n_c / N) * ||mu_c - mu||^2` vs within-class variance `total_variance - var_between`.
+        let class_fisher_snr = if meta.rows > 0 && total_variance > 0.0 {
+            let mut active_classes = 0usize;
+            let mut var_between = 0.0f64;
+            for c in &classes {
+                if c.rows > 0 {
+                    if let Some(off) = c.offset_norm {
+                        active_classes += 1;
+                        var_between += (c.rows as f64 / meta.rows as f64) * off * off;
+                    }
+                }
+            }
+            if active_classes >= 2 {
+                let var_within = (total_variance - var_between).max(1e-12);
+                Some(var_between / var_within)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let shell_status = if st.norm_mean < 1e-2 {
+            "trivial_zero_erasure"
+        } else if class_fisher_snr.map(|snr| snr < 0.05).unwrap_or(false) {
+            "signal_collapse"
+        } else if pr_tightness_vs_null.map(|t| t > 1.25).unwrap_or(false) {
+            "functional_thin_shell"
+        } else {
+            "isotropic_or_unclassified"
+        }
+        .to_string();
         debug_assert_eq!(st.classes.len(), TOKEN_CLASSES.len());
         sites.push(SiteReport {
             site: name.clone(),
@@ -192,6 +305,13 @@ pub fn run(store: &Store, spec: &StatsSpec, cancel: &AtomicBool, progress: &mut 
             mean_norm,
             total_variance,
             participation_ratio: pr,
+            mp_null_pr,
+            pr_tightness_vs_null,
+            max_over_median_coord_var,
+            drop16_outlier_pr,
+            zscore_corr_pr,
+            class_fisher_snr,
+            shell_status: Some(shell_status),
             top_eigenvalue_share: share,
             top_eigenvalues: top,
             mean_pairwise_cosine: (pairs > 0).then(|| cos_sum / pairs as f64),

@@ -532,6 +532,26 @@ pub fn adapter_unload(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct OodCentroidSpec {
+    /// Bank name or ID this unit centroid guards.
+    bank: String,
+    /// Unit (or unnormalized) centroid vector `[d_model]`.
+    centroid: Vec<f32>,
+    /// Minimum cosine similarity `cos(activation, centroid)` required to fire this bank.
+    threshold: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OodGateSpec {
+    /// Captured `resid_post` activation vector `[d_model]` for the current turn.
+    activation: Vec<f32>,
+    /// Per-bank hypersphere centroids and lower-quantile cosine thresholds (Law 18 OOD gate).
+    centroids: Vec<OodCentroidSpec>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RouteArgs {
     prompt: String,
     #[serde(default)]
@@ -544,6 +564,8 @@ struct RouteArgs {
     registry: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    ood_gate: Option<OodGateSpec>,
 }
 
 pub fn adapter_route_schema() -> Value {
@@ -555,7 +577,11 @@ pub fn adapter_route_schema() -> Value {
             "wired_sync": {"type": "integer", "description": "Wired sync, 0..=100 in the game (default: the chat session's, else 0)."},
             "session_id": {"type": "string", "description": "A chat session whose bond state supplies `affinity` and `wired_sync` when they are left out. The session is only read."},
             "registry": path_prop("A lora_registry.json (the training repo's bank list): route over its banks instead of the loaded adapters."),
-            "model": model_prop("a loaded adapter that does not fit it is not eligible, as lain_lora_bank_compatible. Ignored with `registry` (its banks carry no geometry).")
+            "model": model_prop("a loaded adapter that does not fit it is not eligible, as lain_lora_bank_compatible. Ignored with `registry` (its banks carry no geometry)."),
+            "ood_gate": {
+                "type": "object",
+                "description": "Optional Law 18 OOD hypersphere cosine gate (`{activation: [f32], centroids: [{bank, centroid, threshold}]}`). Refuses to mount the routed bank (falling back to quiet base model) when `cos(activation, centroid) < threshold`."
+            }
         },
         "required": ["prompt"],
         "additionalProperties": false
@@ -616,12 +642,61 @@ pub fn adapter_route(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             v
         })
         .collect();
-    let picked = routed.map(|r| {
+    let mut picked = routed.map(|r| {
         let mut v = ids[r.index].clone();
         v["index"] = json!(r.index);
         v["score"] = json!(r.score);
         v
     });
+    let mut ood_gate_result: Option<Value> = None;
+    if let Some(gate) = a.ood_gate {
+        if gate.activation.is_empty() || gate.activation.iter().any(|x| !x.is_finite()) {
+            return Err(bad("adapter_route: ood_gate.activation must be non-empty finite floats"));
+        }
+        if let Some(ref p) = picked {
+            let p_name = p.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+            let p_id = p.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+            if let Some(cent) = gate
+                .centroids
+                .iter()
+                .find(|c| c.bank == p_name || (!p_id.is_empty() && c.bank == p_id))
+            {
+                if cent.centroid.len() != gate.activation.len() {
+                    return Err(bad(format!(
+                        "adapter_route: ood_gate centroid dim {} != activation dim {}",
+                        cent.centroid.len(),
+                        gate.activation.len()
+                    )));
+                }
+                let cos = crate::steer::controls::cosine_similarity(&gate.activation, &cent.centroid);
+                let passed = cos >= cent.threshold;
+                ood_gate_result = Some(json!({
+                    "bank": cent.bank,
+                    "cosine": cos,
+                    "threshold": cent.threshold,
+                    "margin": cos - cent.threshold,
+                    "passed": passed,
+                    "quiet_host_forced": !passed,
+                }));
+                if !passed {
+                    picked = None;
+                }
+            } else {
+                ood_gate_result = Some(json!({
+                    "bank": p_name,
+                    "passed": true,
+                    "quiet_host_forced": false,
+                    "note": "no centroid registered for routed bank",
+                }));
+            }
+        } else {
+            ood_gate_result = Some(json!({
+                "passed": false,
+                "quiet_host_forced": false,
+                "note": "no bank passed keyword/bond routing",
+            }));
+        }
+    }
     let out = json!({
         "prompt": a.prompt,
         "affinity": affinity,
@@ -629,8 +704,9 @@ pub fn adapter_route(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
         "source": source,
         "banks": rows,
         "routed": picked,
-        "base_model": routed.is_none(),
-        "rule": "lain_lora_route_turn, AUTO mode: +10 per keyword found in the prompt, +6 when aff_min <= affinity <= aff_max, +5 when wired_sync >= wired_min; the highest positive score among eligible banks wins, the lowest index on a tie, and no positive score means the base model. Loaded adapters are indexed in load order.",
+        "base_model": picked.is_none(),
+        "ood_gate": ood_gate_result,
+        "rule": "lain_lora_route_turn, AUTO mode: +10 per keyword found in the prompt, +6 when aff_min <= affinity <= aff_max, +5 when wired_sync >= wired_min; optional Law 18 OOD hypersphere cosine gate forces quiet base model when cos(activation, centroid) < threshold.",
     });
     let entries: Vec<&registry::Entry> = model.iter().map(|(e, _)| e).collect();
     Ok(ctx.finish("adapter_route", out, &entries))

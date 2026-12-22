@@ -24,7 +24,7 @@ them. tools/check_docs.py (make check-docs) checks the rest of the page. -->
   1 Playground  2 Arena       3 Chat        4 Eval        5 Lab         6 Settings                         Memory guard
     Tiny dense    2 slots       no turns      not run       no jobs       default             enforce  0 MiB / 48.0 GiB
 ──────────────────────────┬──────────────────────────────━━━━━━━━━━━━━━─────────────────────────────────────────────────
- ▸ Operations  147        │  Arguments  models  returns at once      │  Result  models
+ ▸ Operations  154        │  Arguments  models  returns at once      │  Result  models
    type to filter         │▸ mem_guard  -                     1 of 3 │  not run    argument schema
    Operations            █│  rescan     true                  yes/no │
  ▸   models              █│                                          │  Run the op to see its result here.
@@ -55,7 +55,7 @@ them. tools/check_docs.py (make check-docs) checks the rest of the page. -->
      precision_report job││  ops marked job run here, side by side   │
    Bulk and distill      ││                                          │
  run   save form   load form   raw JSON   open result                         nothing is written unless a path is given
- lab: 147 operations in 22 groups                   a-z filter   ↑↓ op   Enter form   Ctrl-R run   F1 menus   ? explain
+ lab: 154 operations in 22 groups                   a-z filter   ↑↓ op   Enter form   Ctrl-R run   F1 menus   ? explain
 ```
 <!-- /snapshot:frame-lab-120x36 -->
 
@@ -93,19 +93,19 @@ Job ops are tagged `job`.
 | Group | Operations |
 |---|---|
 | Operations | `models`, `model_info`, `tokenize`, `generate`, `compare`, `score`, `verify`, `eval` (job), `bench` (job), `chat_script` (job), `chat_open`, `chat_send`, `chat_state`, `chat_edit`, `chat_close`, `job_status`, `job_cancel`, `jobs` |
-| Eval suite | `suite` (job), `suite_compare`, `prefix_splice_eval`, `eval_receipt` |
+| Eval suite | `suite` (job), `suite_compare`, `prefix_splice_eval`, `eval_receipt`, `evidence_bundle` |
 | Precision | `precision_matrix` (job), `precision_whatif` (job), `precision_kv` (job), `precision_report` (job), `quant_policy` |
 | Bulk and distill | `prompt_matrix` (job), `bulk_run` (job), `distill_dump` (job) |
-| Model diff and watch | `model_diff` (job), `watch` (job), `weight_merge` |
+| Model diff and watch | `model_diff` (job), `watch` (job), `weight_merge`, `xray_probe`, `xray_diff` |
 | Chat lab | `scenario` (job), `recall` (job), `gates` (job), `budget` (job), `chat_save`, `chat_load`, `chat_flag` |
 | RL | `rl_rollout` (job), `rl_env_open`, `rl_env_reset`, `rl_env_step`, `rl_env_close` |
 | Corpus | `corpus_stage` (job) |
-| Trace | `probe_sites`, `trace_lens`, `trace_dla`, `trace_attn`, `trace_patch` (job), `trace_flow`, `tuned_lens`, `flight_recorder`, `hybrid_anatomy` |
-| Steer | `neuron_find` (job), `neuron_edit` (job), `steer_fit`, `steer_apply`, `steer_sweep` (job), `moe_router` (job), `static_xray`, `steer_controls`, `steer_guard`, `interocept`, `neuron_carve` |
+| Trace | `probe_sites`, `trace_lens`, `trace_dla`, `trace_attn`, `trace_patch` (job), `trace_flow`, `trace_diverge`, `tuned_lens`, `flight_recorder`, `hybrid_anatomy` |
+| Steer | `neuron_find` (job), `neuron_edit` (job), `steer_fit`, `steer_apply`, `steer_sweep` (job), `moe_router` (job), `static_xray`, `steer_controls`, `causal_sweep`, `steer_guard`, `interocept`, `neuron_carve` |
 | Latent | `latent_capture` (job), `latent_stats`, `latent_project`, `latent_neighbors`, `latent_direction`, `bookmark_manage`, `bookmark_search` |
-| Adapters | `adapter_load`, `adapters`, `adapter_unload`, `adapter_route` |
+| Adapters | `adapter_load`, `adapters`, `adapter_unload`, `adapter_route`, `xray_lora` |
 | Other tools | `flag_generation`, `flag_arena`, `flags_list`, `flags_get`, `flags_export` |
-| Memory governor | `resources`, `resources_policy`, `resources_preflight`, `models_loaded`, `model_unload`, `gpu_guard_status` |
+| Memory governor | `resources`, `resources_policy`, `resources_preflight`, `models_loaded`, `model_unload`, `gpu_guard_status`, `compute_canary` |
 | Settings | `settings_get`, `settings_set`, `settings_write`, `settings_profile` |
 | Runs | `prompts`, `run_plan`, `run_start`, `run_retune`, `run_stop`, `run_state`, `run_flag`, `run_close` |
 | Front end | `events`, `describe`, `result_view`, `form_save`, `form_load`, `fs_list` |

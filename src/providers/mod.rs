@@ -7,6 +7,7 @@
 //! `backend-candle`)—implement [`InferenceProvider`] and [`ProviderModel`] with explicit
 //! [`EngineCapabilities`] advertisement and structured `capability_unsupported` diagnostics.
 
+pub mod canary;
 pub mod ffi;
 pub mod gpu_guard;
 pub mod llama_hyperopt;

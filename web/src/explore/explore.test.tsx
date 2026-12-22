@@ -308,7 +308,8 @@ describe("3D Observatory", () => {
     expect(explore.get().quant).toBe("n64");
     const fpBtn = screen.getByRole("button", { name: "FP32" }) as HTMLButtonElement;
     expect(fpBtn.disabled).toBe(true);
-    expect(screen.getByText(/QAT-only checkpoint/i)).toBeTruthy();
+    // (why it is off is the row's balloon)
+    expect(fpBtn.closest("[data-tip^='text:']")?.getAttribute("data-tip")).toContain("QAT-only checkpoint");
   });
 
   it("parses multi-unit lists and ranges and stages batch neuron surgery", () => {
@@ -399,7 +400,7 @@ describe("3D Observatory", () => {
     render(<Explorer />);
     fireEvent.click(screen.getByRole("button", { name: /Compare A\/B/i }));
     expect(screen.getByText("Divergence Summary")).toBeTruthy();
-    expect(screen.getByText("Layer Residual Drift & Router")).toBeTruthy();
+    expect(screen.getByText("Layer Norm Drift & Router")).toBeTruthy();
     expect(screen.getByText(/Top Neuron Shifts/)).toBeTruthy();
   });
 

@@ -41,6 +41,12 @@ pub trait LoraAdapter: Send + Sync {
         None
     }
 
+    /// Effective unscaled gain for `(layer, target)` (defaults to `alpha / rank`; overridden
+    /// by `PeftAdapter` for `use_rslora` and `alpha_pattern`).
+    fn layer_gain(&self, _layer: usize, _target: &str) -> f32 {
+        self.alpha() / self.rank().max(1) as f32
+    }
+
     fn resident_bytes(&self) -> usize;
 }
 
@@ -58,6 +64,10 @@ impl LoraAdapter for LnlrAdapter {
         let idx = lnlr_target_index(target)?;
         LnlrAdapter::delta(self, layer, idx, x, out_dim, scale)
     }
+    fn layer_matrices(&self, layer: usize, target: &str) -> Option<(&[f32], &[f32], usize, usize, usize)> {
+        let idx = lnlr_target_index(target)?;
+        LnlrAdapter::layer_matrices_with_dims(self, layer, idx)
+    }
     fn resident_bytes(&self) -> usize {
         LnlrAdapter::resident_bytes(self)
     }
@@ -70,6 +80,8 @@ struct PeftPair {
     rank: usize,
     in_dim: usize,
     out_dim: usize,
+    gain: f32,
+    gain_rule: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,6 +90,36 @@ struct PeftConfigJson {
     r: usize,
     #[serde(default)]
     lora_alpha: f32,
+    #[serde(default)]
+    use_rslora: bool,
+    #[serde(default)]
+    use_dora: bool,
+    #[serde(default)]
+    alpha_pattern: BTreeMap<String, f32>,
+    #[serde(default)]
+    rank_pattern: BTreeMap<String, usize>,
+}
+
+fn pattern_lookup<T: Copy>(map: &BTreeMap<String, T>, layer: usize, target: &str) -> Option<T> {
+    let scoped = format!("layers.{layer}.{target}");
+    if let Some(&v) = map.get(&scoped) {
+        return Some(v);
+    }
+    if let Some(&v) = map.get(target) {
+        return Some(v);
+    }
+    // Suffix match for HF module keys such as `self_attn.q_proj` or `mlp.down_proj`.
+    map.iter()
+        .find(|(k, _)| k.ends_with(&format!(".{target}")) || k.as_str() == target)
+        .map(|(_, &v)| v)
+}
+
+fn compute_peft_gain(alpha: f32, rank: usize, use_rslora: bool) -> (f32, &'static str) {
+    if use_rslora {
+        (alpha / (rank as f32).sqrt(), "rslora:alpha/sqrt(r)")
+    } else {
+        (alpha / rank as f32, "lora:alpha/r")
+    }
 }
 
 /// Parses `(layer_idx, target_name, is_a)` from a PEFT / safetensors LoRA key.
@@ -115,12 +157,17 @@ pub struct PeftAdapter {
     pub name: String,
     pub rank: usize,
     pub alpha: f32,
+    pub use_rslora: bool,
     pairs: BTreeMap<(usize, String), PeftPair>,
 }
 
 impl PeftAdapter {
     /// Loads a PEFT adapter directory (`adapter_config.json` + `adapter_model.safetensors`)
     /// or a standalone safetensors file (with explicit `alpha`).
+    ///
+    /// Honors `use_rslora`, `alpha_pattern`, and `rank_pattern`, and explicitly refuses
+    /// `use_dora: true` (weight-decomposed DoRA requires base-weight magnitude renormalization
+    /// that factored `B·A` analysis cannot silently approximate).
     pub fn load(dir: &Path) -> Result<Self> {
         let (cfg_path, weights_path, name) = if dir.is_dir() {
             let n = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "peft".into());
@@ -130,18 +177,29 @@ impl PeftAdapter {
             let parent = dir.parent().unwrap_or_else(|| Path::new("."));
             (parent.join("adapter_config.json"), dir.to_path_buf(), n)
         };
-        let (mut rank, mut alpha) = if cfg_path.is_file() {
+        let (mut rank, mut alpha, use_rslora, alpha_pattern, rank_pattern) = if cfg_path.is_file() {
             let raw = std::fs::read_to_string(&cfg_path).with_context(|| format!("reading {}", cfg_path.display()))?;
             let cfg: PeftConfigJson = serde_json::from_str(&raw).with_context(|| format!("parsing {}", cfg_path.display()))?;
-            (cfg.r, cfg.lora_alpha)
+            if cfg.use_dora {
+                bail!(
+                    "PEFT adapter {:?} sets `use_dora: true` (DoRA magnitude vectors require base-weight renormalization and are not supported as plain low-rank LoRA)",
+                    cfg_path.display()
+                );
+            }
+            (cfg.r, cfg.lora_alpha, cfg.use_rslora, cfg.alpha_pattern, cfg.rank_pattern)
         } else {
-            (0, 0.0)
+            (0, 0.0, false, BTreeMap::new(), BTreeMap::new())
         };
 
         let archive = SafeTensorsArchive::open(&weights_path)?;
         let mut a_map: BTreeMap<(usize, String), (Vec<f32>, usize, usize)> = BTreeMap::new();
         let mut b_map: BTreeMap<(usize, String), (Vec<f32>, usize, usize)> = BTreeMap::new();
         let names: Vec<String> = archive.tensor_names().map(String::from).collect();
+        for key in &names {
+            if key.contains(".lora_magnitude_vector") {
+                bail!("PEFT adapter contains DoRA tensor {key:?}; DoRA adapters are explicitly refused");
+            }
+        }
         for key in names {
             let Some((layer, target, is_a)) = parse_peft_key(&key) else { continue };
             let meta = archive.tensor_meta(&key).ok_or_else(|| anyhow!("missing {key}"))?;
@@ -164,22 +222,55 @@ impl PeftAdapter {
             if r_a != r_b || r_a == 0 {
                 bail!("PEFT rank mismatch for layer {} target {}: A={r_a}, B={r_b}", k.0, k.1);
             }
+            if let Some(expected_r) = pattern_lookup(&rank_pattern, k.0, &k.1) {
+                if expected_r != r_a {
+                    bail!(
+                        "PEFT rank_pattern expected rank {expected_r} for layer {} target {}, found {r_a}",
+                        k.0,
+                        k.1
+                    );
+                }
+            }
             if rank == 0 {
                 rank = r_a;
             }
             if alpha == 0.0 {
                 alpha = r_a as f32;
             }
-            pairs.insert(k, PeftPair { a, b, rank: r_a, in_dim, out_dim });
+            let eff_alpha = pattern_lookup(&alpha_pattern, k.0, &k.1).unwrap_or(alpha);
+            let (gain, rule) = compute_peft_gain(eff_alpha, r_a, use_rslora);
+            pairs.insert(
+                k,
+                PeftPair {
+                    a,
+                    b,
+                    rank: r_a,
+                    in_dim,
+                    out_dim,
+                    gain,
+                    gain_rule: rule.to_string(),
+                },
+            );
         }
         if pairs.is_empty() {
             bail!("no LoRA A/B pairs found in {}", weights_path.display());
         }
-        Ok(Self { name, rank, alpha, pairs })
+        Ok(Self { name, rank, alpha, use_rslora, pairs })
     }
 
     /// Constructs a PEFT adapter directly in memory (for tests and programmatic steering/adapters).
     pub fn from_pairs(name: impl Into<String>, rank: usize, alpha: f32, entries: Vec<(usize, String, Vec<f32>, Vec<f32>, usize, usize)>) -> Result<Self> {
+        Self::from_pairs_with_rslora(name, rank, alpha, false, entries)
+    }
+
+    /// Constructs a PEFT adapter directly in memory with explicit `use_rslora` scaling.
+    pub fn from_pairs_with_rslora(
+        name: impl Into<String>,
+        rank: usize,
+        alpha: f32,
+        use_rslora: bool,
+        entries: Vec<(usize, String, Vec<f32>, Vec<f32>, usize, usize)>,
+    ) -> Result<Self> {
         if rank == 0 {
             bail!("PEFT adapter rank must be >= 1");
         }
@@ -188,9 +279,34 @@ impl PeftAdapter {
             if a.len() != rank * in_dim || b.len() != out_dim * rank {
                 bail!("PEFT matrix shape mismatch at layer {layer} {target}");
             }
-            pairs.insert((layer, target), PeftPair { a, b, rank, in_dim, out_dim });
+            let (gain, rule) = compute_peft_gain(alpha, rank, use_rslora);
+            pairs.insert(
+                (layer, target),
+                PeftPair {
+                    a,
+                    b,
+                    rank,
+                    in_dim,
+                    out_dim,
+                    gain,
+                    gain_rule: rule.to_string(),
+                },
+            );
         }
-        Ok(Self { name: name.into(), rank, alpha, pairs })
+        Ok(Self { name: name.into(), rank, alpha, use_rslora, pairs })
+    }
+
+    /// Iterates every `(layer, target, A, B, rank, in_dim, out_dim, gain, gain_rule)` entry in canonical order.
+    pub fn iter_pairs(&self) -> impl Iterator<Item = (usize, &str, &[f32], &[f32], usize, usize, usize, f32, &str)> {
+        self.pairs.iter().map(|((l, t), p)| {
+            (*l, t.as_str(), p.a.as_slice(), p.b.as_slice(), p.rank, p.in_dim, p.out_dim, p.gain, p.gain_rule.as_str())
+        })
+    }
+
+    /// Effective unscaled gain for `(layer, target)`, honoring `use_rslora` and `alpha_pattern`.
+    pub fn pair_gain(&self, layer: usize, target: &str) -> Option<(f32, &str)> {
+        let p = self.find_pair(layer, target)?;
+        Some((p.gain, p.gain_rule.as_str()))
     }
 
     fn find_pair(&self, layer: usize, target: &str) -> Option<&PeftPair> {
@@ -234,7 +350,7 @@ impl LoraAdapter for PeftAdapter {
         gemv(&p.a, p.rank, p.in_dim, x, &mut h);
         let mut out = vec![0f32; p.out_dim];
         gemv(&p.b, p.out_dim, p.rank, &h, &mut out);
-        let gain = (self.alpha / p.rank as f32) * scale;
+        let gain = p.gain * scale;
         for v in &mut out {
             *v *= gain;
         }
@@ -244,6 +360,12 @@ impl LoraAdapter for PeftAdapter {
     fn layer_matrices(&self, layer: usize, target: &str) -> Option<(&[f32], &[f32], usize, usize, usize)> {
         let p = self.find_pair(layer, target)?;
         Some((&p.a, &p.b, p.rank, p.in_dim, p.out_dim))
+    }
+
+    fn layer_gain(&self, layer: usize, target: &str) -> f32 {
+        self.find_pair(layer, target)
+            .map(|p| p.gain)
+            .unwrap_or_else(|| self.alpha / self.rank.max(1) as f32)
     }
 
     fn resident_bytes(&self) -> usize {
@@ -317,7 +439,7 @@ impl AdapterStack {
                 if in_dim != cols || out_dim != rows {
                     bail!("adapter {} shape [{out_dim}x{in_dim}] != weight [{rows}x{cols}]", adapter.name());
                 }
-                let gain = (adapter.alpha() / rank as f32) * *scale;
+                let gain = adapter.layer_gain(layer, target) * *scale;
                 for r in 0..rows {
                     for c in 0..cols {
                         let mut acc = 0f32;

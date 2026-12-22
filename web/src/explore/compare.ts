@@ -83,9 +83,14 @@ export function computeCompare(
   const perLayer: CompareMetrics["perLayer"] = [];
   const nDepths = Math.min(repA.depths.length, repB.depths.length);
   for (let d = 0; d < nDepths; d++) {
-    const pA = stA?.trajectory[d] ?? [0, 0, 0];
-    const pB = stB?.trajectory[d] ?? [0, 0, 0];
-    const coordDist = Math.hypot(pA[0] - pB[0], pA[1] - pB[1], pA[2] - pB[2]);
+    // Note: each `trace_flow` report fits its own independent 3D PCA display basis, so
+    // subtracting 3D trajectory coordinates across two reports is not a valid residual distance.
+    // Report basis-independent scalar residual-norm deltas instead.
+    const normA = stA?.depth_norms[d] ?? 0;
+    const normB = stB?.depth_norms[d] ?? 0;
+    const normDelta = Math.abs(normB - normA);
+    const denom = Math.max(Math.abs(normA), Math.abs(normB), 1e-8);
+    const relNormDelta = normDelta / denom;
     const layerIdx = d === 0 ? -1 : Math.min(repA.arch.n_layers - 1, d - 1);
     const la = layerIdx >= 0 ? stA?.layers[layerIdx] : undefined;
     const lb = layerIdx >= 0 ? stB?.layers[layerIdx] : undefined;
@@ -94,9 +99,10 @@ export function computeCompare(
     perLayer.push({
       depth: repA.depths[d] ?? `d${d}`,
       layer: layerIdx,
-      normA: stA?.depth_norms[d] ?? 0,
-      normB: stB?.depth_norms[d] ?? 0,
-      coordDist,
+      normA,
+      normB,
+      normDelta,
+      relNormDelta,
       cosX0Diff: (stB?.depth_cos_x0[d] ?? 0) - (stA?.depth_cos_x0[d] ?? 0),
       routerJaccard,
       sparsityA: la?.sparsity ?? 0,

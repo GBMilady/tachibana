@@ -41,7 +41,8 @@ A node's own tags come from its repeatable `--node-tag` flag (duplicates dropped
 
 - **Storage & Redaction**: Peer tokens are stored only in memory and in `cluster.json` (mode `0600`). API responses never echo peer tokens back—snapshots expose only the boolean `has_token`.
 - **Rotation**: To rotate a peer credential with zero downtime, mint a new API key on the worker (`auth_key_create`), update the existing peer in place by calling `cluster_node_add` with the same `name` and the new `token`, confirm `cluster_nodes {refresh: true}` reports `online`, and then revoke the old key on the worker (`auth_key_revoke`).
-- **TLS (`insecure_tls`)**: By default (`insecure_tls: false`), outbound peer requests verify TLS certificates against the system trust store. Set `insecure_tls: true` on a peer only for isolated homelab deployments using self-signed certificates.
+- **TLS (`ca_cert_path` / `insecure_tls`)**: By default (`insecure_tls: false`), outbound peer requests verify TLS certificates against `rustls`'s bundled Mozilla WebPKI root certificates. For private/internal CAs, pass `ca_cert_path` pointing to a PEM CA bundle file on `cluster_node_add` instead of weakening verification. Set `insecure_tls: true` on a peer only for isolated homelab deployments using self-signed certificates.
+- **Persistent Ed25519 Node Identity & Attestation**: When configured with a store path, each node persists an Ed25519 signing key under `<store_dir>/node_identity/` (mode `0600`), derives a stable `node_id = node-<identity_id[..12]>`, and advertises its hex public key in `GET /api/v1/info` (`node.pubkey`). Pass `expected_pubkey` on `cluster_node_add` to pin a peer's key (mismatches are flagged `pubkey_mismatch` and excluded from `"auto"` placement), and pass `attest: true` on `cluster_dispatch` to attach an Ed25519 signature over `{op, node, arguments_sha256, result_sha256, nonce}`.
 
 ## Live Probes, Health & Resource Aggregation
 
@@ -54,6 +55,7 @@ Calling `cluster_nodes {refresh: true}` probes every registered peer concurrentl
 Each node snapshot reports round-trip `latency_ms`, `last_seen_utc`, and a live `status`:
 - `online` — `/api/v1/info`, `models`, and `resources` succeeded.
 - `degraded` — `/api/v1/info` succeeded, but the authenticated `models` probe failed (e.g. missing/revoked peer token or insufficient peer key permissions).
+- `pubkey_mismatch` — `/api/v1/info` advertised a public key different from the peer's pinned `expected_pubkey`; excluded from `"auto"` placement.
 - `offline` — unreachable, HTTP error from `/api/v1/info`, TLS handshake failure, or peer resolved to the local node ID.
 - `unknown` — peer registered without an initial probe and queried with `refresh: false`.
 

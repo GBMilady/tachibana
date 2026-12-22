@@ -444,6 +444,27 @@ impl Adapter {
         Some(out)
     }
 
+    /// The `A` and `B` matrices of one target (`[rank x in]`, `[out x rank]`) plus `(rank, in_dim, out_dim)`.
+    pub fn layer_matrices_with_dims(&self, layer: usize, target: usize) -> Option<(&[f32], &[f32], usize, usize, usize)> {
+        let p = self.mats.get(layer)?.get(target)?.as_ref()?;
+        Some((&p.a, &p.b, self.rank, p.in_dim, p.out_dim))
+    }
+
+    /// Bytes of the LNLR payload this adapter would take if truncated/exported at `rank` in `fmt`.
+    pub fn payload_bytes_for_rank(&self, rank: usize, fmt: WeightFmt) -> usize {
+        if rank == 0 {
+            return 0;
+        }
+        let raw: usize = self
+            .mats
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|p| matrix_bytes(fmt, rank, p.in_dim) + matrix_bytes(fmt, p.out_dim, rank))
+            .sum();
+        (raw + 15) & !15
+    }
+
     /// The `A` and `B` matrices of one target (`[rank x in]`, `[out x rank]`), dequantized.
     pub fn matrices(&self, layer: usize, target: usize) -> Option<(&[f32], &[f32])> {
         let p = self.mats.get(layer)?.get(target)?.as_ref()?;

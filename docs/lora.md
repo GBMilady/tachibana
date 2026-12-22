@@ -148,7 +148,8 @@ tachibana call score '{"model": "<id>", "text": "…", "adapter": "bank.lnlr", "
 | `adapter_load {path, model?}` | Reads the file (`Adapter::from_lnlr` by magic, else `from_safetensors`), reserves it with the memory governor, keeps it. With `model`, an adapter that does not fit is refused and not kept. |
 | `adapters {model?}` | The loaded adapters in load order, each with its header, resident bytes, users, reservation, scratch fit, and with `model` whether it fits. |
 | `adapter_unload {path}` / `{all: true}` | Drops adapters nobody holds; one in use stays and is listed under `in_use`. |
-| `adapter_route {prompt, affinity?, wired_sync?, session_id?, registry?, model?}` | `lora::route` over the loaded adapters (index = load order) or over a registry file, with every bank's score, keyword hits and gates. A pure report. |
+| `adapter_route {prompt, affinity?, wired_sync?, session_id?, registry?, model?, ood_gate?}` | `lora::route` over the loaded adapters (index = load order) or over a registry file, with every bank's score, keyword hits, gates, and optional hypersphere cosine OOD rejection gate (`ood_gate`). A pure report. |
+| `xray_lora {adapters, reference?, energy?}` | Matrix-free factored QR-SVD spectral forensics over LNLR/PEFT/rsLoRA/inline adapters, N64 `SCRATCH_MAX` cartridge budgets, pairwise bank overlap matrix, and FP32-vs-packed quantization damage. |
 | `adapter`, `adapter_scale` on `generate`, `score`, `compare` (also per side), `chat_open`, `chat_edit {op: "set_adapter"}` | `Session::set_adapter` and `set_adapter_scale` on the session the op runs. |
 
 - **Key and memory.** An adapter is keyed by the canonical path of its file. Loading

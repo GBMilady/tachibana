@@ -231,13 +231,20 @@ pub fn required_role(op_name: &str) -> Option<Role> {
         | "notebook_save"
         | "schedule_create"
         | "static_xray"
+        | "xray_lora"
+        | "xray_probe"
+        | "xray_diff"
+        | "compute_canary"
         | "tuned_lens"
+        | "trace_diverge"
         | "steer_controls"
+        | "causal_sweep"
         | "steer_guard"
         | "flight_recorder"
         | "prefix_splice_eval"
         | "bookmark_manage"
         | "eval_receipt"
+        | "evidence_bundle"
         | "neuron_carve" => Role::Researcher,
 
         // Fail closed for anything unlisted
@@ -284,6 +291,8 @@ pub fn tool_annotations(op_name: &str) -> ToolAnnotations {
             | "weight_merge"
             | "bookmark_manage"
             | "eval_receipt"
+            | "causal_sweep"
+            | "evidence_bundle"
     );
     let open_world = matches!(
         op_name,
@@ -298,6 +307,8 @@ pub fn tool_annotations(op_name: &str) -> ToolAnnotations {
             | "batch_fanout"
             | "script_run"
             | "schedule_create"
+            | "xray_probe"
+            | "xray_diff"
     );
     let idempotent = read_only
         || matches!(

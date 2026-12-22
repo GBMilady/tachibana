@@ -94,21 +94,21 @@ pub fn group_of(name: &str) -> usize {
         15
     } else if FRONT.contains(&name) {
         16
-    } else if p("resources") || matches!(name, "models_loaded" | "model_unload" | "gpu_guard_status") {
+    } else if p("resources") || matches!(name, "models_loaded" | "model_unload" | "gpu_guard_status" | "compute_canary") {
         13
     } else if p("settings_") {
         // settings_get, settings_set, settings_write, settings_profile
         14
-    } else if p("adapter") {
-        // adapter_load, adapters, adapter_unload, adapter_route (docs/lora.md)
+    } else if p("adapter") || name == "xray_lora" {
+        // adapter_load, adapters, adapter_unload, adapter_route, xray_lora (docs/lora.md)
         11
-    } else if p("suite") || matches!(name, "prefix_splice_eval" | "eval_receipt") {
+    } else if p("suite") || matches!(name, "prefix_splice_eval" | "eval_receipt" | "evidence_bundle") {
         1
     } else if p("precision") || name == "quant_policy" {
         2
     } else if p("bulk") || matches!(name, "prompt_matrix" | "distill_dump") {
         3
-    } else if matches!(name, "model_diff" | "watch" | "weight_merge") {
+    } else if matches!(name, "model_diff" | "watch" | "weight_merge" | "xray_probe" | "xray_diff") {
         4
     } else if p("chat_") || matches!(name, "scenario" | "recall" | "gates" | "budget") {
         5
@@ -118,7 +118,7 @@ pub fn group_of(name: &str) -> usize {
         7
     } else if p("trace") || matches!(name, "probe_sites" | "tuned_lens" | "hybrid_anatomy" | "flight_recorder") {
         8
-    } else if p("neuron") || p("steer") || p("moe") || matches!(name, "static_xray" | "interocept") {
+    } else if p("neuron") || p("steer") || p("moe") || matches!(name, "static_xray" | "interocept" | "causal_sweep") {
         9
     } else if p("latent") || matches!(name, "bookmark_manage" | "bookmark_search") {
         10

@@ -2090,6 +2090,7 @@ export interface OpArgs {
     reward_temperature?: number;
   };
   resources: {
+    brief?: boolean;
     mem_guard?: "enforce" | "warn" | "off";
   };
   resources_policy: {
@@ -2129,6 +2130,7 @@ export interface OpArgs {
     affinity?: number;
     mem_guard?: "enforce" | "warn" | "off";
     model?: string;
+    ood_gate?: Record<string, unknown>;
     prompt: string;
     registry?: string;
     session_id?: string;
@@ -2341,6 +2343,8 @@ export interface OpArgs {
     refresh?: boolean;
   };
   cluster_node_add: {
+    ca_cert_path?: string;
+    expected_pubkey?: string;
     insecure_tls?: boolean;
     mem_guard?: "enforce" | "warn" | "off";
     name: string;
@@ -2355,6 +2359,7 @@ export interface OpArgs {
   };
   cluster_dispatch: {
     arguments?: Record<string, unknown>;
+    attest?: boolean;
     mem_guard?: "enforce" | "warn" | "off";
     node?: string;
     op: string;
@@ -2574,12 +2579,20 @@ export interface OpArgs {
     train_tokens?: Array<Array<number>>;
   };
   steer_controls: {
-    action: "evaluate" | "orthogonal_null" | "dose_curve" | "export_gguf_pair";
+    action: "evaluate" | "orthogonal_null" | "dose_curve" | "export_gguf_pair" | "curvature_audit";
     alpha_p_value?: number;
+    cal_base?: Array<number>;
+    cal_steer?: Array<number>;
     calibrated_dose?: number;
+    cos_theta?: number;
     criteria?: Record<string, unknown>;
     denoise_components?: number;
+    eval_base?: Array<number>;
+    eval_steer?: Array<number>;
     label?: string;
+    margins_neg?: Array<number>;
+    margins_pos?: Array<number>;
+    margins_zero?: Array<number>;
     mem_guard?: "enforce" | "warn" | "off";
     min_lodo_auroc?: number;
     model_hint?: string;
@@ -2587,6 +2600,7 @@ export interface OpArgs {
     null_layers?: Record<string, unknown>;
     out_dir?: string;
     points?: Array<Record<string, unknown>>;
+    rhos?: Array<number>;
     samples?: Array<Record<string, unknown>>;
     seed?: number;
     subspace_basis?: Array<Array<number>>;
@@ -2624,14 +2638,24 @@ export interface OpArgs {
     min_window_tokens?: number;
   };
   flight_recorder: {
-    action: "demo" | "load" | "save" | "jump";
+    action: "demo" | "load" | "save" | "jump" | "record";
+    bus_lagged?: number;
     current_idx?: number;
     dir?: string;
     direction?: "next" | "prev";
+    dropped_vectors?: number;
+    events?: Array<Record<string, unknown>>;
+    frames?: Array<Record<string, unknown>>;
     kind?: "steering" | "relief_alarm" | "tool_call" | "suppression_spike" | "checkpoint";
+    max_frames?: number;
     mem_guard?: "enforce" | "warn" | "off";
+    model_id?: string;
+    noop_parity?: number;
     out_dir?: string;
+    prompt?: string;
+    quant_label?: string;
     session?: Record<string, unknown>;
+    session_id?: string;
   };
   hybrid_anatomy: {
     demo?: boolean;
@@ -2804,6 +2828,72 @@ export interface OpArgs {
     mem_guard?: "enforce" | "warn" | "off";
     source?: string;
     target?: string;
+  };
+  compute_canary: {
+    mem_guard?: "enforce" | "warn" | "off";
+    seed?: number;
+    shapes?: Record<string, unknown>;
+  };
+  xray_lora: {
+    adapters: Array<string | Record<string, unknown>>;
+    energy?: number;
+    mem_guard?: "enforce" | "warn" | "off";
+    reference?: string | Record<string, unknown>;
+  };
+  xray_probe: {
+    max_bytes?: number;
+    mem_guard?: "enforce" | "warn" | "off";
+    source: string | Record<string, unknown>;
+  };
+  xray_diff: {
+    base: string | Record<string, unknown>;
+    coverage?: "headers" | "sampled" | "full";
+    max_bytes?: number;
+    max_tensors?: number;
+    mem_guard?: "enforce" | "warn" | "off";
+    target: string | Record<string, unknown>;
+    tensors?: Array<string>;
+  };
+  trace_diverge: {
+    a_text?: string;
+    a_tokens?: Array<number>;
+    align?: "position" | "last";
+    b_text?: string;
+    b_tokens?: Array<number>;
+    mem_guard?: "enforce" | "warn" | "off";
+    model: string;
+    quant?: "fp32" | "n64";
+    references?: Array<unknown>;
+    sites?: Array<string>;
+    top_k?: number;
+  };
+  causal_sweep: {
+    action: "commit" | "run" | "score" | "graph";
+    base?: Array<Record<string, unknown>>;
+    commitment_id?: string;
+    forecast?: Array<Record<string, unknown>>;
+    gold?: Array<Record<string, unknown>>;
+    gold_hash?: string;
+    intervention?: Array<Record<string, unknown>>;
+    matched_orthogonal_null?: Array<Record<string, unknown>>;
+    mem_guard?: "enforce" | "warn" | "off";
+    session_state_after_sha256?: string;
+    session_state_before_sha256?: string;
+    sham?: Array<Record<string, unknown>>;
+    spec?: Record<string, unknown>;
+    store?: string;
+  };
+  evidence_bundle: {
+    action: "export" | "verify";
+    dir?: string;
+    expected_pubkey?: string;
+    files?: Array<string>;
+    label?: string;
+    mem_guard?: "enforce" | "warn" | "off";
+    out_dir?: string;
+    receipts?: Array<string>;
+    sign?: boolean;
+    store?: string;
   };
 }
 

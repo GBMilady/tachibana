@@ -1,6 +1,6 @@
 # Architecture
 
-Tachibana is organized around **one operations registry** (`src/ops/mod.rs`, 147 operations), **one bus** (`src/bus.rs`), and **one authorization door** (`Ctx::call` / `Ctx::open_call`). Every front end—TUI, headless CLI, local `tachibana web`, production `tachibana serve`, stdio MCP, Streamable HTTP `/mcp`, Cluster Mesh peers, Lab DAG Workflows, TachibanaScript notebooks, and scheduled timers—calls the exact same operations through the exact same enforcement layer.
+Tachibana is organized around **one operations registry** (`src/ops/mod.rs`, 154 operations), **one bus** (`src/bus.rs`), and **one authorization door** (`Ctx::call` / `Ctx::open_call`). Every front end—TUI, headless CLI, local `tachibana web`, production `tachibana serve`, stdio MCP, Streamable HTTP `/mcp`, Cluster Mesh peers, Lab DAG Workflows, TachibanaScript notebooks, and scheduled timers—calls the exact same operations through the exact same enforcement layer.
 
 ## System Topology
 
@@ -89,7 +89,7 @@ Every request—whether from the TUI, browser SPA, CLI, stdio/HTTP MCP client, w
 | Module | Responsibility |
 |---|---|
 | `crates/tachibana-core/` | Standalone zero-server-dependency inference core: `model.rs`, `model/probe.rs`, `arch.rs`, `transformer.rs`, `state.rs` (paged CoW KV/recurrent state), `tensor.rs`, `gguf.rs`, `quant.rs`, `quant_kernels.rs`, `backend.rs`, `blas.rs`, `gpu.rs`, `tok.rs`, `tokenizer.rs`, `chat_template.rs`, `lora.rs`, `peft.rs`, `gen.rs`, `sample.rs`, `batch.rs`, `workspace.rs`, and `capabilities.rs`. |
-| `src/ops/` | Single source of truth for all 147 operations (including `mechinterp_ops.rs`, `axon_ops.rs`, and `provider_ops.rs`), JSON schemas, uniform envelopes (`schema`, `tool`, `generated_utc`, `provenance`), and result-view adapters (`src/ops/view.rs`). |
+| `src/ops/` | Single source of truth for all 154 operations (including `mechinterp_ops.rs`, `axon_ops.rs`, `xray_ops.rs`, and `provider_ops.rs`), JSON schemas, uniform envelopes (`schema`, `tool`, `generated_utc`, `provenance`), and result-view adapters (`src/ops/view.rs`). |
 | `src/bus.rs` | Single call door (`Ctx::open_call` / `Call::run`), caller/principal propagation via `CallFrame`, cancellation, and the 65,536-event ordered ring buffer (`Bus::subscribe`). |
 | `src/auth.rs` | Argon2id password hashing, 192-bit SHA-256-hashed Bearer API keys (`tch_...`), browser sessions with CSRF tokens, four built-in RBAC tiers, per-key call/wall budgets, canonicalized filesystem path sandboxing, login rate limiting, and JSONL audit logging. |
 | `src/providers/` | Unified `InferenceProvider` / `ProviderRegistry` layer: `native.rs`, `openai.rs`, `sidecar.rs`, `llama_hyperopt.rs`, `gpu_guard.rs`, and feature-gated `ffi.rs`. |

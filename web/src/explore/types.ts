@@ -327,7 +327,10 @@ export interface CompareMetrics {
     layer: number;
     normA: number;
     normB: number;
-    coordDist: number;
+    /** Basis-independent absolute residual-norm delta `|‖h_B‖ - ‖h_A‖|`. */
+    normDelta: number;
+    /** Basis-independent relative residual-norm delta `|‖h_B‖ - ‖h_A‖| / max(‖h_A‖, ‖h_B‖)`. */
+    relNormDelta: number;
     cosX0Diff: number;
     routerJaccard: number | null;
     sparsityA: number;

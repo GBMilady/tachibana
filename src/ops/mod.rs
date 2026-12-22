@@ -35,6 +35,7 @@ pub mod session_ops;
 pub mod settings_ops;
 pub mod view;
 pub mod workflow_ops;
+pub mod xray_ops;
 
 use crate::bus::{self, Bus};
 use crate::eval;
@@ -564,6 +565,14 @@ pub static OPS: &[OpDef] = &[
     OpDef { name: "eval_receipt", summary: "RFC-6962 dataset Merkle roots & inclusion proofs, hardened Ed25519 evaluation receipts, directed key rotation, revocation, and declarative metric policy gates.", kind: OpKind::Sync, schema: axon_ops::eval_receipt_schema, run: axon_ops::eval_receipt },
     OpDef { name: "neuron_carve", summary: "0-SGD structured MLP neuron carving with parent-anchored closed-form Ridge folding, additive Gram union, and FWHT/SRHT subspace sketching & energy routing.", kind: OpKind::Sync, schema: axon_ops::neuron_carve_schema, run: axon_ops::neuron_carve },
     OpDef { name: "quant_policy", summary: "Read-only parent -> target quantization policy matrix and container compatibility engine across SafeTensors, GGUF, LNM2, ONNX, and NPZ.", kind: OpKind::Sync, schema: axon_ops::quant_policy_schema, run: axon_ops::quant_policy },
+    // ---- Hardware numeric canary, factored & streaming checkpoint spectral X-Ray, divergence, causal sweeps, & evidence bundles ----
+    OpDef { name: "compute_canary", summary: "Deterministic f64-checked numeric canary for active CPU/GPU compute backends (FP32 GEMV, GEMM, and fused Q4_0 matvec).", kind: OpKind::Sync, schema: provider_ops::compute_canary_schema, run: provider_ops::compute_canary },
+    OpDef { name: "xray_lora", summary: "Exact matrix-free factored QR-SVD spectral forensics for LNLR Cart-LoRA cartridges, HuggingFace PEFT/rsLoRA adapters, bank overlap matrices, and FP32-vs-packed quantization damage.", kind: OpKind::Sync, schema: xray_ops::xray_lora_schema, run: xray_ops::xray_lora },
+    OpDef { name: "xray_probe", summary: "Zero-full-load checkpoint header & tensor catalog probe over local SafeTensors/GGUF or allowlisted remote HuggingFace HTTP 206 Range sources.", kind: OpKind::Sync, schema: xray_ops::xray_probe_schema, run: xray_ops::xray_probe },
+    OpDef { name: "xray_diff", summary: "Streaming local or remote HTTP 206 checkpoint weight diff with canonical tensor matching, directional alpha/R², and strict coverage honesty.", kind: OpKind::Sync, schema: xray_ops::xray_diff_schema, run: xray_ops::xray_diff },
+    OpDef { name: "trace_diverge", summary: "Full-dimension per-site residual divergence (L2, rel_l2, angular D, background-excess X with n>=10 null guard, full-vocab KL) between two prompts.", kind: OpKind::Sync, schema: mechinterp_ops::trace_diverge_schema, run: mechinterp_ops::trace_diverge },
+    OpDef { name: "causal_sweep", summary: "Pre-committed, hash-chained causal intervention sweeps with sham bit-parity, measured restoration hash, gold-hash 4-way FIX/BREAK scoring, and receipt-only causal graph.", kind: OpKind::Sync, schema: mechinterp_ops::causal_sweep_schema, run: mechinterp_ops::causal_sweep },
+    OpDef { name: "evidence_bundle", summary: "Export and independently verify RFC-6962 Merkle-hashed, optionally Ed25519-signed multi-file evidence bundles rejecting symlinks, tampering, or unmanifested files.", kind: OpKind::Sync, schema: axon_ops::evidence_bundle_schema, run: axon_ops::evidence_bundle },
 ];
 
 /// Parses optional `TACHIBANA_PROVIDERS=id=url,id2=url2` env var on startup so any CLI,
@@ -859,6 +868,10 @@ fn is_passive(op: &str) -> bool {
             | "gpu_guard_status"
             | "bookmark_search"
             | "quant_policy"
+            | "compute_canary"
+            | "xray_lora"
+            | "xray_probe"
+            | "xray_diff"
     ) || is_settings_op(op)
 }
 

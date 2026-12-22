@@ -13,6 +13,7 @@
 //! interpretability tools share on top of them.
 
 pub mod attn;
+pub mod diverge;
 pub mod dla;
 pub mod flight_recorder;
 pub mod flow;

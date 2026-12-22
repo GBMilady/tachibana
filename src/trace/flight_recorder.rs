@@ -16,8 +16,12 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Canonical schema identifier for flight-recorder session manifests.
-pub const SCHEMA: &str = "tachibana/flight-recorder/v1";
+/// Legacy v1 schema identifier (always accepted on load for backward compatibility).
+pub const SCHEMA_V1: &str = "tachibana/flight-recorder/v1";
+/// Canonical schema identifier for flight-recorder session manifests (v2 preserves
+/// unmeasured/non-finite telemetry as `null` instead of coercing to `0.0`, and records
+/// bounded capture accounting counters).
+pub const SCHEMA: &str = "tachibana/flight-recorder/v2";
 
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const NEURAL_FILE: &str = "neural.jsonl";
@@ -59,6 +63,27 @@ pub struct SessionManifest {
     pub has_offline_lens: bool,
     #[serde(default)]
     pub lens_type: String,
+    /// Total frames received by a bounded live capture session before ring eviction.
+    #[serde(default)]
+    pub received_frames: usize,
+    /// Total frames retained/written into `neural.jsonl`.
+    #[serde(default)]
+    pub written_frames: usize,
+    /// Number of summary frames dropped due to bounded ring capacity.
+    #[serde(default)]
+    pub dropped_summary: usize,
+    /// Number of optional full-vector cache entries dropped due to bounded capacity.
+    #[serde(default)]
+    pub dropped_vectors: usize,
+    /// Number of lagged event-bus notifications observed during live recording.
+    #[serde(default)]
+    pub bus_lagged: usize,
+    /// Count of non-finite (`NaN`/`Inf`) scalar fields converted to `null` instead of `0.0`.
+    #[serde(default)]
+    pub non_finite_sanitized: usize,
+    /// Optional recorded no-op hook parity discrepancy (`0.0` when capture introduces zero numerical drift).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noop_parity: Option<f64>,
     #[serde(default)]
     pub metadata: BTreeMap<String, String>,
 }
@@ -77,12 +102,23 @@ impl Default for SessionManifest {
             duration_s: 0.0,
             has_offline_lens: false,
             lens_type: String::new(),
+            received_frames: 0,
+            written_frames: 0,
+            dropped_summary: 0,
+            dropped_vectors: 0,
+            bus_lagged: 0,
+            non_finite_sanitized: 0,
+            noop_parity: None,
             metadata: BTreeMap::new(),
         }
     }
 }
 
 /// Single synchronized neural telemetry frame persisted per line in `neural.jsonl`.
+///
+/// Schema v2 stores scalar telemetry as `Option<f32>` so absent or non-finite values remain
+/// explicitly unmeasured (`null` / `—`) rather than being silently coerced to `0.0`.
+/// Existing v1 archives with plain float values deserialize transparently into `Some(v)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NeuralFrame {
     pub t_mono_s: f64,
@@ -97,15 +133,15 @@ pub struct NeuralFrame {
     #[serde(default)]
     pub in_think: bool,
     #[serde(default)]
-    pub valence: f32,
+    pub valence: Option<f32>,
     #[serde(default)]
-    pub arousal: f32,
+    pub arousal: Option<f32>,
     #[serde(default)]
-    pub turbulence: f32,
+    pub turbulence: Option<f32>,
     #[serde(default)]
-    pub suppression_gap: f32,
+    pub suppression_gap: Option<f32>,
     #[serde(default)]
-    pub layer_metrics: BTreeMap<String, f32>,
+    pub layer_metrics: BTreeMap<String, Option<f32>>,
 }
 
 /// Category of an annotated event pin on the flight-recorder timeline.
@@ -288,22 +324,98 @@ impl FlightSession {
         merged
     }
 
+    /// Builds a bounded capture session from an incoming frame/event stream, retaining at
+    /// most `max_frames` most-recent summary frames, converting non-finite floats to `None`
+    /// (`null`) instead of `0.0`, and recording exact drop / lag / parity accounting counters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_bounded(
+        session_id: impl Into<String>,
+        model_id: impl Into<String>,
+        quant_label: impl Into<String>,
+        prompt: impl Into<String>,
+        incoming_frames: Vec<NeuralFrame>,
+        events: Vec<EventPin>,
+        max_frames: usize,
+        dropped_vectors: usize,
+        bus_lagged: usize,
+        noop_parity: Option<f64>,
+    ) -> Self {
+        let cap = max_frames.max(1);
+        let received = incoming_frames.len();
+        let dropped_summary = received.saturating_sub(cap);
+        let kept_raw = if dropped_summary > 0 {
+            &incoming_frames[dropped_summary..]
+        } else {
+            &incoming_frames[..]
+        };
+        let mut non_finite_sanitized = 0usize;
+        let frames: Vec<NeuralFrame> = kept_raw
+            .iter()
+            .map(|fr| sanitize_neural_frame(fr, &mut non_finite_sanitized))
+            .collect();
+        let mut clean_events: Vec<EventPin> = events.iter().map(sanitize_event_pin).collect();
+        clean_events.sort_by(|a, b| a.t_mono_s.total_cmp(&b.t_mono_s).then_with(|| a.n_gen.cmp(&b.n_gen)));
+
+        let mut session = Self {
+            manifest: SessionManifest {
+                schema: SCHEMA.to_string(),
+                session_id: session_id.into(),
+                model_id: model_id.into(),
+                quant_label: quant_label.into(),
+                prompt: prompt.into(),
+                total_frames: frames.len(),
+                total_events: clean_events.len(),
+                received_frames: received,
+                written_frames: frames.len(),
+                dropped_summary,
+                dropped_vectors,
+                bus_lagged,
+                non_finite_sanitized,
+                noop_parity: noop_parity.filter(|v| v.is_finite()),
+                ..SessionManifest::default()
+            },
+            frames,
+            events: clean_events,
+            offline_lens: BTreeMap::new(),
+            warnings: 0,
+            warning_messages: Vec::new(),
+        };
+        session.manifest.duration_s = session.duration_s();
+        session
+    }
+
     /// Writes `manifest.json`, `neural.jsonl`, `events.jsonl`, and (when present)
     /// `logit_lens_replay.jsonl` atomically into `dir`.
     ///
-    /// Non-finite floats (`NaN`/`Inf`) are sanitized to `0.0` before serialization so
-    /// saved JSONL rows never fail to reload. When `self.offline_lens` is empty, any stale
-    /// `logit_lens_replay.jsonl` in `dir` is removed so old frames never resurrect on reload.
+    /// Non-finite scalar telemetry (`NaN`/`Inf`) is stored as `null` (`None`) and tallied
+    /// in `manifest.non_finite_sanitized` rather than coerced to `0.0`. When
+    /// `self.offline_lens` is empty, any stale `logit_lens_replay.jsonl` in `dir` is removed
+    /// so old frames never resurrect on reload.
     pub fn write_session_dir(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir)
             .with_context(|| format!("failed to create session directory {}", dir.display()))?;
 
+        let mut non_finite_sanitized = 0usize;
+        let sanitized_frames: Vec<NeuralFrame> = self
+            .frames
+            .iter()
+            .map(|fr| sanitize_neural_frame(fr, &mut non_finite_sanitized))
+            .collect();
+        let sanitized_events: Vec<EventPin> = self.events.iter().map(sanitize_event_pin).collect();
+
         let mut manifest = self.manifest.clone();
-        if manifest.schema.is_empty() {
+        if manifest.schema.is_empty() || manifest.schema == SCHEMA_V1 {
             manifest.schema = SCHEMA.to_string();
         }
-        manifest.total_frames = self.frames.len();
-        manifest.total_events = self.events.len();
+        manifest.total_frames = sanitized_frames.len();
+        manifest.total_events = sanitized_events.len();
+        manifest.written_frames = sanitized_frames.len();
+        if manifest.received_frames < manifest.written_frames {
+            manifest.received_frames = manifest.written_frames.saturating_add(manifest.dropped_summary);
+        }
+        manifest.non_finite_sanitized = manifest
+            .non_finite_sanitized
+            .max(non_finite_sanitized);
         manifest.duration_s = sanitize_f64(self.duration_s());
         manifest.has_offline_lens = !self.offline_lens.is_empty();
         if manifest.lens_type.is_empty() {
@@ -317,8 +429,6 @@ impl FlightSession {
             .context("failed to serialize flight-recorder manifest")?;
         write_atomic(&manifest_path, format!("{manifest_json}\n").as_bytes())?;
 
-        let sanitized_frames: Vec<NeuralFrame> = self.frames.iter().map(sanitize_neural_frame).collect();
-        let sanitized_events: Vec<EventPin> = self.events.iter().map(sanitize_event_pin).collect();
         write_jsonl(&dir.join(NEURAL_FILE), &sanitized_frames)?;
         write_jsonl(&dir.join(EVENTS_FILE), &sanitized_events)?;
 
@@ -504,14 +614,14 @@ impl FlightSession {
             .clamp(0.0, 1.0);
 
             let mut layer_metrics = BTreeMap::new();
-            layer_metrics.insert("L0_norm".to_string(), round4(1.12 + 0.08 * phase.sin()));
+            layer_metrics.insert("L0_norm".to_string(), Some(round4(1.12 + 0.08 * phase.sin())));
             layer_metrics.insert(
                 "L12_entropy".to_string(),
-                round4(0.85 + 0.35 * turbulence),
+                Some(round4(0.85 + 0.35 * turbulence)),
             );
             layer_metrics.insert(
                 "L24_resid".to_string(),
-                round4(2.15 + 0.50 * suppression_gap),
+                Some(round4(2.15 + 0.50 * suppression_gap)),
             );
 
             frames.push(NeuralFrame {
@@ -521,10 +631,10 @@ impl FlightSession {
                 turn_id,
                 token: tok.to_string(),
                 in_think,
-                valence: round4(valence),
-                arousal: round4(arousal),
-                turbulence: round4(turbulence),
-                suppression_gap: round4(suppression_gap),
+                valence: Some(round4(valence)),
+                arousal: Some(round4(arousal)),
+                turbulence: Some(round4(turbulence)),
+                suppression_gap: Some(round4(suppression_gap)),
                 layer_metrics,
             });
         }
@@ -599,6 +709,13 @@ impl FlightSession {
                 duration_s: 0.0,
                 has_offline_lens: false,
                 lens_type: "tuned_lens".to_string(),
+                received_frames: frames.len(),
+                written_frames: frames.len(),
+                dropped_summary: 0,
+                dropped_vectors: 0,
+                bus_lagged: 0,
+                non_finite_sanitized: 0,
+                noop_parity: Some(0.0),
                 metadata: BTreeMap::from([
                     ("mode".to_string(), "synthetic_demo".to_string()),
                     ("sampler".to_string(), "greedy".to_string()),
@@ -725,11 +842,22 @@ fn sanitize_f32(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
 
+fn sanitize_opt_f32(v: Option<f32>, non_finite_count: &mut usize) -> Option<f32> {
+    match v {
+        Some(x) if x.is_finite() => Some(x),
+        Some(_) => {
+            *non_finite_count += 1;
+            None
+        }
+        None => None,
+    }
+}
+
 fn sanitize_f64(v: f64) -> f64 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-fn sanitize_neural_frame(fr: &NeuralFrame) -> NeuralFrame {
+fn sanitize_neural_frame(fr: &NeuralFrame, non_finite_count: &mut usize) -> NeuralFrame {
     NeuralFrame {
         t_mono_s: sanitize_f64(fr.t_mono_s),
         ts_utc: fr.ts_utc.clone(),
@@ -737,14 +865,14 @@ fn sanitize_neural_frame(fr: &NeuralFrame) -> NeuralFrame {
         turn_id: fr.turn_id,
         token: fr.token.clone(),
         in_think: fr.in_think,
-        valence: sanitize_f32(fr.valence),
-        arousal: sanitize_f32(fr.arousal),
-        turbulence: sanitize_f32(fr.turbulence),
-        suppression_gap: sanitize_f32(fr.suppression_gap),
+        valence: sanitize_opt_f32(fr.valence, non_finite_count),
+        arousal: sanitize_opt_f32(fr.arousal, non_finite_count),
+        turbulence: sanitize_opt_f32(fr.turbulence, non_finite_count),
+        suppression_gap: sanitize_opt_f32(fr.suppression_gap, non_finite_count),
         layer_metrics: fr
             .layer_metrics
             .iter()
-            .map(|(k, &v)| (k.clone(), sanitize_f32(v)))
+            .map(|(k, &v)| (k.clone(), sanitize_opt_f32(v, non_finite_count)))
             .collect(),
     }
 }
@@ -1072,10 +1200,10 @@ mod tests {
                     turn_id: 1,
                     token: "t1".into(),
                     in_think: false,
-                    valence: 0.0,
-                    arousal: 0.0,
-                    turbulence: 0.0,
-                    suppression_gap: 0.0,
+                    valence: Some(0.0),
+                    arousal: Some(0.0),
+                    turbulence: Some(0.0),
+                    suppression_gap: Some(0.0),
                     layer_metrics: BTreeMap::new(),
                 },
                 // Turn 2 dropped n_gen = 5; neighboring frames are n_gen = 4 (t = 5.40) and n_gen = 6 (t = 5.60)
@@ -1086,10 +1214,10 @@ mod tests {
                     turn_id: 2,
                     token: "t2_a".into(),
                     in_think: false,
-                    valence: 0.0,
-                    arousal: 0.0,
-                    turbulence: 0.0,
-                    suppression_gap: 0.0,
+                    valence: Some(0.0),
+                    arousal: Some(0.0),
+                    turbulence: Some(0.0),
+                    suppression_gap: Some(0.0),
                     layer_metrics: BTreeMap::new(),
                 },
                 NeuralFrame {
@@ -1099,10 +1227,10 @@ mod tests {
                     turn_id: 2,
                     token: "t2_b".into(),
                     in_think: false,
-                    valence: 0.0,
-                    arousal: 0.0,
-                    turbulence: 0.0,
-                    suppression_gap: 0.0,
+                    valence: Some(0.0),
+                    arousal: Some(0.0),
+                    turbulence: Some(0.0),
+                    suppression_gap: Some(0.0),
                     layer_metrics: BTreeMap::new(),
                 },
             ],
@@ -1167,10 +1295,10 @@ mod tests {
         assert!(dir.join(OFFLINE_LENS_FILE).is_file());
 
         // Inject NaN/Inf floats and clear offline_lens, then rewrite to same dir.
-        session.frames[0].valence = f32::NAN;
-        session.frames[0].arousal = f32::INFINITY;
-        session.frames[0].turbulence = f32::NEG_INFINITY;
-        session.frames[0].layer_metrics.insert("bad".into(), f32::NAN);
+        session.frames[0].valence = Some(f32::NAN);
+        session.frames[0].arousal = Some(f32::INFINITY);
+        session.frames[0].turbulence = Some(f32::NEG_INFINITY);
+        session.frames[0].layer_metrics.insert("bad".into(), Some(f32::NAN));
         session.events[0].t_mono_s = f64::NAN;
         session.offline_lens.clear();
         session.manifest.has_offline_lens = false;
@@ -1184,11 +1312,56 @@ mod tests {
         let reloaded = FlightSession::load_session_dir(&dir).expect("reload sanitized session");
         assert_eq!(reloaded.warnings, 0, "sanitized JSONL must reload with 0 warnings");
         assert!(!reloaded.has_offline_lens());
-        assert_eq!(reloaded.frames[0].valence, 0.0);
-        assert_eq!(reloaded.frames[0].arousal, 0.0);
-        assert_eq!(reloaded.frames[0].turbulence, 0.0);
-        assert_eq!(reloaded.frames[0].layer_metrics["bad"], 0.0);
+        assert_eq!(reloaded.manifest.schema, SCHEMA);
+        assert_eq!(reloaded.manifest.non_finite_sanitized, 4);
+        assert_eq!(reloaded.frames[0].valence, None);
+        assert_eq!(reloaded.frames[0].arousal, None);
+        assert_eq!(reloaded.frames[0].turbulence, None);
+        assert_eq!(reloaded.frames[0].layer_metrics["bad"], None);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v1_archive_loads_and_record_bounded_tracks_drops() {
+        let dir = temp_session_dir("v1-compat");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(MANIFEST_FILE),
+            r#"{"schema":"tachibana/flight-recorder/v1","session_id":"legacy","model_id":"m","total_frames":1,"total_events":0,"duration_s":0.0,"has_offline_lens":false,"lens_type":"","metadata":{}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join(NEURAL_FILE),
+            r#"{"t_mono_s":0.1,"ts_utc":"","n_gen":1,"turn_id":1,"token":"hi","in_think":false,"valence":0.25,"arousal":0.5,"turbulence":0.1,"suppression_gap":0.0,"layer_metrics":{"L0":1.25}}"#,
+        )
+        .unwrap();
+        fs::write(dir.join(EVENTS_FILE), "").unwrap();
+
+        let loaded = FlightSession::load_session_dir(&dir).expect("v1 archive must still load");
+        assert_eq!(loaded.frames.len(), 1);
+        assert_eq!(loaded.frames[0].valence, Some(0.25));
+        assert_eq!(loaded.frames[0].layer_metrics["L0"], Some(1.25));
+
+        let demo = FlightSession::synthetic_demo_session();
+        let rec = FlightSession::record_bounded(
+            "rec-1",
+            "tiny-dense",
+            "FP32",
+            "p",
+            demo.frames.clone(),
+            demo.events.clone(),
+            10,
+            2,
+            1,
+            Some(0.0),
+        );
+        assert_eq!(rec.manifest.received_frames, demo.frames.len());
+        assert_eq!(rec.manifest.written_frames, 10);
+        assert_eq!(rec.manifest.dropped_summary, demo.frames.len() - 10);
+        assert_eq!(rec.manifest.dropped_vectors, 2);
+        assert_eq!(rec.manifest.bus_lagged, 1);
+        assert_eq!(rec.manifest.noop_parity, Some(0.0));
         let _ = fs::remove_dir_all(&dir);
     }
 }

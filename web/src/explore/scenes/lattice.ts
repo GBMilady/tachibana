@@ -567,7 +567,8 @@ export function buildHoloLattice(input: SceneBuildInput): BuiltScene {
 
   // 4. COMPARISON OVERLAY, BASELINE DIFF GHOST, & ALTERNATE STREAM PATHS (each independently toggleable!)
   if (report) {
-    // 4a. Pinned Run B comparison stream (vivid violet-cyan wispy twin + layer divergence rungs!)
+    // 4a. Pinned Run B comparison stream (vivid violet-cyan wispy twin; no cross-basis Euclidean
+    // bridge rungs because separate `trace_flow` reports fit independent per-report 3D PCA bases).
     if (compareReport && compareReport.steps.length > 0) {
       const cmpStep = compareReport.steps[Math.min(step, compareReport.steps.length - 1)]!;
       const cmpPts = cmpStep.trajectory.slice(0, nDepths).map((pt, d) => mapToPlane(pt, d));
@@ -577,19 +578,6 @@ export function buildHoloLattice(input: SceneBuildInput): BuiltScene {
         animatedMaterials.push(cmpMat);
         progressMaterials.push(cmpMat);
         root.add(new THREE.Mesh(new THREE.TubeGeometry(cmpCurve, nDepths * 16, 0.044, 10, false), cmpMat));
-
-        // Divergence bridge rungs between Run A (gold) and Run B (violet-cyan)
-        for (let d = 0; d < Math.min(streamPts.length, cmpPts.length); d++) {
-          const dist = streamPts[d]!.distanceTo(cmpPts[d]!);
-          if (dist > 0.12) {
-            root.add(
-              new THREE.Line(
-                new THREE.BufferGeometry().setFromPoints([streamPts[d]!, cmpPts[d]!]),
-                new THREE.LineBasicMaterial({ color: p.error, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending }),
-              ),
-            );
-          }
-        }
       }
     }
 

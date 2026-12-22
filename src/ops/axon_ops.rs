@@ -2207,3 +2207,150 @@ pub fn quant_policy(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
         ))),
     }
 }
+
+// ============================================================================
+// 7. evidence_bundle (portable Merkle + Ed25519 multi-file archive)
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvidenceBundleArgs {
+    /// `"export"` (requires Operator+) or `"verify"` (read-only).
+    action: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default)]
+    receipts: Vec<String>,
+    #[serde(default)]
+    out_dir: Option<String>,
+    #[serde(default)]
+    dir: Option<String>,
+    #[serde(default)]
+    store: Option<String>,
+    #[serde(default)]
+    sign: Option<bool>,
+    #[serde(default)]
+    expected_pubkey: Option<String>,
+}
+
+pub fn evidence_bundle_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["export", "verify"],
+                "description": "Bundle action: `export` (requires operator+, builds RFC-6962 Merkle archive) or `verify` (recomputes hashes, Merkle root, rejects extra/symlinked files, checks optional Ed25519 pubkey)."
+            },
+            "label": {"type": "string", "default": "evidence-bundle", "description": "Human label stored in BUNDLE_MANIFEST.json (`export`)."},
+            "files": {"type": "array", "items": {"type": "string"}, "description": "File paths to include under `files/` (`export`)."},
+            "receipts": {"type": "array", "items": {"type": "string"}, "description": "Receipt JSON paths to include under `receipts/` (`export`)."},
+            "out_dir": {"type": "string", "description": "New or empty output directory for `export`."},
+            "dir": {"type": "string", "description": "Existing evidence bundle directory for `verify`."},
+            "store": {"type": "string", "description": "Optional provenance store directory holding Ed25519 signing key (`export` with `sign: true`)."},
+            "sign": {"type": "boolean", "default": false, "description": "Sign the bundle Merkle root with the provenance store Ed25519 key (`export`)."},
+            "expected_pubkey": {"type": "string", "description": "Optional 64-char hex Ed25519 public key required for `authenticity: verified` (`verify`)."}
+        },
+        "required": ["action"],
+        "additionalProperties": false
+    })
+}
+
+pub fn evidence_bundle(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
+    ctl.check()?;
+    let a: EvidenceBundleArgs = args(a)?;
+    match a.action.as_str() {
+        "export" => {
+            require_operator_for_provenance("evidence_bundle:export")?;
+            let out_str = a
+                .out_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| bad("evidence_bundle (export): `out_dir` is required"))?;
+            let out_dir = crate::registry::expand_home(out_str);
+            if let Some(p) = crate::auth::current_principal() {
+                p.paths.check_write(&out_dir)?;
+            }
+            let mut files_in = Vec::with_capacity(a.files.len());
+            for (idx, raw) in a.files.iter().enumerate() {
+                let p = crate::registry::expand_home(raw.trim());
+                if let Some(principal) = crate::auth::current_principal() {
+                    principal.paths.check_read(&p, &ctx.root)?;
+                }
+                let fname = p
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("file_{idx}"));
+                files_in.push((fname, p));
+            }
+            let mut receipts_in = Vec::with_capacity(a.receipts.len());
+            for (idx, raw) in a.receipts.iter().enumerate() {
+                let p = crate::registry::expand_home(raw.trim());
+                if let Some(principal) = crate::auth::current_principal() {
+                    principal.paths.check_read(&p, &ctx.root)?;
+                }
+                let fname = p
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("receipt_{idx}.json"));
+                receipts_in.push((fname, p));
+            }
+            let signing_key = if a.sign.unwrap_or(false) {
+                let store_dir = default_provenance_dir(ctx, a.store.as_deref());
+                let key = SigningKey::load_from_store(&store_dir)
+                    .or_else(|_| SigningKey::generate_in_store(&store_dir, false))
+                    .map_err(|e| bad(format!("evidence_bundle signing key: {e:#}")))?;
+                Some(key)
+            } else {
+                None
+            };
+            let label = a.label.as_deref().unwrap_or("evidence-bundle");
+            let manifest = crate::eval::bundle::export_bundle(
+                &out_dir,
+                label,
+                &files_in,
+                &receipts_in,
+                signing_key.as_ref(),
+            )
+            .map_err(|e| bad(format!("evidence_bundle (export): {e:#}")))?;
+            Ok(ctx.finish(
+                "evidence_bundle",
+                json!({
+                    "action": "export",
+                    "out_dir": out_dir.display().to_string(),
+                    "manifest": manifest,
+                }),
+                &[],
+            ))
+        }
+        "verify" => {
+            let dir_str = a
+                .dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| bad("evidence_bundle (verify): `dir` is required"))?;
+            let dir = crate::registry::expand_home(dir_str);
+            if let Some(p) = crate::auth::current_principal() {
+                p.paths.check_read(&dir, &ctx.root)?;
+            }
+            let res = crate::eval::bundle::verify_bundle(&dir, a.expected_pubkey.as_deref())
+                .map_err(|e| bad(format!("evidence_bundle (verify): {e:#}")))?;
+            Ok(ctx.finish(
+                "evidence_bundle",
+                json!({
+                    "action": "verify",
+                    "dir": dir.display().to_string(),
+                    "verification": res,
+                }),
+                &[],
+            ))
+        }
+        other => Err(bad(format!(
+            "evidence_bundle: unknown action {other:?} (expected \"export\" or \"verify\")"
+        ))),
+    }
+}

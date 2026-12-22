@@ -145,5 +145,12 @@
   "bookmark_search": {"arguments":{"action":"list"},"left_out":[]},
   "eval_receipt": {"arguments":{"action":"merkle_build","items":[{"id":1}]},"left_out":[]},
   "neuron_carve": {"arguments":{"action":"plan_and_eval","keep_ratio":0.75,"model":"tiny-dense","prompts":["hello world"]},"left_out":[]},
-  "quant_policy": {"arguments":{"action":"evaluate","container":"gguf","source":"fp16","target":"q4_k"},"left_out":[]}
+  "quant_policy": {"arguments":{"action":"evaluate","container":"gguf","source":"fp16","target":"q4_k"},"left_out":[]},
+  "compute_canary": {"arguments":{"seed":7,"shapes":{"gemm":[32,32,2],"gemv":[32,64],"quant_matvec":[32,64]}},"left_out":[]},
+  "xray_lora": {"arguments":{"adapters":[{"name":"inline-r1","pairs":[{"in_dim":4,"layer":0,"out_dim":4,"sigma":2.0,"target":"w2","u":[1.0,0.0,0.0,0.0],"v":[0.0,1.0,0.0,0.0]}]}],"energy":0.99},"left_out":[]},
+  "xray_probe": {"arguments":{"source":"tiny-dense"},"left_out":[]},
+  "xray_diff": {"arguments":{"base":"tiny-dense","coverage":"headers","target":"tiny-dense"},"left_out":[]},
+  "trace_diverge": {"arguments":{"a_tokens":[1,4,5],"b_tokens":[1,4,6],"model":"tiny-dense"},"left_out":[]},
+  "causal_sweep": {"arguments":{"action":"graph","store":"<dir>/causal_store"},"left_out":[]},
+  "evidence_bundle": {"arguments":{"action":"verify","dir":"<dir>/ev_bundle"},"left_out":[]}
 }

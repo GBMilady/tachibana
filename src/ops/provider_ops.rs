@@ -245,3 +245,44 @@ pub fn provider_remove(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let removed = ctx.providers.unregister(id).is_some();
     Ok(ctx.finish("provider_remove", json!({"id": id, "removed": removed}), &[]))
 }
+
+// ---- compute_canary ------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ComputeCanaryArgs {
+    /// Optional deterministic PRNG seed for the test matrices.
+    #[serde(default)]
+    seed: Option<u64>,
+    /// Optional shape overrides `{gemv: [r, c], gemm: [r, c, b], quant_matvec: [r, c]}`.
+    #[serde(default)]
+    shapes: Option<crate::providers::canary::CanaryShapes>,
+}
+
+pub fn compute_canary_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "seed": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Deterministic PRNG seed for canary inputs (defaults to built-in seed)."
+            },
+            "shapes": {
+                "type": "object",
+                "description": "Optional shape overrides (`gemv: [rows, cols]`, `gemm: [rows, cols, batch]`, `quant_matvec: [rows, cols]` with `cols % 32 == 0`). Defaults exceed 524,288 MACs so GPU backends execute on-device."
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
+pub fn compute_canary(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
+    ctl.check()?;
+    let a: ComputeCanaryArgs = args(a)?;
+    let seed = a.seed.unwrap_or(crate::providers::canary::DEFAULT_CANARY_SEED);
+    let shapes = a.shapes.unwrap_or_default();
+    let report = crate::providers::canary::run_compute_canary(&shapes, seed)
+        .map_err(|e| bad(format!("compute_canary: {e:#}")))?;
+    Ok(ctx.finish("compute_canary", serde_json::to_value(report)?, &[]))
+}

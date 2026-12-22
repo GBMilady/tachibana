@@ -2800,4 +2800,225 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn spherical_rmsnorm_damping_odd_even_and_frozen_bias_control() {
+        // Zero-parameter orthogonal damping limits: gamma(0) = 1.0, gamma(1) = 2*(1 - 1/sqrt(2)) ~= 0.585786.
+        assert!((analytic_rmsnorm_damping_perp(0.0) - 1.0).abs() < 1e-12);
+        let g1 = analytic_rmsnorm_damping_perp(1.0);
+        assert!((g1 - 2.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2)).abs() < 1e-12);
+        assert!((analytic_rmsnorm_damping_general(1.0, 0.0) - g1).abs() < 1e-10);
+
+        // Odd/even decomposition on symmetric +/- margins.
+        let oe = decompose_odd_even_margins(&[0.0, 1.0], &[2.5, 3.0], &[-1.5, 0.0]).unwrap();
+        assert!((oe.mean_abs_odd - 1.75).abs() < 1e-12);
+        assert!((oe.mean_abs_even - 0.5).abs() < 1e-12);
+        assert!((oe.odd_even_snr.unwrap() - 3.5).abs() < 1e-12);
+
+        // Frozen scalar output-bias control: a pure constant shift +2.0 is 100% explained by bias.
+        let cal_b = vec![-1.0, -0.5, 0.5, 1.0];
+        let cal_s: Vec<f64> = cal_b.iter().map(|&x| x + 2.0).collect();
+        let ev_b = vec![-1.5, -0.2, 0.8];
+        let ev_s: Vec<f64> = ev_b.iter().map(|&x| x + 2.0).collect();
+        let ctrl = evaluate_frozen_output_bias_control(&cal_b, &cal_s, &ev_b, &ev_s).unwrap();
+        assert!((ctrl.delta_b - 2.0).abs() < 1e-12);
+        assert_eq!(ctrl.steered_flips, 2);
+        assert_eq!(ctrl.bias_reproduced_flips, 2);
+        assert!((ctrl.fraction_explained_by_bias.unwrap() - 1.0).abs() < 1e-12);
+        assert!(!ctrl.passes_non_trivial_computation_check);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Analytical Spherical RMSNorm Curvature Damping, Odd/Even Decomposition &
+//    Frozen Scalar Output-Bias Control (zero-autograd pure-Rust diagnostics)
+// ---------------------------------------------------------------------------
+
+/// Zero-parameter spherical `RMSNorm` curvature damping factor for orthogonal perturbations
+/// (`cos(h, v) == 0`):
+/// `gamma_perp(rho) = (2 / rho^2) * (1 - 1 / sqrt(1 + rho^2))`, with limit `1.0` as `rho -> 0`.
+pub fn analytic_rmsnorm_damping_perp(rho: f64) -> f64 {
+    let r = rho.abs();
+    if !r.is_finite() {
+        return f64::NAN;
+    }
+    if r < 1e-5 {
+        // Taylor: 1 - (3/4) rho^2 + (5/8) rho^4
+        let r2 = r * r;
+        return 1.0 - 0.75 * r2 + 0.625 * r2 * r2;
+    }
+    let r2 = r * r;
+    (2.0 / r2) * (1.0 - 1.0 / (1.0 + r2).sqrt())
+}
+
+/// General-angle spherical `RMSNorm` curvature damping factor for arbitrary alignment
+/// `cos_theta = cos(h, v)` (recommended for narrow small models `d <= 256` where `cos_theta`
+/// is non-negligible): ratio of exact symmetric radial curvature to its 2nd-order Taylor term.
+pub fn analytic_rmsnorm_damping_general(rho: f64, cos_theta: f64) -> f64 {
+    let r = rho.abs();
+    let c = cos_theta.clamp(-1.0, 1.0);
+    if !r.is_finite() {
+        return f64::NAN;
+    }
+    if r < 1e-5 {
+        return 1.0;
+    }
+    let r2 = r * r;
+    let taylor = 0.5 * r2 * (3.0 * c * c - 1.0);
+    if taylor.abs() < 1e-12 {
+        return analytic_rmsnorm_damping_perp(r);
+    }
+    let d_pos = (1.0 + 2.0 * r * c + r2).max(1e-18).sqrt();
+    let d_neg = (1.0 - 2.0 * r * c + r2).max(1e-18).sqrt();
+    let exact = 0.5 * ((1.0 + r * c) / d_pos + (1.0 - r * c) / d_neg) - 1.0;
+    exact / taylor
+}
+
+/// Exact symmetric `±v` Odd/Even response decomposition across a batch of margins.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OddEvenReport {
+    pub n_items: usize,
+    pub odd: Vec<f64>,
+    pub even: Vec<f64>,
+    pub mean_abs_odd: f64,
+    pub mean_abs_even: f64,
+    pub rms_odd: f64,
+    pub rms_even: f64,
+    /// `mean(|O|) / mean(|E|)`, `None` when `mean(|E|) == 0`.
+    pub odd_even_snr: Option<f64>,
+    /// Fraction of quadratic response energy sitting in nonlinear even curvature: `E_rms^2 / (O_rms^2 + E_rms^2)`.
+    pub even_energy_share: Option<f64>,
+}
+
+/// Computes `O_i = (m(+v) - m(-v)) / 2` and `E_i = (m(+v) + m(-v)) / 2 - m(0)` with zero backprop.
+pub fn decompose_odd_even_margins(m_zero: &[f64], m_pos: &[f64], m_neg: &[f64]) -> Result<OddEvenReport> {
+    if m_zero.is_empty() || m_zero.len() != m_pos.len() || m_zero.len() != m_neg.len() {
+        bail!("decompose_odd_even_margins: m_zero, m_pos, and m_neg must be non-empty and equal length");
+    }
+    if m_zero.iter().chain(m_pos).chain(m_neg).any(|v| !v.is_finite()) {
+        bail!("decompose_odd_even_margins: margins must be finite");
+    }
+    let n = m_zero.len();
+    let mut odd = Vec::with_capacity(n);
+    let mut even = Vec::with_capacity(n);
+    let (mut sum_abs_o, mut sum_abs_e, mut sq_o, mut sq_e) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for i in 0..n {
+        let o = 0.5 * (m_pos[i] - m_neg[i]);
+        let e = 0.5 * (m_pos[i] + m_neg[i]) - m_zero[i];
+        odd.push(o);
+        even.push(e);
+        sum_abs_o += o.abs();
+        sum_abs_e += e.abs();
+        sq_o += o * o;
+        sq_e += e * e;
+    }
+    let nf = n as f64;
+    let mean_abs_odd = sum_abs_o / nf;
+    let mean_abs_even = sum_abs_e / nf;
+    let rms_odd = (sq_o / nf).sqrt();
+    let rms_even = (sq_e / nf).sqrt();
+    let odd_even_snr = if mean_abs_even > 1e-12 {
+        Some(mean_abs_odd / mean_abs_even)
+    } else {
+        None
+    };
+    let denom = sq_o + sq_e;
+    let even_energy_share = if denom > 0.0 { Some(sq_e / denom) } else { None };
+    Ok(OddEvenReport {
+        n_items: n,
+        odd,
+        even,
+        mean_abs_odd,
+        mean_abs_even,
+        rms_odd,
+        rms_even,
+        odd_even_snr,
+        even_energy_share,
+    })
+}
+
+/// Result of the frozen scalar output-bias control: checks whether steering decision flips are
+/// merely reproduced by adding a constant logit threshold shift `delta_b` fitted on calibration items.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrozenBiasControlReport {
+    pub cal_items: usize,
+    pub eval_items: usize,
+    /// Constant shift `mean(cal_steer - cal_base)` fitted strictly on calibration items.
+    pub delta_b: f64,
+    /// Number of held-out items whose decision sign (`margin > 0`) flipped under steering.
+    pub steered_flips: usize,
+    /// Number of held-out items whose decision sign flipped under constant `m_base + delta_b`.
+    pub bias_flips: usize,
+    /// Number of steered flips identically reproduced by `m_base + delta_b`.
+    pub bias_reproduced_flips: usize,
+    /// `bias_reproduced_flips / steered_flips`, `None` when `steered_flips == 0`.
+    pub fraction_explained_by_bias: Option<f64>,
+    /// True when steering produced at least one flip and fewer than 80% were reproduced by a constant bias.
+    pub passes_non_trivial_computation_check: bool,
+}
+
+/// Evaluates whether held-out decision flips from an internal steering edit are distinguishable
+/// from a trivial constant output-logit shift `delta_b` fitted on disjoint calibration items.
+pub fn evaluate_frozen_output_bias_control(
+    cal_base: &[f64],
+    cal_steer: &[f64],
+    eval_base: &[f64],
+    eval_steer: &[f64],
+) -> Result<FrozenBiasControlReport> {
+    if cal_base.is_empty() || cal_base.len() != cal_steer.len() {
+        bail!("evaluate_frozen_output_bias_control: cal_base and cal_steer must be non-empty and equal length");
+    }
+    if eval_base.is_empty() || eval_base.len() != eval_steer.len() {
+        bail!("evaluate_frozen_output_bias_control: eval_base and eval_steer must be non-empty and equal length");
+    }
+    if cal_base
+        .iter()
+        .chain(cal_steer)
+        .chain(eval_base)
+        .chain(eval_steer)
+        .any(|v| !v.is_finite())
+    {
+        bail!("evaluate_frozen_output_bias_control: margins must be finite");
+    }
+    let delta_b = cal_steer
+        .iter()
+        .zip(cal_base)
+        .map(|(&s, &b)| s - b)
+        .sum::<f64>()
+        / (cal_base.len() as f64);
+
+    let (mut steered_flips, mut bias_flips, mut bias_reproduced_flips) = (0usize, 0usize, 0usize);
+    for (&b, &s) in eval_base.iter().zip(eval_steer) {
+        let base_pos = b > 0.0;
+        let steer_pos = s > 0.0;
+        let bias_pos = (b + delta_b) > 0.0;
+        let s_flip = steer_pos != base_pos;
+        let b_flip = bias_pos != base_pos;
+        if s_flip {
+            steered_flips += 1;
+            if b_flip && bias_pos == steer_pos {
+                bias_reproduced_flips += 1;
+            }
+        }
+        if b_flip {
+            bias_flips += 1;
+        }
+    }
+    let fraction_explained_by_bias = if steered_flips > 0 {
+        Some(bias_reproduced_flips as f64 / steered_flips as f64)
+    } else {
+        None
+    };
+    let passes_non_trivial_computation_check =
+        steered_flips > 0 && fraction_explained_by_bias.map(|f| f < 0.80).unwrap_or(false);
+    Ok(FrozenBiasControlReport {
+        cal_items: cal_base.len(),
+        eval_items: eval_base.len(),
+        delta_b,
+        steered_flips,
+        bias_flips,
+        bias_reproduced_flips,
+        fraction_explained_by_bias,
+        passes_non_trivial_computation_check,
+    })
 }

@@ -1,7 +1,7 @@
 # Lab Workflows, TachibanaScript Notebooks & Scheduler
 
 Tachibana's Lab (`5 Lab`) is a four-mode research studio:
-1. **Form** — generated schema form for all 147 operations.
+1. **Form** — generated schema form for all 154 operations.
 2. **Compositor (DAG)** — visual node-graph canvas where users and agents assemble, wire, auto-layout, execute, save, and export directed acyclic graphs (`WorkflowGraph`).
 3. **Notebook (Script)** — Jupyter-style multi-cell IDE running **TachibanaScript** with CodeMirror 6 editing, persistent kernel variables, and bidirectional DAG compilation.
 4. **Schedules & Timers** — cron, interval, and one-shot timer scheduler for workflows, scripts/notebooks, harness playbooks, and single operations.
@@ -17,7 +17,7 @@ A `WorkflowGraph` (`schema: "tachibana/workflow/v1"`) consists of typed `nodes` 
 | Kind | Role & Configuration |
 |---|---|
 | `input` | Typed parameter and literal source; runtime values override via `workflow_run {inputs}` (matched by node ID or top-level key). |
-| `op` | Invokes any of the 147 registered Tachibana operations locally or on a cluster peer (`node: "local" \| "auto" \| "<peer>"`); finished job ops auto-unwrap their `result`. |
+| `op` | Invokes any of the 154 registered Tachibana operations locally or on a cluster peer (`node: "local" \| "auto" \| "<peer>"`); finished job ops auto-unwrap their `result`. |
 | `transform` | Pure JSON dataflow node (`extract`, `merge`, `template`, `math`, `filter`, `sort_top`, `diff_json`, `switch`). |
 | `fanout` | Parallel map of an operation over an input array (`items`, `item_arg`, `base_arguments`, optional `node` target; capped at 512 items and 16 concurrent workers). |
 | `script` | Evaluates inline TachibanaScript with incoming wired edges bound directly as scope variables (`vars`). |

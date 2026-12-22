@@ -70,6 +70,10 @@ struct NodeAddArgs {
     tags: Vec<String>,
     #[serde(default)]
     insecure_tls: bool,
+    #[serde(default)]
+    ca_cert_path: Option<String>,
+    #[serde(default)]
+    expected_pubkey: Option<String>,
     #[serde(default = "default_true")]
     probe: bool,
 }
@@ -83,6 +87,8 @@ pub fn cluster_node_add_schema() -> Value {
             "token": {"type": "string", "description": "Scoped Bearer API key (`tch_<token>`) minted on the peer node."},
             "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional labels such as ['arm64', 'high-ram', 'homelab']."},
             "insecure_tls": {"type": "boolean", "default": false, "description": "Accept self-signed TLS certificates on this peer (homelab networks only)."},
+            "ca_cert_path": {"type": "string", "description": "Optional path to a PEM CA certificate bundle trusted for this peer (in addition to bundled WebPKI roots), avoiding `insecure_tls: true` for private CAs."},
+            "expected_pubkey": {"type": "string", "description": "Optional pinned 64-char hex Ed25519 public key expected from this peer; mismatches are marked `pubkey_mismatch` and excluded from `auto` placement."},
             "probe": {"type": "boolean", "default": true, "description": "Immediately probe the peer after registration (default true)."}
         },
         "required": ["name", "url"],
@@ -92,7 +98,16 @@ pub fn cluster_node_add_schema() -> Value {
 
 pub fn cluster_node_add(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
     let a: NodeAddArgs = args(a)?;
-    let cfg = ctx.cluster.upsert_peer(&a.name, &a.url, a.token, a.tags, a.insecure_tls)?;
+    if let Some(ref ca) = a.ca_cert_path {
+        let t = ca.trim();
+        if !t.is_empty() {
+            let p = crate::registry::expand_home(t);
+            if let Some(principal) = crate::auth::current_principal() {
+                principal.paths.check_read(&p, &ctx.root)?;
+            }
+        }
+    }
+    let cfg = ctx.cluster.upsert_peer_with_pubkey(&a.name, &a.url, a.token, a.tags, a.insecure_tls, a.ca_cert_path, a.expected_pubkey)?;
     let snapshot = if a.probe {
         let snap = crate::cluster::ClusterManager::probe_peer(&cfg);
         let (local_id, _, _) = ctx.cluster.local_identity();
@@ -114,6 +129,8 @@ pub fn cluster_node_add(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
                 "tags": cfg.tags,
                 "has_token": cfg.token.as_ref().map(|t| !t.is_empty()).unwrap_or(false),
                 "insecure_tls": cfg.insecure_tls,
+                "ca_cert_path": cfg.ca_cert_path,
+                "expected_pubkey": cfg.expected_pubkey,
             },
             "snapshot": snapshot,
         }),
@@ -158,6 +175,8 @@ struct DispatchArgs {
     arguments: Value,
     #[serde(default = "default_timeout")]
     timeout_s: u64,
+    #[serde(default)]
+    attest: bool,
 }
 
 fn default_auto() -> String {
@@ -174,7 +193,8 @@ pub fn cluster_dispatch_schema() -> Value {
             "node": {"type": "string", "default": "auto", "description": "Target node name/id, 'local', or 'auto' (picks the online node with the requested model and most free memory)."},
             "op": {"type": "string", "description": "Operation name to execute on the chosen node."},
             "arguments": {"type": "object", "description": "Arguments JSON object forwarded to the operation."},
-            "timeout_s": {"type": "integer", "minimum": 1, "maximum": 3600, "default": 120, "description": "Remote HTTP timeout in seconds (default 120)."}
+            "timeout_s": {"type": "integer", "minimum": 1, "maximum": 3600, "default": 120, "description": "Remote HTTP timeout in seconds (default 120)."},
+            "attest": {"type": "boolean", "default": false, "description": "Attach an Ed25519 cryptographic attestation signed by the persistent node key over `{op, node, arguments_sha256, result_sha256, nonce}`."}
         },
         "required": ["op"],
         "additionalProperties": false
@@ -196,9 +216,17 @@ pub fn cluster_dispatch(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
         &caller,
         &a.node,
         &a.op,
-        arguments,
+        arguments.clone(),
         a.timeout_s.clamp(1, 3600),
     )?;
+    let attestation = if a.attest {
+        Some(
+            ctx.cluster
+                .sign_dispatch_attestation(&a.op, &resolved_node, &arguments, &result)?,
+        )
+    } else {
+        None
+    };
     Ok(ctx.finish(
         "cluster_dispatch",
         json!({
@@ -206,6 +234,7 @@ pub fn cluster_dispatch(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
             "node": resolved_node,
             "op": a.op,
             "result": result,
+            "attestation": attestation,
         }),
         &[],
     ))

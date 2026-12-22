@@ -15,6 +15,7 @@
 //! (models x variants x datasets on several threads, QAT delta, paired model deltas) and
 //! `compare` (run-to-run regression verdict).
 
+pub mod bundle;
 pub mod compare;
 pub mod data;
 pub mod merge;

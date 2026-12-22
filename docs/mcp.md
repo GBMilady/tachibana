@@ -533,6 +533,13 @@ a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell 
 | `eval_receipt` | sync | **`action`** (`"keygen" \| "rotate_key" \| "revoke_key" \| "trust_list" \| "merkle_build" \| "merkle_prove" \| "merkle_verify" \| "sign" \| "verify"`), `store?`, `file?`, `out_path?`, `items?`, `proof?`, `receipt?`, `gates?`, `expected_pubkey?` | RFC-6962 Merkle root/proof, IEEE-754 canonical Ed25519 signed receipt, directed key-rotation trust resolution, and `PolicyGate` results |
 | `neuron_carve` | sync | **`action`** (`"plan_and_eval" \| "gram_union" \| "sketch_subspace"`), `model?`, `prompts?`, `eval_prompts?`, `keep_ratio?`, `keep_k?`, `ridge_lambda?`, `layers?`, `domains?`, `vectors?`, `sketch_dim?`, `rank?`, `charts?` | sequential layer-by-layer 0-SGD Wanda + parent-anchored Cholesky Ridge carving report, additive Gram union + Energy-Balanced SVD, or FWHT/SRHT subspace sketch |
 | `quant_policy` | sync | **`action`** (`"evaluate" \| "sweep" \| "matrix" \| "list_schemes"`), `source?`, `target?`, `container?` (`"safetensors" \| "gguf" \| "lnm2" \| "onnx" \| "npz"`) | container-accurate parent-to-shard quantization conversion severity, size ratio, and double-quantization diagnostics |
+| `compute_canary` | sync | `seed?`, `shapes?` (`{gemv?, gemm?, quant_matvec?}`) | `verdict` (`"pass"` / `"fail"`), `executed_on`, and `f64`-checked per-kernel `gemv` / `gemm` / `Q4_0` rounding bounds |
+| `xray_lora` | sync | **`adapters`** (LNLR / PEFT / safetensors paths or inline/rank-1 specs), `reference?`, `energy?` | exact matrix-free factored QR-SVD spectra, N64 `SCRATCH_MAX` cartridge budgets, bank `overlap` collision matrix, and `quant_damage` |
+| `xray_probe` | sync | **`source`** (local path/model ID or `{repo, revision?, file}`), `max_bytes?` | zero-full-load container format, tensor catalog, dtype/layer breakdown, and byte-budget telemetry |
+| `xray_diff` | sync | **`base`**, **`target`**, `coverage?` (`"headers" \| "sampled" \| "full"`), `tensors?`, `max_tensors?`, `max_bytes?` | streaming weight diff with canonical tensor matching, directional `alpha`/`R²`, and coverage-honest verdict |
+| `trace_diverge` | sync | **`model`**, `a_tokens?`/`a_text?`, `b_tokens?`/`b_text?`, `references?`, `sites?`, `align?`, `quant?`, `top_k?` | full-dimension per-site `l2`, `rel_l2`, angular `d`, excess `x` (`null` if `< 10` refs), and `full_vocab_kl` |
+| `causal_sweep` | sync | **`action`** (`"commit" \| "run" \| "score" \| "graph"`), `store?`, `spec?`, `forecast?`, `gold_hash?`, `commitment_id?`, arms/gold | hash-chained pre-commitment, sham bit-parity + restoration hash, 4-way FIX/BREAK + Holm–Bonferroni score, or receipt-only causal graph |
+| `evidence_bundle` | sync | **`action`** (`"export" \| "verify"`), `label?`, `files?`, `receipts?`, `out_dir?`, `dir?`, `store?`, `sign?`, `expected_pubkey?` | RFC-6962 Merkle evidence bundle manifest (`export`, operator+) or independent tamper/symlink/extra-file/Ed25519 verification (`verify`) |
 
 - Streamable HTTP MCP is served at `POST /mcp` and `GET /mcp` by `tachibana serve` ([agent-harness.md](agent-harness.md)); `tools/list` includes safety `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), and `resources/list` / `resources/read` expose `tachibana://artifact/<id>` URIs.
 - `events` keeps nothing between calls: hand the `cursor` of one answer to the next call
@@ -566,16 +573,21 @@ a topic is matched by prefix. Events are deltas: after a `gap` (the reader fell 
   `finished` on `call:<call_id>`, where the call id over MCP is the request id. `progress`
   is coalesced: one event per label and per half percent of the total.
 
-That is 147 operations: 18 from the first headless pass, 40 wrapped library tools, 6 for
+That is 154 operations: 18 from the first headless pass, 40 wrapped library tools, 6 for
 flag and capture, 5 for the governor, 4 for Cart-LoRA adapters, 4 for settings, 8 for runs,
 6 for a front end, 8 for security and audit, 5 for cluster federation, 3 for external inference
 providers, 6 for the autonomous agent harness and artifacts, 11 for Lab DAG workflows and
 dataflow, 8 for TachibanaScript, notebooks, and scheduled timers, 9 for static X-Ray,
 tuned lens, skeptical steering controls, relief-valve steering guard, windowed interoception,
-flight-recorder replay, hybrid anatomy, warm-prefix splicing, and GPU exclusivity, and 6 for
+flight-recorder replay, hybrid anatomy, warm-prefix splicing, and GPU exclusivity, 6 for
 streaming weight merging, multi-kind vector bookmarks, signed Merkle evaluation receipts,
-zero-SGD neuron carving and FWHT/SRHT sketching, and quantization conversion policy. A new op is one `OpDef` line in
-`ops::OPS`, and `tools/list` and the CLI's `--help` follow from it.
+zero-SGD neuron carving and FWHT/SRHT sketching, and quantization conversion policy, and 7
+for the hardware numeric compute canary (`compute_canary`), factored LoRA/LNLR spectral
+forensics (`xray_lora`), zero-full-load checkpoint probing and diffing (`xray_probe`,
+`xray_diff`), full-dimension residual divergence (`trace_diverge`), pre-committed causal
+sweeps (`causal_sweep`), and signed Merkle evidence bundles (`evidence_bundle`).
+A new op is one `OpDef` line in `ops::OPS`, and `tools/list` and the CLI's `--help` follow
+from it.
 
 `verify` is the `golden_check.json` comparison of `tests/parity.rs` as an operation
 (top-8 logit MAE < 1e-4, max error < 1e-3, identical argmax and top-5).

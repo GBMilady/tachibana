@@ -1161,6 +1161,40 @@ fn op_output_ports(op_name: &str) -> Vec<PortDescriptor> {
             port("report", "report", "object", false, "Sweep or full N x N policy matrix report"),
             port("catalog", "catalog", "object", false, "Complete catalog of recognized quantization schemes and containers"),
         ],
+        "compute_canary" => vec![
+            port("verdict", "verdict", "string", false, "Numeric canary verdict (`pass` or `fail`)"),
+            port("cases", "cases", "array", false, "Per-kernel GEMV/GEMM/Q4_0 error-over-bound results"),
+        ],
+        "xray_lora" => vec![
+            port("adapters", "adapters", "array", false, "Per-adapter QR-SVD spectra, effective ranks, and N64 cartridge budgets"),
+            port("overlap", "overlap", "array", false, "Matrix-free pairwise bank/adapter cosine overlap matrix"),
+            port("quant_damage", "quant damage", "array", false, "FP32-reference vs packed quantization spectral error entries"),
+        ],
+        "xray_probe" => vec![
+            port("format", "format", "string", false, "Detected container format (safetensors, safetensors_sharded, gguf)"),
+            port("tensor_count", "tensor count", "number", false, "Total indexed tensor count"),
+            port("tensors", "tensors", "array", false, "Indexed tensor metadata entries"),
+        ],
+        "xray_diff" => vec![
+            port("verdict", "verdict", "string", false, "Strict coverage-honest diff verdict"),
+            port("summary", "summary", "object", false, "Aggregate weight diff statistics"),
+            port("tensors", "tensors", "array", false, "Per-tensor L2, rel_l2, cosine, alpha, and R² diff rows"),
+        ],
+        "trace_diverge" => vec![
+            port("sites", "sites", "array", false, "Per-site full-dimension L2, rel_l2, angular D, and excess X divergence rows"),
+            port("full_vocab_kl", "full vocab KL", "number", false, "Full-vocabulary next-token KL(P_A || P_B)"),
+            port("different_context", "different context", "boolean", false, "True when compared inputs differ"),
+        ],
+        "causal_sweep" => vec![
+            port("commitment", "commitment", "object", false, "Hash-chained pre-intervention commitment record"),
+            port("run", "run", "object", false, "Executed 4-arm sweep record with sham parity and restoration hashes"),
+            port("score", "score", "object", false, "Gold-hash-verified 4-way FIX/BREAK and Holm-Bonferroni score"),
+            port("graph", "graph", "object", false, "Receipt-only Feature -> Error causal graph"),
+        ],
+        "evidence_bundle" => vec![
+            port("manifest", "manifest", "object", false, "Exported RFC-6962 Merkle evidence bundle manifest"),
+            port("verification", "verification", "object", false, "Independent bundle integrity & Ed25519 authenticity verification result"),
+        ],
         _ => vec![port("report", "report", "object", false, "Operation output payload")],
     };
     out.extend(specific);

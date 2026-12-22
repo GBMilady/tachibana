@@ -45,11 +45,11 @@ export interface NeuralFrame {
   turn_id: number;
   token: string;
   in_think: boolean;
-  valence: number;
-  arousal: number;
-  turbulence: number;
-  suppression_gap: number;
-  layer_metrics: Record<string, number>;
+  valence?: number | null;
+  arousal?: number | null;
+  turbulence?: number | null;
+  suppression_gap?: number | null;
+  layer_metrics: Record<string, number | null | undefined>;
 }
 
 export interface EventPin {
@@ -611,13 +611,18 @@ export function FlightRecorderBar({
     for (let i = 0; i < frames.length; i++) {
       const fr = frames[i]!;
       const x = xForFrame(i, frames.length).toFixed(1);
-      const vNorm = (Math.max(-1, Math.min(1, fr.valence)) + 1) * 0.5;
-      const aNorm = Math.max(0, Math.min(1, fr.arousal));
-      const tNorm = Math.max(0, Math.min(1, fr.turbulence));
-
-      valPts.push(`${x},${(yBottom - vNorm * usableH).toFixed(1)}`);
-      aroPts.push(`${x},${(yBottom - aNorm * usableH).toFixed(1)}`);
-      turbPts.push(`${x},${(yBottom - tNorm * usableH).toFixed(1)}`);
+      if (typeof fr.valence === "number" && Number.isFinite(fr.valence)) {
+        const vNorm = (Math.max(-1, Math.min(1, fr.valence)) + 1) * 0.5;
+        valPts.push(`${x},${(yBottom - vNorm * usableH).toFixed(1)}`);
+      }
+      if (typeof fr.arousal === "number" && Number.isFinite(fr.arousal)) {
+        const aNorm = Math.max(0, Math.min(1, fr.arousal));
+        aroPts.push(`${x},${(yBottom - aNorm * usableH).toFixed(1)}`);
+      }
+      if (typeof fr.turbulence === "number" && Number.isFinite(fr.turbulence)) {
+        const tNorm = Math.max(0, Math.min(1, fr.turbulence));
+        turbPts.push(`${x},${(yBottom - tNorm * usableH).toFixed(1)}`);
+      }
     }
     return {
       valence: valPts.join(" "),
@@ -1019,13 +1024,13 @@ export function FlightRecorderBar({
             </span>
             <span className="muted">turn {currentFrame.turn_id}</span>
             <span className="muted">n={currentFrame.n_gen}</span>
-            <span className="fr-kv-v">V {currentFrame.valence.toFixed(2)}</span>
-            <span className="fr-kv-a">A {currentFrame.arousal.toFixed(2)}</span>
-            <span className="fr-kv-t">T {currentFrame.turbulence.toFixed(2)}</span>
-            <span className="fr-kv-g">gap {currentFrame.suppression_gap.toFixed(2)}</span>
+            <span className="fr-kv-v">V {typeof currentFrame.valence === "number" && Number.isFinite(currentFrame.valence) ? currentFrame.valence.toFixed(2) : "—"}</span>
+            <span className="fr-kv-a">A {typeof currentFrame.arousal === "number" && Number.isFinite(currentFrame.arousal) ? currentFrame.arousal.toFixed(2) : "—"}</span>
+            <span className="fr-kv-t">T {typeof currentFrame.turbulence === "number" && Number.isFinite(currentFrame.turbulence) ? currentFrame.turbulence.toFixed(2) : "—"}</span>
+            <span className="fr-kv-g">gap {typeof currentFrame.suppression_gap === "number" && Number.isFinite(currentFrame.suppression_gap) ? currentFrame.suppression_gap.toFixed(2) : "—"}</span>
             {Object.entries(currentFrame.layer_metrics).map(([k, v]) => (
               <span key={k} className="fr-metric-chip muted">
-                {k}={v.toFixed(2)}
+                {k}={typeof v === "number" && Number.isFinite(v) ? v.toFixed(2) : "—"}
               </span>
             ))}
           </div>

@@ -1,7 +1,7 @@
 {
   "about": {
     "name": "tachibana",
-    "operations": 147,
+    "operations": 154,
     "root": "tests/fixtures/root_tiny",
     "root_source": "command line",
     "strict_root": false,
@@ -6515,6 +6515,48 @@
       "kind": "sync",
       "name": "quant_policy",
       "summary": "Read-only parent -> target quantization policy matrix and container compatibility engine across SafeTensors, GGUF, LNM2, ONNX, and NPZ."
+    },
+    {
+      "group": 13,
+      "kind": "sync",
+      "name": "compute_canary",
+      "summary": "Deterministic f64-checked numeric canary for active CPU/GPU compute backends (FP32 GEMV, GEMM, and fused Q4_0 matvec)."
+    },
+    {
+      "group": 11,
+      "kind": "sync",
+      "name": "xray_lora",
+      "summary": "Exact matrix-free factored QR-SVD spectral forensics for LNLR Cart-LoRA cartridges, HuggingFace PEFT/rsLoRA adapters, bank overlap matrices, and FP32-vs-packed quantization damage."
+    },
+    {
+      "group": 4,
+      "kind": "sync",
+      "name": "xray_probe",
+      "summary": "Zero-full-load checkpoint header & tensor catalog probe over local SafeTensors/GGUF or allowlisted remote HuggingFace HTTP 206 Range sources."
+    },
+    {
+      "group": 4,
+      "kind": "sync",
+      "name": "xray_diff",
+      "summary": "Streaming local or remote HTTP 206 checkpoint weight diff with canonical tensor matching, directional alpha/R², and strict coverage honesty."
+    },
+    {
+      "group": 8,
+      "kind": "sync",
+      "name": "trace_diverge",
+      "summary": "Full-dimension per-site residual divergence (L2, rel_l2, angular D, background-excess X with n>=10 null guard, full-vocab KL) between two prompts."
+    },
+    {
+      "group": 9,
+      "kind": "sync",
+      "name": "causal_sweep",
+      "summary": "Pre-committed, hash-chained causal intervention sweeps with sham bit-parity, measured restoration hash, gold-hash 4-way FIX/BREAK scoring, and receipt-only causal graph."
+    },
+    {
+      "group": 1,
+      "kind": "sync",
+      "name": "evidence_bundle",
+      "summary": "Export and independently verify RFC-6962 Merkle-hashed, optionally Ed25519-signed multi-file evidence bundles rejecting symlinks, tampering, or unmanifested files."
     }
   ],
   "schema": "lain-eval/describe/v1",

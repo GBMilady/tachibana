@@ -688,6 +688,33 @@ struct SteerControlsArgs {
     model_hint: Option<String>,
     #[serde(default)]
     calibrated_dose: Option<f32>,
+    /// Step radii `rho = ||alpha * v|| / ||h||` for `curvature_audit`.
+    #[serde(default)]
+    rhos: Option<Vec<f64>>,
+    /// Optional cosine alignment `cos(h, v)` for narrow-model general-angle damping.
+    #[serde(default)]
+    cos_theta: Option<f64>,
+    /// Baseline margins `m(0)` for symmetric Odd/Even decomposition (`curvature_audit`).
+    #[serde(default)]
+    margins_zero: Option<Vec<f64>>,
+    /// Positive-step margins `m(+v)` for `curvature_audit`.
+    #[serde(default)]
+    margins_pos: Option<Vec<f64>>,
+    /// Negative-step margins `m(-v)` for `curvature_audit`.
+    #[serde(default)]
+    margins_neg: Option<Vec<f64>>,
+    /// Calibration baseline margins for frozen scalar output-bias control (`curvature_audit`).
+    #[serde(default)]
+    cal_base: Option<Vec<f64>>,
+    /// Calibration steered margins for frozen scalar output-bias control (`curvature_audit`).
+    #[serde(default)]
+    cal_steer: Option<Vec<f64>>,
+    /// Held-out baseline margins for frozen scalar output-bias control (`curvature_audit`).
+    #[serde(default)]
+    eval_base: Option<Vec<f64>>,
+    /// Held-out steered margins for frozen scalar output-bias control (`curvature_audit`).
+    #[serde(default)]
+    eval_steer: Option<Vec<f64>>,
 }
 
 pub fn steer_controls_schema() -> Value {
@@ -696,8 +723,8 @@ pub fn steer_controls_schema() -> Value {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["evaluate", "orthogonal_null", "dose_curve", "export_gguf_pair"],
-                "description": "Control operation: paired diff-in-means + LODO + permutation null (`evaluate`), matched orthogonal null synthesis (`orthogonal_null`), relative-norm dose-coherence window analysis (`dose_curve`), or calibrated GGUF v3 target+null export (`export_gguf_pair`)."
+                "enum": ["evaluate", "orthogonal_null", "dose_curve", "export_gguf_pair", "curvature_audit"],
+                "description": "Control operation: paired diff-in-means + LODO + permutation null (`evaluate`), matched orthogonal null synthesis (`orthogonal_null`), relative-norm dose-coherence window analysis (`dose_curve`), calibrated GGUF v3 target+null export (`export_gguf_pair`), or zero-autograd spherical RMSNorm damping + Odd/Even + frozen output-bias control (`curvature_audit`)."
             },
             "samples": {
                 "type": "array",
@@ -719,7 +746,16 @@ pub fn steer_controls_schema() -> Value {
             "out_dir": {"type": "string", "description": "Output directory for calibrated GGUF v3 target+null pair (`export_gguf_pair`)."},
             "label": {"type": "string", "description": "Semantic steering axis label for `export_gguf_pair`."},
             "model_hint": {"type": "string", "default": "generic", "description": "Model architecture hint written into `controlvector.model_hint`."},
-            "calibrated_dose": {"type": "number", "default": 0.1, "description": "Calibrated relative steering dose written into GGUF metadata."}
+            "calibrated_dose": {"type": "number", "default": 0.1, "description": "Calibrated relative steering dose written into GGUF metadata."},
+            "rhos": {"type": "array", "items": {"type": "number"}, "description": "Dimensionless step radii `rho = ||alpha * v|| / ||h||` for spherical RMSNorm damping (`curvature_audit`)."},
+            "cos_theta": {"type": "number", "minimum": -1.0, "maximum": 1.0, "default": 0.0, "description": "Optional alignment `cos(h, v)` for general-angle spherical damping on narrow models (`curvature_audit`)."},
+            "margins_zero": {"type": "array", "items": {"type": "number"}, "description": "Baseline margins `m(0)` for symmetric Odd/Even decomposition (`curvature_audit`)."},
+            "margins_pos": {"type": "array", "items": {"type": "number"}, "description": "Positive-step margins `m(+v)` for symmetric Odd/Even decomposition (`curvature_audit`)."},
+            "margins_neg": {"type": "array", "items": {"type": "number"}, "description": "Negative-step margins `m(-v)` for symmetric Odd/Even decomposition (`curvature_audit`)."},
+            "cal_base": {"type": "array", "items": {"type": "number"}, "description": "Calibration baseline margins for frozen scalar output-bias control (`curvature_audit`)."},
+            "cal_steer": {"type": "array", "items": {"type": "number"}, "description": "Calibration steered margins for frozen scalar output-bias control (`curvature_audit`)."},
+            "eval_base": {"type": "array", "items": {"type": "number"}, "description": "Held-out baseline margins for frozen scalar output-bias control (`curvature_audit`)."},
+            "eval_steer": {"type": "array", "items": {"type": "number"}, "description": "Held-out steered margins for frozen scalar output-bias control (`curvature_audit`)."}
         },
         "required": ["action"],
         "additionalProperties": false
@@ -889,8 +925,63 @@ pub fn steer_controls(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
                 &[],
             ))
         }
+        "curvature_audit" => {
+            ctl.check()?;
+            let cos_theta = a.cos_theta.unwrap_or(0.0);
+            let damping = a.rhos.map(|rhos| {
+                rhos.into_iter()
+                    .map(|rho| {
+                        json!({
+                            "rho": rho,
+                            "gamma_perp": crate::steer::controls::analytic_rmsnorm_damping_perp(rho),
+                            "gamma_general": crate::steer::controls::analytic_rmsnorm_damping_general(rho, cos_theta),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let odd_even = match (a.margins_zero, a.margins_pos, a.margins_neg) {
+                (Some(z), Some(p), Some(n)) => Some(
+                    crate::steer::controls::decompose_odd_even_margins(&z, &p, &n)
+                        .map_err(|e| bad(format!("steer_controls (curvature_audit): {e:#}")))?,
+                ),
+                (None, None, None) => None,
+                _ => {
+                    return Err(bad(
+                        "steer_controls (curvature_audit): provide all of `margins_zero`, `margins_pos`, and `margins_neg`",
+                    ));
+                }
+            };
+            let frozen_bias = match (a.cal_base, a.cal_steer, a.eval_base, a.eval_steer) {
+                (Some(cb), Some(cs), Some(eb), Some(es)) => Some(
+                    crate::steer::controls::evaluate_frozen_output_bias_control(&cb, &cs, &eb, &es)
+                        .map_err(|e| bad(format!("steer_controls (curvature_audit): {e:#}")))?,
+                ),
+                (None, None, None, None) => None,
+                _ => {
+                    return Err(bad(
+                        "steer_controls (curvature_audit): provide all of `cal_base`, `cal_steer`, `eval_base`, and `eval_steer`",
+                    ));
+                }
+            };
+            if damping.is_none() && odd_even.is_none() && frozen_bias.is_none() {
+                return Err(bad(
+                    "steer_controls (curvature_audit): provide at least one of `rhos`, (`margins_zero`/`margins_pos`/`margins_neg`), or (`cal_base`/`cal_steer`/`eval_base`/`eval_steer`)",
+                ));
+            }
+            Ok(ctx.finish(
+                "steer_controls",
+                json!({
+                    "action": "curvature_audit",
+                    "cos_theta": cos_theta,
+                    "damping": damping,
+                    "odd_even": odd_even,
+                    "frozen_bias_control": frozen_bias,
+                }),
+                &[],
+            ))
+        }
         other => Err(bad(format!(
-            "steer_controls: unknown action {other:?} (expected \"evaluate\", \"orthogonal_null\", \"dose_curve\", or \"export_gguf_pair\")"
+            "steer_controls: unknown action {other:?} (expected \"evaluate\", \"orthogonal_null\", \"dose_curve\", \"export_gguf_pair\", or \"curvature_audit\")"
         ))),
     }
 }
@@ -1353,6 +1444,36 @@ struct FlightRecorderArgs {
     current_idx: Option<usize>,
     #[serde(default)]
     kind: Option<EventKind>,
+    /// Incoming frames for bounded `record`.
+    #[serde(default)]
+    frames: Option<Vec<crate::trace::flight_recorder::NeuralFrame>>,
+    /// Optional event pins for bounded `record`.
+    #[serde(default)]
+    events: Option<Vec<crate::trace::flight_recorder::EventPin>>,
+    /// Ring-buffer summary frame capacity for `record` (default 4096).
+    #[serde(default)]
+    max_frames: Option<usize>,
+    /// Optional session identifier for `record`.
+    #[serde(default)]
+    session_id: Option<String>,
+    /// Optional model identifier for `record`.
+    #[serde(default)]
+    model_id: Option<String>,
+    /// Optional quant label for `record`.
+    #[serde(default)]
+    quant_label: Option<String>,
+    /// Optional prompt label for `record`.
+    #[serde(default)]
+    prompt: Option<String>,
+    /// Optional count of dropped vector-cache entries for `record`.
+    #[serde(default)]
+    dropped_vectors: Option<usize>,
+    /// Optional count of lagged bus events for `record`.
+    #[serde(default)]
+    bus_lagged: Option<usize>,
+    /// Optional measured no-op parity discrepancy for `record`.
+    #[serde(default)]
+    noop_parity: Option<f64>,
 }
 
 pub fn flight_recorder_schema() -> Value {
@@ -1361,15 +1482,25 @@ pub fn flight_recorder_schema() -> Value {
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["demo", "load", "save", "jump"],
-                "description": "Flight-recorder operation: synthetic demo session (`demo`), load archive directory (`load`), persist session directory (`save`), or jump to next/previous event pin (`jump`)."
+                "enum": ["demo", "load", "save", "jump", "record"],
+                "description": "Flight-recorder operation: synthetic demo session (`demo`), load archive directory (`load`), persist session directory (`save`), jump to next/previous event pin (`jump`), or ingest a bounded ring-buffer live capture (`record`, schema v2)."
             },
             "dir": {"type": "string", "description": "Existing flight-recorder archive directory to read (`load` or `jump`)."},
-            "out_dir": {"type": "string", "description": "Output directory where `manifest.json`, `neural.jsonl`, `events.jsonl`, and optional `logit_lens_replay.jsonl` are written (`save`)."},
+            "out_dir": {"type": "string", "description": "Output directory where `manifest.json`, `neural.jsonl`, `events.jsonl`, and optional `logit_lens_replay.jsonl` are written (`save`, or optional persistence on `record`)."},
             "session": {"type": "object", "description": "Inline `FlightSession` object (required for `save`; optional alternative to `dir` for `jump`)."},
             "direction": {"type": "string", "enum": ["next", "prev"], "default": "next", "description": "Jump direction (`next` or `prev`) for `jump`."},
             "current_idx": {"type": "integer", "minimum": 0, "default": 0, "description": "Current frame index for `jump`."},
-            "kind": {"type": "string", "enum": ["steering", "relief_alarm", "tool_call", "suppression_spike", "checkpoint"], "description": "Optional event pin kind filter for `jump`."}
+            "kind": {"type": "string", "enum": ["steering", "relief_alarm", "tool_call", "suppression_spike", "checkpoint"], "description": "Optional event pin kind filter for `jump`."},
+            "frames": {"type": "array", "items": {"type": "object"}, "description": "Incoming `NeuralFrame` records for bounded `record` (unmeasured/non-finite floats stored as `null`)."},
+            "events": {"type": "array", "items": {"type": "object"}, "description": "Optional synchronized `EventPin` records for `record`."},
+            "max_frames": {"type": "integer", "minimum": 1, "default": 4096, "description": "Bounded summary ring capacity for `record` (older frames are evicted and tallied in `dropped_summary`)."},
+            "session_id": {"type": "string", "description": "Optional session identifier for `record`."},
+            "model_id": {"type": "string", "description": "Optional model identifier for `record`."},
+            "quant_label": {"type": "string", "description": "Optional quantization label for `record`."},
+            "prompt": {"type": "string", "description": "Optional prompt string for `record`."},
+            "dropped_vectors": {"type": "integer", "minimum": 0, "default": 0, "description": "Optional vector-cache drop count recorded in the manifest (`record`)."},
+            "bus_lagged": {"type": "integer", "minimum": 0, "default": 0, "description": "Optional lagged event-bus count recorded in the manifest (`record`)."},
+            "noop_parity": {"type": "number", "description": "Optional recorded no-op hook parity discrepancy (`record`)."}
         },
         "required": ["action"],
         "additionalProperties": false
@@ -1493,8 +1624,48 @@ pub fn flight_recorder(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
                 &[],
             ))
         }
+        "record" => {
+            let frames = a
+                .frames
+                .ok_or_else(|| bad("flight_recorder (record): `frames` array is required"))?;
+            let max_frames = a.max_frames.unwrap_or(4096);
+            if max_frames == 0 {
+                return Err(bad("flight_recorder (record): `max_frames` must be >= 1"));
+            }
+            let session = FlightSession::record_bounded(
+                a.session_id.unwrap_or_else(|| "live-record".to_string()),
+                a.model_id.unwrap_or_default(),
+                a.quant_label.unwrap_or_default(),
+                a.prompt.unwrap_or_default(),
+                frames,
+                a.events.unwrap_or_default(),
+                max_frames,
+                a.dropped_vectors.unwrap_or(0),
+                a.bus_lagged.unwrap_or(0),
+                a.noop_parity,
+            );
+            let out_dir = if let Some(out_dir_str) = a.out_dir {
+                let p = crate::registry::expand_home(out_dir_str.trim());
+                session
+                    .write_session_dir(&p)
+                    .map_err(|e| bad(format!("{e:#}")))?;
+                Some(p.display().to_string())
+            } else {
+                None
+            };
+            Ok(ctx.finish(
+                "flight_recorder",
+                json!({
+                    "action": "record",
+                    "out_dir": out_dir,
+                    "manifest": session.manifest,
+                    "session": session,
+                }),
+                &[],
+            ))
+        }
         other => Err(bad(format!(
-            "flight_recorder: unknown action {other:?} (expected \"demo\", \"load\", \"save\", or \"jump\")"
+            "flight_recorder: unknown action {other:?} (expected \"demo\", \"load\", \"save\", \"jump\", or \"record\")"
         ))),
     }
 }
@@ -2145,6 +2316,222 @@ pub fn gpu_guard_status(ctx: &Ctx, a: Value, _ctl: &JobCtl) -> Result<Value> {
         }),
         &[],
     ))
+}
+
+// ============================================================================
+// 10. trace_diverge (full-dimension pairwise residual divergence)
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TraceDivergeArgs {
+    model: String,
+    #[serde(default)]
+    a_tokens: Option<Vec<u32>>,
+    #[serde(default)]
+    b_tokens: Option<Vec<u32>>,
+    #[serde(default)]
+    a_text: Option<String>,
+    #[serde(default)]
+    b_text: Option<String>,
+    #[serde(default)]
+    references: Vec<(Vec<u32>, Vec<u32>)>,
+    #[serde(default)]
+    sites: Option<Vec<String>>,
+    #[serde(default)]
+    align: Option<crate::trace::diverge::AlignMode>,
+    #[serde(default)]
+    quant: Option<String>,
+    #[serde(default)]
+    top_k: Option<usize>,
+}
+
+pub fn trace_diverge_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "model": {"type": "string", "description": "Model ID or checkpoint directory."},
+            "a_tokens": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Token IDs for input A (alternative to `a_text`)."},
+            "b_tokens": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Token IDs for input B (alternative to `b_text`)."},
+            "a_text": {"type": "string", "description": "Text for input A (tokenized with the model's tokenizer)."},
+            "b_text": {"type": "string", "description": "Text for input B (tokenized with the model's tokenizer)."},
+            "references": {"type": "array", "description": "Optional background reference token pairs `[[ref_a, ref_b], ...]` for excess `x` (`null` if < 10 pairs)."},
+            "sites": {"type": "array", "items": {"type": "string"}, "description": "Optional residual-width sites (default: `embed` + all `resid_post.L`)."},
+            "align": {"type": "string", "enum": ["position", "last"], "default": "position", "description": "Alignment rule across inputs A and B."},
+            "quant": {"type": "string", "enum": ["fp32", "n64"], "default": "fp32", "description": "Quantization mode (`fp32` or `n64`)."},
+            "top_k": {"type": "integer", "minimum": 1, "description": "Optional MoE top-k override."}
+        },
+        "required": ["model"],
+        "additionalProperties": false
+    })
+}
+
+pub fn trace_diverge(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
+    ctl.check()?;
+    let a: TraceDivergeArgs = args(a)?;
+    let entry = ctx.resolve(&a.model)?;
+    let m = ctx.load(&entry)?;
+    let resolve_toks = |toks: Option<Vec<u32>>, text: Option<String>, label: &str| -> Result<Vec<u32>> {
+        match (toks, text) {
+            (Some(t), None) => Ok(t),
+            (None, Some(s)) => Ok(ctx.tok.encode(&s, true, false)),
+            (Some(_), Some(_)) => Err(bad(format!("trace_diverge: give `{label}_tokens` or `{label}_text`, not both"))),
+            (None, None) => Err(bad(format!("trace_diverge: give `{label}_tokens` or `{label}_text`"))),
+        }
+    };
+    let tok_a = resolve_toks(a.a_tokens, a.a_text, "a")?;
+    let tok_b = resolve_toks(a.b_tokens, a.b_text, "b")?;
+    let quant = match a.quant.as_deref().unwrap_or("fp32") {
+        "fp32" => crate::model::QuantPlan::FP32,
+        "n64" => crate::model::QuantPlan::N64,
+        other => return Err(bad(format!("trace_diverge: invalid quant {other:?} (expected fp32 or n64)"))),
+    };
+    let spec = crate::trace::diverge::DivergeSpec {
+        a: tok_a,
+        b: tok_b,
+        references: a.references,
+        sites: a.sites,
+        align: a.align.unwrap_or_default(),
+        common: crate::trace::Common { quant, top_k: a.top_k },
+    };
+    let report = crate::trace::diverge::run(&m, &spec, &ctl.cancel, &mut |p| {
+        ctl.set_total(p.total);
+        ctl.progress(p.done, &p.label);
+    })
+    .map_err(|e| bad(format!("{e}")))?;
+    Ok(ctx.finish("trace_diverge", serde_json::to_value(report)?, &[&entry]))
+}
+
+// ============================================================================
+// 11. causal_sweep (pre-committed, tamper-refusing causal sweeps)
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CausalSweepArgs {
+    action: String,
+    #[serde(default)]
+    store: Option<String>,
+    #[serde(default)]
+    spec: Option<crate::steer::causal::SweepSpec>,
+    #[serde(default)]
+    forecast: Option<Vec<crate::steer::causal::ForecastItem>>,
+    #[serde(default)]
+    gold_hash: Option<String>,
+    #[serde(default)]
+    commitment_id: Option<String>,
+    #[serde(default)]
+    base: Option<Vec<crate::steer::causal::ArmItemOutcome>>,
+    #[serde(default)]
+    intervention: Option<Vec<crate::steer::causal::ArmItemOutcome>>,
+    #[serde(default)]
+    sham: Option<Vec<crate::steer::causal::ArmItemOutcome>>,
+    #[serde(default)]
+    matched_orthogonal_null: Option<Vec<crate::steer::causal::ArmItemOutcome>>,
+    #[serde(default)]
+    session_state_before_sha256: Option<String>,
+    #[serde(default)]
+    session_state_after_sha256: Option<String>,
+    #[serde(default)]
+    gold: Option<Vec<crate::steer::causal::GoldItem>>,
+}
+
+fn default_causal_store(ctx: &Ctx, store: Option<&str>) -> std::path::PathBuf {
+    match store.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => crate::registry::expand_home(s),
+        None => ctx.root.join(".tachibana").join("causal_sweeps"),
+    }
+}
+
+pub fn causal_sweep_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["commit", "run", "score", "graph"],
+                "description": "Causal sweep stage: `commit` (fsync hash-chained pre-commitment), `run` (one-shot execution checking sham bit-parity & restoration hash), `score` (gold-hash-verified 4-way FIX/BREAK + Holm-Bonferroni), or `graph` (receipt-only Feature->Error edges)."
+            },
+            "store": {"type": "string", "description": "Optional causal-sweep ledger directory (defaults to `<root>/.tachibana/causal_sweeps`)."},
+            "spec": {"type": "object", "description": "Pre-intervention `SweepSpec` (`commit`)."},
+            "forecast": {"type": "array", "items": {"type": "object"}, "description": "Pre-intervention per-item forecasts (`commit`)."},
+            "gold_hash": {"type": "string", "description": "64-char hex SHA-256 of canonical gold labels committed prior to running (`commit`)."},
+            "commitment_id": {"type": "string", "description": "Commitment identifier (`run` or `score`)."},
+            "base": {"type": "array", "items": {"type": "object"}, "description": "Base arm item outcomes (`run`)."},
+            "intervention": {"type": "array", "items": {"type": "object"}, "description": "Intervention arm item outcomes (`run`)."},
+            "sham": {"type": "array", "items": {"type": "object"}, "description": "Sham arm item outcomes — verified bit-identical to `base` (`run`)."},
+            "matched_orthogonal_null": {"type": "array", "items": {"type": "object"}, "description": "Matched orthogonal null arm item outcomes (`run`)."},
+            "session_state_before_sha256": {"type": "string", "description": "Measured session state SHA-256 prior to intervention (`run`)."},
+            "session_state_after_sha256": {"type": "string", "description": "Measured session state SHA-256 after restoration (`run`)."},
+            "gold": {"type": "array", "items": {"type": "object"}, "description": "Revealed gold labels verified against committed `gold_hash` (`score`)."}
+        },
+        "required": ["action"],
+        "additionalProperties": false
+    })
+}
+
+pub fn causal_sweep(ctx: &Ctx, a: Value, ctl: &JobCtl) -> Result<Value> {
+    ctl.check()?;
+    let a: CausalSweepArgs = args(a)?;
+    let store_dir = default_causal_store(ctx, a.store.as_deref());
+    match a.action.as_str() {
+        "commit" => {
+            if let Some(p) = crate::auth::current_principal() {
+                p.paths.check_write(&store_dir)?;
+            }
+            let spec = a.spec.ok_or_else(|| bad("causal_sweep (commit): `spec` is required"))?;
+            let forecast = a.forecast.ok_or_else(|| bad("causal_sweep (commit): `forecast` is required"))?;
+            let gold_hash = a.gold_hash.ok_or_else(|| bad("causal_sweep (commit): `gold_hash` is required"))?;
+            let rec = crate::steer::causal::commit_sweep(&store_dir, spec, forecast, gold_hash)
+                .map_err(|e| bad(format!("{e:#}")))?;
+            Ok(ctx.finish("causal_sweep", json!({"action": "commit", "commitment": rec}), &[]))
+        }
+        "run" => {
+            if let Some(p) = crate::auth::current_principal() {
+                p.paths.check_write(&store_dir)?;
+            }
+            let cid = a.commitment_id.ok_or_else(|| bad("causal_sweep (run): `commitment_id` is required"))?;
+            let base = a.base.ok_or_else(|| bad("causal_sweep (run): `base` is required"))?;
+            let intervention = a.intervention.ok_or_else(|| bad("causal_sweep (run): `intervention` is required"))?;
+            let sham = a.sham.ok_or_else(|| bad("causal_sweep (run): `sham` is required"))?;
+            let null_arm = a.matched_orthogonal_null.ok_or_else(|| bad("causal_sweep (run): `matched_orthogonal_null` is required"))?;
+            let before = a.session_state_before_sha256.unwrap_or_default();
+            let after = a.session_state_after_sha256.unwrap_or_default();
+            let rec = crate::steer::causal::record_sweep_run(
+                &store_dir,
+                &cid,
+                base,
+                intervention,
+                sham,
+                null_arm,
+                before,
+                after,
+            )
+            .map_err(|e| bad(format!("{e:#}")))?;
+            Ok(ctx.finish("causal_sweep", json!({"action": "run", "run": rec}), &[]))
+        }
+        "score" => {
+            if let Some(p) = crate::auth::current_principal() {
+                p.paths.check_write(&store_dir)?;
+            }
+            let cid = a.commitment_id.ok_or_else(|| bad("causal_sweep (score): `commitment_id` is required"))?;
+            let gold = a.gold.ok_or_else(|| bad("causal_sweep (score): `gold` is required"))?;
+            let rec = crate::steer::causal::score_sweep(&store_dir, &cid, gold)
+                .map_err(|e| bad(format!("{e:#}")))?;
+            Ok(ctx.finish("causal_sweep", json!({"action": "score", "score": rec}), &[]))
+        }
+        "graph" => {
+            if let Some(p) = crate::auth::current_principal() {
+                p.paths.check_read(&store_dir, &ctx.root)?;
+            }
+            let g = crate::steer::causal::build_causal_graph(&store_dir)
+                .map_err(|e| bad(format!("{e:#}")))?;
+            Ok(ctx.finish("causal_sweep", json!({"action": "graph", "graph": g}), &[]))
+        }
+        other => Err(bad(format!(
+            "causal_sweep: unknown action {other:?} (expected \"commit\", \"run\", \"score\", or \"graph\")"
+        ))),
+    }
 }
 
 // ============================================================================

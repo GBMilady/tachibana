@@ -58,8 +58,8 @@ function every(node: FormNode, visit: (n: FormNode) => void): void {
 }
 
 describe("the form of every operation", () => {
-  it("is in the fixture for all 147 operations, and names only kinds the page has an editor for", () => {
-    expect(ops.length).toBe(147);
+  it("is in the fixture for all 154 operations, and names only kinds the page has an editor for", () => {
+    expect(ops.length).toBe(154);
     const kinds = new Set<string>();
     for (const op of ops) every(forms[op]!.fields, (n) => kinds.add(n.kind));
     expect([...kinds].sort()).toEqual(["array", "bool", "choices", "enum", "int", "model", "models", "num", "numbers", "object", "path", "raw", "str", "sum", "union"]);

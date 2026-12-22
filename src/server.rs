@@ -583,13 +583,14 @@ async fn readyz(State(state): State<Arc<AppState>>) -> Json<Value> {
 
 async fn server_info(State(state): State<Arc<AppState>>) -> Json<Value> {
     let (node_id, node_name, tags) = state.ctx.cluster.local_identity();
+    let pubkey = state.ctx.cluster.local_pubkey();
     Json(json!({
         "name": ops::TOOL_NAME,
         "version": ops::TOOL_VERSION,
         "mode": "auth",
         "tls": state.tls_enabled,
         "mcp_endpoint": "/mcp",
-        "node": {"id": node_id, "name": node_name, "tags": tags},
+        "node": {"id": node_id, "name": node_name, "tags": tags, "pubkey": pubkey},
     }))
 }
 

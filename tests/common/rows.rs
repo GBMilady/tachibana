@@ -139,6 +139,9 @@ pub fn good_arguments(s: &mut dyn Setup, dir: &Path) -> Vec<Good> {
     s.run("auth_user_upsert", json!({"username": "schema_user", "password": "schema-password-1", "role": "viewer"}));
     s.run("cluster_node_add", json!({"name": "schema-peer", "url": "http://127.0.0.1:19999", "probe": false}));
     let sch_id = s.run("schedule_create", json!({"name": "schema-timer", "every_s": 3600, "enabled": false, "target": {"kind": "op", "op": "models", "arguments": {}}}))["schedule"]["id"].as_str().unwrap().to_string();
+    std::fs::write(dir.join("bundle_sample.txt"), "tachibana-evidence-sample\n").unwrap();
+    let ev_bundle = d("ev_bundle");
+    s.run("evidence_bundle", json!({"action": "export", "label": "schema-bundle", "files": [d("bundle_sample.txt")], "out_dir": ev_bundle}));
     let mut table = vec![
         good("models", json!({"rescan": true})),
         good("model_info", json!({"model": "tiny-dense"})),
@@ -279,6 +282,14 @@ pub fn good_arguments(s: &mut dyn Setup, dir: &Path) -> Vec<Good> {
         good("eval_receipt", json!({"action": "merkle_build", "items": [{"id": 1}]})),
         good("neuron_carve", json!({"action": "plan_and_eval", "model": "tiny-dense", "prompts": ["hello world"], "keep_ratio": 0.75})),
         good("quant_policy", json!({"action": "evaluate", "source": "fp16", "target": "q4_k", "container": "gguf"})),
+        // ---- Hardware numeric canary, streaming checkpoint X-Ray, divergence, causal sweeps, & evidence bundles ----
+        good("compute_canary", json!({"seed": 7, "shapes": {"gemv": [32, 64], "gemm": [32, 32, 2], "quant_matvec": [32, 64]}})),
+        good("xray_lora", json!({"adapters": [{"name": "inline-r1", "pairs": [{"layer": 0, "target": "w2", "in_dim": 4, "out_dim": 4, "u": [1.0, 0.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0, 0.0], "sigma": 2.0}]}], "energy": 0.99})),
+        good("xray_probe", json!({"source": "tiny-dense"})),
+        good("xray_diff", json!({"base": "tiny-dense", "target": "tiny-dense", "coverage": "headers"})),
+        good("trace_diverge", json!({"model": "tiny-dense", "a_tokens": [1, 4, 5], "b_tokens": [1, 4, 6]})).either(&["a_tokens", "a_text"]).either(&["b_tokens", "b_text"]),
+        good("causal_sweep", json!({"action": "graph", "store": d("causal_store")})),
+        good("evidence_bundle", json!({"action": "verify", "dir": ev_bundle})).either(&["dir"]),
     ];
     table.extend(super::rows_b1::rows(s, dir));
     table.extend(super::rows_b2::rows(s, dir));
