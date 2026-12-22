@@ -25,6 +25,7 @@ import {
   type FlightSession,
 } from "./FlightRecorderBar";
 import { HybridAnatomyPanel, type HybridArchitectureMap } from "./HybridAnatomyPanel";
+import { LoraXrayPanel } from "./LoraXrayPanel";
 import {
   registerBuiltinScenes,
   setHybridAnatomyData,
@@ -74,13 +75,14 @@ const VALID_MODES = new Set<ExploreMode>([
   "hybrid",
 ]);
 
-type ObservatoryDeckTab = "timeline" | "flight" | "hybrid" | "telemetry";
+type ObservatoryDeckTab = "timeline" | "flight" | "hybrid" | "telemetry" | "xray";
 
 const DECK_TABS: ReadonlyArray<{ id: ObservatoryDeckTab; label: string }> = [
   { id: "timeline", label: "Trace Timeline" },
   { id: "flight", label: "Flight Recorder" },
   { id: "hybrid", label: "Hybrid Anatomy" },
   { id: "telemetry", label: "Telemetry Stream" },
+  { id: "xray", label: "LoRA X-Ray" },
 ];
 
 function reportPromptOf(report: FlowReport | null): string {
@@ -542,9 +544,9 @@ export default function Explorer() {
                   <>
                     <input
                       type="text"
-                      className="x3d-num-input x3d-unit-input"
+                      className="x3d-num-input x3d-unit-input x3d-archive-input"
                       aria-label="Flight recorder archive directory"
-                      placeholder="Archive dir…"
+                      placeholder="archive directory"
                       value={flightDir}
                       onChange={(e) => setFlightDir(e.target.value)}
                     />
@@ -659,17 +661,28 @@ export default function Explorer() {
                         patchExplore({ step: idx, playing: false });
                       }
                     }}
-                    title={s.report ? `Live Token Heat Stream · ${s.report.model_id}` : "Token Heat Stream"}
+                    title="Token heat"
                     previewBadge={previewBadge}
                   />
                   <LayerDiffStrip
                     layers={layerDiff.layers}
                     events={layerDiff.events}
-                    title={s.report ? `Non-Output Layer Diff · Step ${s.step + 1}` : "Non-Output Layer Diff"}
+                    title="Layer diff"
                     previewBadge={previewBadge}
                     diagnosticSummary={lensDiagnosticSummary}
                   />
                 </div>
+              </div>
+            ) : null}
+
+            {deckTab === "xray" ? (
+              <div
+                id="x3d-deck-panel-xray"
+                role="tabpanel"
+                aria-labelledby="x3d-deck-tab-xray"
+                className="x3d-deck-panel"
+              >
+                <LoraXrayPanel modelId={s.report?.model_id || s.model || undefined} />
               </div>
             ) : null}
           </section>

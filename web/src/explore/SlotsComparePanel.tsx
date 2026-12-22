@@ -7,17 +7,21 @@
 //     * Layer-by-layer residual drift, sparsity delta, & MoE Router Jaccard agreement
 //     * Ranked top neuron activation shifts with one-click Ablate / Boost
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { call } from "../bus/client";
+import { errorText } from "../bus/errors";
 import { LineChart } from "../components/ui/MetricChart";
 import { Meter } from "../controls/Meter";
 import { Ruled } from "../controls/Ruled";
 import { TextButton } from "../controls/TextButton";
+import { OP } from "../gen/ids";
 import { status, useStore } from "../store/store";
 import { computeCompare } from "./compare";
 import {
   addNeuronEdit,
   clearSlot,
   explore,
+  EXPLORE_SCOPE,
   exportSlotsBundleJson,
   importSlotsBundleJson,
   loadFromSlot,
@@ -28,6 +32,29 @@ import {
   saveToSlot,
   SLOT_COUNT,
 } from "./store";
+import "./xray.css";
+
+export interface TraceDivergeRowWire {
+  site: string;
+  position_a: number;
+  position_b: number;
+  different_context: boolean;
+  norm_a: number;
+  norm_b: number;
+  l2: number;
+  rel_l2: number;
+  d: number;
+  x: number | null;
+  x_percentile: number | null;
+}
+
+export interface TraceDivergeReportWire {
+  align: "position" | "last";
+  n_reference_pairs: number;
+  token_paths_diverged_at: number | null;
+  full_vocab_kl: number;
+  rows: TraceDivergeRowWire[];
+}
 
 export function SlotsPanel() {
   const s = useStore(explore);
@@ -216,6 +243,64 @@ export function ComparePanel() {
   const cmp = resA && resB ? computeCompare(resA.report, resA.label, resB.report, resB.label, s.step) : null;
   const maxLayerDrift = cmp ? Math.max(0.05, ...cmp.perLayer.map((l) => l.relNormDelta)) : 1;
 
+  // Exact full-dimension residual divergence (`OP.trace_diverge`)
+  const defaultPromptA = resA?.report.base_text?.trim() || s.prompt.trim();
+  const defaultPromptB = resB?.report.base_text?.trim() || s.prompt.trim();
+  const [promptA, setPromptA] = useState(defaultPromptA);
+  const [promptB, setPromptB] = useState(defaultPromptB);
+  const [divAlign, setDivAlign] = useState<"position" | "last">("last");
+  const [divLoading, setDivLoading] = useState(false);
+  const [divReport, setDivReport] = useState<TraceDivergeReportWire | null>(null);
+
+  useEffect(() => {
+    if (!promptA && defaultPromptA) setPromptA(defaultPromptA);
+  }, [defaultPromptA, promptA]);
+
+  useEffect(() => {
+    if (!promptB && defaultPromptB) setPromptB(defaultPromptB);
+  }, [defaultPromptB, promptB]);
+
+  const handleRunTraceDiverge = useCallback(async () => {
+    const model = resA?.report.model_id || s.report?.model_id || s.model;
+    const aText = promptA.trim();
+    const bText = promptB.trim();
+    if (!model) {
+      status("Full-Dim Divergence: pick a model first.", "warn");
+      return;
+    }
+    if (!aText || !bText) {
+      status("Full-Dim Divergence: enter both Prompt A and Prompt B.", "warn");
+      return;
+    }
+    setDivLoading(true);
+    try {
+      const res = (await call(
+        OP.trace_diverge,
+        { model, a_text: aText, b_text: bText, align: divAlign, quant: s.quant } as never,
+        { scope: EXPLORE_SCOPE },
+      )) as unknown as TraceDivergeReportWire;
+      if (res && Array.isArray(res.rows)) {
+        setDivReport(res);
+        status(`Full-Dim Divergence: ${res.rows.length} site rows, KL=${res.full_vocab_kl.toFixed(3)}.`);
+      }
+    } catch (e) {
+      status(`Full-Dim Divergence: ${errorText(e)}`, "error");
+    } finally {
+      setDivLoading(false);
+    }
+  }, [divAlign, promptA, promptB, resA?.report.model_id, s.model, s.quant, s.report?.model_id]);
+
+  // Collapse rows to one per site at the final aligned position for the depth curve & table
+  const divFinalRows = divReport
+    ? (() => {
+        const lastBySite = new Map<string, TraceDivergeRowWire>();
+        for (const r of divReport.rows) {
+          lastBySite.set(r.site, r);
+        }
+        return Array.from(lastBySite.values());
+      })()
+    : [];
+
   return (
     <div className="x3d-cmp-wrap">
       <section className="x3d-group">
@@ -387,6 +472,133 @@ export function ComparePanel() {
           ) : null}
         </>
       ) : null}
+
+      <section className="x3d-group">
+        <Ruled
+          name="Full-Dim Divergence"
+          meta={
+            divReport
+              ? divReport.token_paths_diverged_at !== null
+                ? `diverge pos ${divReport.token_paths_diverged_at}`
+                : "aligned"
+              : s.quant.toUpperCase()
+          }
+          tail={
+            <TextButton className="small" disabled={divLoading} onPress={() => void handleRunTraceDiverge()}>
+              {divLoading ? "Running…" : "Run"}
+            </TextButton>
+          }
+        />
+        <div className="x3d-pad x3d-div-controls">
+          <div className="x3d-div-prompt-row">
+            <span className="mono x3d-tag-a">A</span>
+            <input
+              type="text"
+              className="field mono"
+              aria-label="Divergence Prompt A"
+              placeholder="Prompt A"
+              value={promptA}
+              onChange={(e) => setPromptA(e.target.value)}
+            />
+          </div>
+          <div className="x3d-div-prompt-row">
+            <span className="mono x3d-tag-b">B</span>
+            <input
+              type="text"
+              className="field mono"
+              aria-label="Divergence Prompt B"
+              placeholder="Prompt B"
+              value={promptB}
+              onChange={(e) => setPromptB(e.target.value)}
+            />
+          </div>
+          <div className="x3d-row">
+            <TextButton
+              className="small"
+              pressed={divAlign === "last"}
+              onPress={() => setDivAlign("last")}
+            >
+              last pos
+            </TextButton>
+            <TextButton
+              className="small"
+              pressed={divAlign === "position"}
+              onPress={() => setDivAlign("position")}
+            >
+              per position
+            </TextButton>
+          </div>
+
+          {divReport ? (
+            <>
+              <div className="x3d-kv mono">
+                <span className="muted">KL(A‖B)</span>
+                <span className={divReport.full_vocab_kl > 0.3 ? "warn" : ""}>
+                  {divReport.full_vocab_kl.toFixed(4)}
+                </span>
+                <span className="muted">ref pairs</span>
+                <span>{divReport.n_reference_pairs}</span>
+              </div>
+
+              {divFinalRows.length >= 2 ? (
+                <LineChart
+                  title="Full-Width rel_l2 & Angular D (1−cos)"
+                  height={118}
+                  xLabel="depth"
+                  yLabel="distance"
+                  series={[
+                    {
+                      id: "rel-l2",
+                      label: "rel_l2",
+                      tone: "accent",
+                      points: divFinalRows.map((r, i) => ({
+                        x: i,
+                        y: r.rel_l2,
+                        label: r.site.replace("resid_post.", "L"),
+                      })),
+                    },
+                    {
+                      id: "ang-d",
+                      label: "D (1−cos)",
+                      tone: "warn",
+                      points: divFinalRows.map((r, i) => ({
+                        x: i,
+                        y: r.d,
+                        label: r.site.replace("resid_post.", "L"),
+                      })),
+                    },
+                  ]}
+                  onPointClick={(pt) => patchExplore({ depthIndex: Math.round(pt.x) })}
+                />
+              ) : null}
+
+              <div className="x3d-div-table mono">
+                <div className="x3d-div-head">
+                  <span>site</span>
+                  <span>‖Δ‖₂</span>
+                  <span>rel</span>
+                  <span>D</span>
+                  <span>X</span>
+                </div>
+                {divFinalRows.map((row, idx) => (
+                  <button
+                    key={`${row.site}-${row.position_a}-${row.position_b}`}
+                    type="button"
+                    className={`x3d-div-row ${row.different_context ? "diff-ctx" : ""}`}
+                    onClick={() => patchExplore({ depthIndex: idx })}
+                  >
+                    <span className="cut">{row.site.replace("resid_post.", "L")}</span>
+                    <span>{row.l2.toFixed(2)}</span>
+                    <span>{(row.rel_l2 * 100).toFixed(1)}%</span>
+                    <span>{row.d.toFixed(3)}</span>
+                    <span>{row.x !== null && Number.isFinite(row.x) ? row.x.toFixed(3) : "—"}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : null}
+        </div>
+      </section>
     </div>
   );
 }

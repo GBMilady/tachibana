@@ -1,0 +1,279 @@
+/* Observatory Full-Dim Divergence (trace_diverge) & Adapter Spectral X-Ray (xray_lora) */
+
+.x3d-div-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.x3d-div-prompt-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s1);
+}
+
+.x3d-div-table {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--hairline-subtle);
+  max-height: 184px;
+  overflow: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.x3d-div-head,
+.x3d-div-row {
+  display: grid;
+  grid-template-columns: 54px 48px 46px 46px 48px;
+  gap: var(--s1);
+  align-items: center;
+  padding: 2px var(--s1);
+  font-size: var(--t-key);
+  border-bottom: 1px solid var(--hairline-subtle);
+  text-align: right;
+}
+
+.x3d-div-head {
+  color: var(--muted);
+  background: var(--surface-1);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.x3d-div-head > :first-child,
+.x3d-div-row > :first-child {
+  text-align: left;
+}
+
+.x3d-div-row {
+  border-left: 2px solid transparent;
+  background: transparent;
+  color: var(--text);
+  border-radius: 0;
+}
+
+.x3d-div-row:hover {
+  background: var(--surface-2);
+}
+
+.x3d-div-row.diff-ctx {
+  border-left-color: var(--warn);
+}
+
+/* ---- LoRA X-Ray bottom-deck panel ---- */
+
+.xray-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s2);
+  background: var(--surface);
+}
+
+.xray-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1);
+  padding-bottom: var(--s1);
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.xray-path-input {
+  flex: 2 1 240px;
+  min-width: 160px;
+}
+
+.xray-ref-input {
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+
+.xray-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: var(--s2);
+  align-items: start;
+}
+
+.xray-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--hairline);
+  background: var(--surface-1);
+  min-width: 0;
+}
+
+.xray-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s2);
+}
+
+.xray-adapter-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding-bottom: var(--s2);
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.xray-adapter-block:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.xray-adapter-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  font-size: var(--t-small);
+}
+
+.xray-fmt-tag {
+  padding: 0 5px;
+  border: 1px solid var(--hairline);
+  color: var(--muted);
+  font-size: var(--t-key);
+  text-transform: uppercase;
+}
+
+.xray-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--s1);
+  font-size: var(--t-key);
+  font-variant-numeric: tabular-nums;
+}
+
+.xray-kpi {
+  display: flex;
+  flex-direction: column;
+  padding: 3px 5px;
+  border: 1px solid var(--hairline-subtle);
+  background: var(--surface);
+}
+
+.xray-budget-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  font-size: var(--t-key);
+  font-variant-numeric: tabular-nums;
+}
+
+.xray-pair-table {
+  display: flex;
+  flex-direction: column;
+  max-height: 152px;
+  overflow: auto;
+  border: 1px solid var(--hairline-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.xray-pair-head,
+.xray-pair-row {
+  display: grid;
+  grid-template-columns: 76px 28px 46px 46px 42px 36px;
+  gap: var(--s1);
+  padding: 2px var(--s1);
+  font-size: var(--t-key);
+  border-bottom: 1px solid var(--hairline-subtle);
+  text-align: right;
+}
+
+.xray-pair-head {
+  background: var(--surface);
+  color: var(--muted);
+  position: sticky;
+  top: 0;
+}
+
+.xray-pair-head > :first-child,
+.xray-pair-row > :first-child {
+  text-align: left;
+}
+
+.xray-pair-row {
+  background: transparent;
+  color: var(--text);
+  border-radius: 0;
+}
+
+.xray-pair-row:hover {
+  background: var(--surface-2);
+}
+
+.xray-pair-row.selected {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.xray-overlap-wrap {
+  overflow: auto;
+}
+
+.xray-overlap-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--t-key);
+  font-variant-numeric: tabular-nums;
+}
+
+.xray-overlap-table th,
+.xray-overlap-table td {
+  border: 1px solid var(--hairline-subtle);
+  padding: 3px 5px;
+  text-align: right;
+}
+
+.xray-overlap-table th {
+  color: var(--muted);
+  font-weight: 500;
+  text-align: left;
+  background: var(--surface);
+}
+
+.xray-ov-0 {
+  background: transparent;
+  color: var(--muted);
+}
+
+.xray-ov-1 {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.xray-ov-2 {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.xray-ov-3 {
+  background: color-mix(in srgb, var(--warn) 24%, transparent);
+  color: var(--warn);
+}
+
+.xray-ov-4 {
+  background: color-mix(in srgb, var(--error) 26%, transparent);
+  color: var(--error);
+  font-weight: 600;
+}
+
+.xray-warn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--s1) var(--s2);
+  border-left: 2px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface-1));
+  font-size: var(--t-key);
+  color: var(--warn);
+}
+
+.xray-empty {
+  padding: var(--s2);
+  font-size: var(--t-small);
+  color: var(--muted);
+}

@@ -1159,4 +1159,228 @@ describe("3D Observatory", () => {
     });
     expect(screen.queryByTestId("lds-diagnostic-summary")).toBeNull();
   });
+
+  it("runs Full-Dim Divergence (OP.trace_diverge) in Compare A/B and preserves em-dash for null excess X", async () => {
+    vi.mocked(call).mockImplementation(async (op) => {
+      if (op === OP.trace_diverge) {
+        return {
+          align: "last",
+          n_reference_pairs: 0,
+          token_paths_diverged_at: 2,
+          full_vocab_kl: 0.4218,
+          rows: [
+            {
+              site: "embed",
+              position_a: 2,
+              position_b: 2,
+              different_context: true,
+              norm_a: 2.0,
+              norm_b: 2.1,
+              l2: 0.45,
+              rel_l2: 0.214,
+              d: 0.042,
+              x: null,
+              x_percentile: null,
+            },
+            {
+              site: "resid_post.0",
+              position_a: 2,
+              position_b: 2,
+              different_context: true,
+              norm_a: 3.1,
+              norm_b: 3.4,
+              l2: 1.12,
+              rel_l2: 0.329,
+              d: 0.185,
+              x: null,
+              x_percentile: null,
+            },
+          ],
+        } as never;
+      }
+      return {} as never;
+    });
+
+    patchExplore({ model: "tiny-moe", report: SAMPLE_REPORT, prompt: "The Wired is" });
+    render(<Explorer />);
+    fireEvent.click(screen.getByRole("button", { name: /Compare A\/B/i }));
+
+    fireEvent.change(screen.getByLabelText("Divergence Prompt A"), {
+      target: { value: "The Wired is" },
+    });
+    fireEvent.change(screen.getByLabelText("Divergence Prompt B"), {
+      target: { value: "The real world is" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Run$/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText("0.4218")).toBeTruthy();
+    });
+    expect(vi.mocked(call)).toHaveBeenCalledWith(
+      OP.trace_diverge,
+      expect.objectContaining({
+        model: "tiny-moe",
+        a_text: "The Wired is",
+        b_text: "The real world is",
+        align: "last",
+      }),
+      expect.anything(),
+    );
+    expect(screen.getByText("diverge pos 2")).toBeTruthy();
+    expect(screen.getByText("32.9%")).toBeTruthy();
+    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("renders LoRA X-Ray deck tab with N64 SCRATCH_MAX budget, scree pairs, overlap matrix, and quant damage", async () => {
+    vi.mocked(call).mockImplementation(async (op) => {
+      if (op === OP.adapters) {
+        return {
+          adapters: [
+            { name: "bank-fp32", path: "bank.fp32.lnlr" },
+            { name: "bank-q4", path: "bank.q4_0.lnlr" },
+          ],
+        } as never;
+      }
+      if (op === OP.xray_lora) {
+        return {
+          energy_target: 0.99,
+          adapter_names: ["bank-fp32", "bank-q4"],
+          warnings: ["Q4_0 LNLR payload exhibits >10% spectral error on rank-4 adapters."],
+          adapters: [
+            {
+              name: "bank-fp32",
+              format: "lnlr_v1",
+              weight_fmt: "fp32",
+              pair_count: 1,
+              total_frob: 2.5,
+              mean_stable_rank: 1.82,
+              mean_shannon_rank: 2.15,
+              mean_top1_share: 0.55,
+              max_rank_at_energy: 3,
+              cartridge_budget: {
+                weight_fmt: "fp32",
+                current_rank: 4,
+                current_payload_bytes: 32768,
+                fits_n64_scratch: true,
+                scratch_max_bytes: 262144,
+                max_rank_at_energy: 3,
+                projected_bytes_at_energy_fp32: 24576,
+                projected_bytes_at_energy_int8: 6144,
+                projected_bytes_at_energy_q4_0: 3456,
+              },
+              pairs: [
+                {
+                  layer: 0,
+                  target: "w2",
+                  in_dim: 64,
+                  out_dim: 64,
+                  gain: 2.0,
+                  gain_rule: "lora:alpha/r",
+                  spectrum: {
+                    rank: 4,
+                    frob: 2.5,
+                    sigma: [1.85, 1.25, 0.92, 0.45],
+                    stable_rank: 1.82,
+                    shannon_rank: 2.15,
+                    top1_share: 0.55,
+                    rank_at_energy: 3,
+                    energy_target: 0.99,
+                  },
+                },
+              ],
+            },
+            {
+              name: "bank-q4",
+              format: "lnlr_v1",
+              weight_fmt: "q4_0",
+              pair_count: 1,
+              total_frob: 2.31,
+              mean_stable_rank: 1.9,
+              mean_shannon_rank: 2.2,
+              mean_top1_share: 0.52,
+              max_rank_at_energy: 3,
+              cartridge_budget: {
+                weight_fmt: "q4_0",
+                current_rank: 4,
+                current_payload_bytes: 4608,
+                fits_n64_scratch: true,
+                scratch_max_bytes: 262144,
+                max_rank_at_energy: 3,
+                projected_bytes_at_energy_fp32: 24576,
+                projected_bytes_at_energy_int8: 6144,
+                projected_bytes_at_energy_q4_0: 3456,
+              },
+              pairs: [
+                {
+                  layer: 0,
+                  target: "w2",
+                  in_dim: 64,
+                  out_dim: 64,
+                  gain: 2.0,
+                  gain_rule: "lora:alpha/r",
+                  spectrum: {
+                    rank: 4,
+                    frob: 2.31,
+                    sigma: [1.68, 1.19, 0.88, 0.41],
+                    stable_rank: 1.9,
+                    shannon_rank: 2.2,
+                    top1_share: 0.52,
+                    rank_at_energy: 3,
+                    energy_target: 0.99,
+                  },
+                },
+              ],
+            },
+          ],
+          overlap: [
+            [1.0, 0.971],
+            [0.971, 1.0],
+          ],
+          quant_damage: [
+            {
+              adapter: "bank-q4",
+              compared_pairs: 1,
+              aggregate_rel_frob_error: 0.142,
+              max_pair_rel_frob_error: 0.142,
+              mean_cosine_to_ref: 0.9712,
+            },
+          ],
+        } as never;
+      }
+      return {} as never;
+    });
+
+    patchExplore({ model: "tiny-moe", report: SAMPLE_REPORT });
+    render(<Explorer />);
+
+    fireEvent.click(screen.getByRole("tab", { name: "LoRA X-Ray" }));
+    fireEvent.click(screen.getByRole("button", { name: "From Loaded" }));
+    await waitFor(() => {
+      expect((screen.getByLabelText("Adapter paths") as HTMLInputElement).value).toBe(
+        "bank.fp32.lnlr, bank.q4_0.lnlr",
+      );
+    });
+    expect((screen.getByLabelText("FP32 reference adapter path") as HTMLInputElement).value).toBe(
+      "bank.fp32.lnlr",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Run X-Ray" }));
+    await waitFor(() => {
+      expect(screen.getByText("Spectral Summary & N64 Budget")).toBeTruthy();
+    });
+    expect(vi.mocked(call)).toHaveBeenCalledWith(
+      OP.xray_lora,
+      expect.objectContaining({
+        adapters: ["bank.fp32.lnlr", "bank.q4_0.lnlr"],
+        reference: "bank.fp32.lnlr",
+        energy: 0.99,
+      }),
+      expect.anything(),
+    );
+    expect(screen.getByText(/Q4_0 LNLR payload/)).toBeTruthy();
+    expect(screen.getByText("Overlap & Quant Damage")).toBeTruthy();
+    expect(screen.getAllByText("0.971").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("14.20%").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("0.9712")).toBeTruthy();
+  });
 });
